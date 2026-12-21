@@ -66,6 +66,59 @@ function collect({allow, ignore}) {
   const vw = innerWidth, vh = innerHeight;
   const shown = el => { const cs = getComputedStyle(el); return cs.display !== 'none' && !el.closest('[aria-hidden="true"]'); };
   const inView = r => r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+  const hardClip = value => value === 'hidden' || value === 'clip';
+  const canScroll = value => value === 'auto' || value === 'scroll';
+  const portRect = ({el, rect}) => ({
+    left: rect.left + el.clientLeft, top: rect.top + el.clientTop,
+    right: rect.left + el.clientLeft + el.clientWidth, bottom: rect.top + el.clientTop + el.clientHeight,
+  });
+  // 文字と一緒に動く内側の切り抜きは、スクロールしても解消しません。
+  // 1つの通常のスクロール枠で、動かせる距離とすべての外側の可視範囲が重なる場合だけ除きます。
+  const reachable = (ancestors, rect, axis) => {
+    if (ancestors[0].el.closest('[inert]')) return false;
+    const [overflow, start, end, scroll, size, client] = axis === 'x'
+      ? ['overflowX', 'left', 'right', 'scrollLeft', 'scrollWidth', 'clientWidth']
+      : ['overflowY', 'top', 'bottom', 'scrollTop', 'scrollHeight', 'clientHeight'];
+    const scrollports = ancestors.slice(1).filter(({el, style}) =>
+      style.display !== 'contents' && canScroll(style[overflow]) && el[size] > el[client]);
+    if (scrollports.length !== 1) return false;
+    const port = scrollports[0];
+    const visiblePort = portRect(port);
+    visiblePort.left = Math.max(0, visiblePort.left);
+    visiblePort.top = Math.max(0, visiblePort.top);
+    visiblePort.right = Math.min(vw, visiblePort.right);
+    visiblePort.bottom = Math.min(vh, visiblePort.bottom);
+    if (port.style.scrollSnapType !== 'none' || port.style.writingMode !== 'horizontal-tb'
+        || (port.style.display.includes('flex') && port.style.flexDirection.endsWith('-reverse'))
+        || (axis === 'x' && port.style.direction !== 'ltr')) return false;
+    const portIndex = ancestors.indexOf(port);
+    for (const a of ancestors.slice(portIndex + 1)) {
+      const {overflowX, overflowY, display} = a.style;
+      if (display === 'contents') continue;
+      const bounds = portRect(a);
+      if (hardClip(overflowX) || canScroll(overflowX)) {
+        visiblePort.left = Math.max(visiblePort.left, bounds.left);
+        visiblePort.right = Math.min(visiblePort.right, bounds.right);
+      }
+      if (hardClip(overflowY) || canScroll(overflowY)) {
+        visiblePort.top = Math.max(visiblePort.top, bounds.top);
+        visiblePort.bottom = Math.min(visiblePort.bottom, bounds.bottom);
+      }
+    }
+    if (visiblePort.right <= visiblePort.left || visiblePort.bottom <= visiblePort.top) return false;
+    if (ancestors.some(({style}, index) => (style.transform !== 'none' && !new DOMMatrixReadOnly(style.transform).isIdentity)
+        || !['none', '1'].includes(style.zoom)
+        || [style.scale, style.rotate, style.translate, style.perspective].some(value => value && value !== 'none')
+        || (index < portIndex && ['fixed', 'sticky', 'absolute'].includes(style.position)))) return false;
+    for (const a of ancestors.slice(1, portIndex)) {
+      if (a.style.display === 'contents' || (!hardClip(a.style[overflow]) && !canScroll(a.style[overflow]))) continue;
+      const bounds = portRect(a);
+      if (rect[start] < bounds[start] - 0.5 || rect[end] > bounds[end] + 0.5) return false;
+    }
+    const minimum = Math.max(-port.el[scroll], rect[end] - visiblePort[end]);
+    const maximum = Math.min(port.el[size] - port.el[client] - port.el[scroll], rect[start] - visiblePort[start]);
+    return minimum <= maximum + 0.5;
+  };
   const textEls = [...document.body.querySelectorAll('*')].filter(el =>
     !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName) && shown(el) && !ignored(el)
     && [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()));
@@ -77,29 +130,40 @@ function collect({allow, ignore}) {
     if (cs.display !== 'inline' && cs.overflowX === 'visible' && cs.overflowY === 'visible'
         && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) && el.clientWidth > 0)
       push('spill', el, `中身 ${el.scrollWidth}×${el.scrollHeight} / 枠 ${el.clientWidth}×${el.clientHeight}`);
-    // 祖先に切られる（スクロールする箱は除く）
-    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
-      const pc = getComputedStyle(p);
-      const cx = ['hidden', 'clip'].includes(pc.overflowX), cy = ['hidden', 'clip'].includes(pc.overflowY);
-      if (!cx && !cy) continue;
-      const q = p.getBoundingClientRect();
-      const over = Math.max(cx ? Math.max(q.left - r.left, r.right - q.right) : 0, cy ? Math.max(q.top - r.top, r.bottom - q.bottom) : 0);
+    const ancestors = [];
+    for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+      ancestors.push({el: p, style: getComputedStyle(p), rect: p === el ? r : p.getBoundingClientRect()});
+    }
+    const range = document.createRange();
+    const linesByText = [];
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+      range.selectNodeContents(n);
+      linesByText.push([...range.getClientRects()]);
+    }
+    const lines = linesByText.flat();
+    const canReadLines = axis => lines.length > 0 && lines.every(line => reachable(ancestors, line, axis));
+    const reachableByAxis = {};
+    // スクロールできる距離の中で枠に収まる軸だけ、外側の切り抜きの指摘を出しません。
+    for (const {el: p, style: pc, rect: q} of ancestors.slice(1)) {
+      const x = hardClip(pc.overflowX) ? Math.max(q.left - r.left, r.right - q.right) : 0;
+      const y = hardClip(pc.overflowY) ? Math.max(q.top - r.top, r.bottom - q.bottom) : 0;
+      const over = Math.max(
+        x > 0.5 && !(reachableByAxis.x ??= canReadLines('x')) ? x : 0,
+        y > 0.5 && !(reachableByAxis.y ??= canReadLines('y')) ? y : 0,
+      );
       if (over > 0.5) { push('clipped', el, `${over.toFixed(1)}px 切られている（${desc(p)}）`); break; }
     }
     // 他の要素に隠れる（各行の中心で当たり判定）。
     // **自分か祖先の overflow で切られて描画されない行は数えない**（#189・2026-11-04）。line-clamp で 2 行に切った本文の
     // 3 行目以降は、描画されないのに位置だけを持ち、下の要素に「隠れている」と数えられていた（portfolio の Expertise カード）
     let cl = -Infinity, ct = -Infinity, cr = Infinity, cb = Infinity;
-    for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
-      const pc = getComputedStyle(p), q = p.getBoundingClientRect();
-      if (['hidden', 'clip'].includes(pc.overflowX)) { cl = Math.max(cl, q.left); cr = Math.min(cr, q.right); }
-      if (['hidden', 'clip'].includes(pc.overflowY)) { ct = Math.max(ct, q.top); cb = Math.min(cb, q.bottom); }
+    for (const {style: pc, rect: q} of ancestors) {
+      if (hardClip(pc.overflowX)) { cl = Math.max(cl, q.left); cr = Math.min(cr, q.right); }
+      if (hardClip(pc.overflowY)) { ct = Math.max(ct, q.top); cb = Math.min(cb, q.bottom); }
     }
-    const range = document.createRange();
-    for (const n of el.childNodes) {
-      if (n.nodeType !== 3 || !n.textContent.trim()) continue;
-      range.selectNodeContents(n);
-      for (const line of range.getClientRects()) {
+    for (const textLines of linesByText) {
+      for (const line of textLines) {
         const x = line.left + line.width / 2, y = line.top + line.height / 2;
         if (x < 0 || y < 0 || x >= vw || y >= vh) continue;
         if (x < cl || x > cr || y < ct || y > cb) continue;   // 切られて描画されない行

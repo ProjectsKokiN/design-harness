@@ -55,6 +55,53 @@ const page = url => ({
   ignore: [{selector: '#banner', why: '下書きの組み立てにだけ出る帯'}],
 });
 
+test('スクロール後に読める文字と、枠で切れたままの文字を区別します', {timeout: 60000}, async () => {
+  const fixture = `<!doctype html><meta charset="utf-8"><style>
+body { margin: 0; font: 16px/24px sans-serif; }
+.window { position: relative; display: inline-block; width: 180px; height: 100px; overflow: clip; }
+.scroll { height: 100px; overflow: auto; }
+.blocked { overflow: hidden; }
+.gap { height: 180px; }
+.inner-clip { height: 10px; overflow: hidden; }
+.border-clip { height: 8px; border-bottom: 20px solid; overflow: clip; }
+.reverse { display: flex; flex-direction: column-reverse; }
+.reverse p { position: relative; top: 100px; flex: 0 0 24px; }
+.reverse .gap { flex: 0 0 250px; }
+.outside { position: fixed; top: calc(100vh + 20px); left: 0; height: 84px; }
+.outside .scroll { height: 84px; }
+.outside .gap { height: 55px; }
+.outside .tail { height: 300px; }
+p { margin: 0; }
+aside { position: absolute; inset: 0 0 auto 0; height: 24px; background: white; }
+</style>
+<div class="window"><div class="scroll"><div class="gap"></div><p id="reachable" style="transform:translateY(0px)">スクロールで読めます<br>下の行も読めます<br>高さより長い段落です<br>上から順に読めます<br>途中も切れません<br>最後の行です</p></div></div>
+<div class="window"><div class="scroll"><div class="gap"></div><div class="inner-clip"><p id="inner">内側で切れます</p></div></div></div>
+<div class="window"><div class="scroll blocked"><div class="gap"></div><p id="blocked">操作では読めません</p></div></div>
+<div class="window"><div class="scroll"><p id="covered">枠内で覆われます</p></div><aside></aside></div><br>
+<div class="window"><div class="scroll" inert><div class="gap"></div><p id="inert">操作できない枠です</p></div></div>
+<div class="window"><div class="scroll reverse"><p id="reverse">逆向きのスクロール枠です</p><div class="gap"></div></div></div>
+<div class="window"><div class="scroll"><div class="gap"></div><div class="border-clip"><p id="border">枠線の内側で切れます</p></div></div></div>
+<div class="window outside"><div id="outside-port" class="scroll"><div class="gap"></div><p id="outside">画面外の枠です</p><div class="tail"></div></div></div>
+<script>document.getElementById('outside-port').scrollTop = 120;</script>`;
+  const url = `data:text/html;charset=utf-8,${encodeURIComponent(fixture)}`;
+  const report = await check({chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL,
+    pages: [{url, viewports: [{width: 820, height: 620}, {width: 820, height: 500}]}]});
+  assert.equal(report.results.filter(row => row.status === 'checked').length, 4, JSON.stringify(report.results));
+  for (const browser of ['chromium', 'webkit']) {
+    for (const viewport of ['820x620', '820x500']) {
+      const failures = report.results.filter(row => row.browser === browser && row.viewport === viewport && row.status === 'failed');
+      assert.ok(!failures.some(row => row.target === '#reachable'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#inner' && row.check === 'clipped'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#blocked' && row.check === 'clipped'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#covered' && row.check === 'occluded'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#inert' && row.check === 'clipped'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#reverse' && row.check === 'clipped'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#border' && row.check === 'clipped'), JSON.stringify(failures));
+      assert.ok(failures.some(row => row.target === '#outside' && row.check === 'clipped'), JSON.stringify(failures));
+    }
+  }
+});
+
 test('正常なページは違反0、壊し方ごとにその種類で落ちる', {timeout: 600000}, async () => {
   let broken = null;
   const server = createServer((req, res) => {
