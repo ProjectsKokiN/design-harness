@@ -34,32 +34,38 @@
     {
       "name": "gen_colors.py",
       "why": "デザインシステムごとに色の階層が違う（414 は Prim/Sem の2層、aub は ColorSemantic のみ）",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/196"
     },
     {
       "name": "gen_typography.py",
       "why": "書体の枠と Text Styles の構造がデザインシステムごとに違う",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/197"
     },
     {
       "name": "gen_surfaces.py",
       "why": "面の作り方が component set の構造に依存する",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/198"
     },
     {
       "name": "gen_component_specs.py",
       "why": "変異表の畳み方が軸の構成に依存する",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/199"
     },
     {
       "name": "design_check.py",
       "why": "薄い入口。案件固有の HOOKS（soften の条件）を持つ",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/200"
     },
     {
       "name": "verify.sh",
       "why": "統合検査の入口。共通の必須段は ci/verify.sh.template から配るが、案件固有の段（同梱DB・ゴールデンの出所・カタログ）は案件が足す",
-      "reviewBy": "2026-12-31"
+      "reviewBy": "2026-12-31",
+      "issue": "https://github.com/ProjectsKokiN/design-harness/issues/201"
     }
   ]
 }
