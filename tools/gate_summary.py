@@ -36,6 +36,11 @@ planttalk（2026-09-19）で、`design_check.py` 違反 0・`swiftc -parse` 全�
 読めていないと、覆っている段まで「宣言なし」と出ます（**言うことが間違う**）。
 渡されたのに読めないときは 2 で止めます。宣言を持たない案件は `--config` を渡しません
 （`ci/verify.sh.template` は `design/stages.json` があるときだけ渡します）。
+
+**2026-12-23 に足したこと**（#240・#225）: `--result-file`（`stage_run.py` が控えた段の結果）を
+渡すと、「確かめられなかった」の中身を言います——**未実施**（準備不足・前提の段が通っていない・
+この回に呼ばれなかった など）か、**中断**（時間切れ）か。渡さなければ今までどおりです。
+控えが読めないときは、そう言って中身を付けずに出します（判定も終了コードも変えません）。
 """
 from __future__ import annotations
 
@@ -47,6 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import stage_run as _sr
 
 #: stage_check.py / not_yet_check.py と同じ見分け方
 COND_RX = re.compile(r"条件(\d+)")
@@ -96,8 +102,29 @@ def declared(conf_path: Path | None):
     return {norm(k) for k in decl} if isinstance(decl, dict) else set()
 
 
-def classify(rows, decl):
-    """条件番号 → [(段, 状態)]。状態は 4 つ。"""
+def read_details(path: Path | None):
+    """段の名前 → 「未実施: 準備不足」のような中身。**読めなければ None**（渡されていなければ空）。"""
+    if path is None:
+        return {}
+    try:
+        rows = _sr.read_results(path)
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for d in rows:
+        if d.get("preflight"):
+            continue
+        st = d.get("status")
+        if st in ("not_run", "aborted"):
+            out[str(d.get("name"))] = (f"{_sr.STATUS_JA[st]}: "
+                                       f"{_sr.REASON_JA.get(d.get('reason'), '理由の控えなし')}")
+        else:
+            out.pop(str(d.get("name")), None)
+    return out
+
+
+def classify(rows, decl, details=None):
+    """条件番号 → [(段, 状態)]。状態は 4 つ。`details` があれば、確かめられなかった中身を添える。"""
     out: dict[str, list] = {}
     for name, rc in rows:
         conds = COND_RX.findall(name)
@@ -108,6 +135,8 @@ def classify(rows, decl):
             state = "測って合格"
         elif rc == 2:
             state = "確かめられなかった（宣言あり）" if has else "確かめられなかった（**宣言なし**）"
+            if details and details.get(name):
+                state += f" — {details[name]}"
         else:
             state = "**違反を宣言で覆っている**" if has else "**確かめて違反**"
         for c in conds:
@@ -119,6 +148,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gate-file", type=Path)
     ap.add_argument("--config", type=Path, default=None)
+    ap.add_argument("--result-file", type=Path, default=None,
+                    help="stage_run.py が控えた段の結果（未実施・中断の中身を言うため。無くてもよい）")
     ap.add_argument("--self-test", "--selftest", dest="self_test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -136,7 +167,11 @@ def main(argv=None) -> int:
     if not rows:
         print("段の結果が 1 件もありません。**何を保証したか言えません。**")
         return 2
-    by = classify(rows, decl)
+    details = read_details(a.result_file)
+    if details is None:
+        print(f"注意: 段の結果の控えを読めません: {a.result_file}。"
+              f"「確かめられなかった」の中身（未実施か中断か）は付けずに出します", file=sys.stderr)
+    by = classify(rows, decl, details)
     if not by:
         print("**関門の条件（条件N）を名前に持つ段が 1 つもありません。**"
               "Figma との照合は、この結果からは何も言えません")
@@ -228,6 +263,44 @@ def self_test() -> int:
         gate.write_text("\n", encoding="utf-8")
         if rc_of(["--gate-file", str(gate)]) != 2:
             print("self-test NG: **段の結果が 0 件なのに 2 で止まりません**"); ok = False
+
+        # ── 未実施・中断の中身を言う（#240・#225・2026-12-23）────────────
+        res = r / "results.jsonl"
+
+        def with_results(lines, recs):
+            gate.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            res.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in recs),
+                           encoding="utf-8", newline="\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                rc = main(["--gate-file", str(gate), "--result-file", str(res)])
+            return rc, buf.getvalue()
+
+        fresh = "鮮度（条件4: Figma 本体）"
+        rc, out = with_results(
+            [core + "\t2", fresh + "\t2"],
+            [{"name": core, "status": "not_run", "reason": "missing"},
+             {"name": fresh, "status": "aborted", "reason": "timeout"}])
+        if "未実施: 準備不足" not in out or "中断: 時間切れ" not in out:
+            print("self-test NG: 確かめられなかった段が、未実施か中断かを言いません"); ok = False
+        if "宣言なし" not in out or rc != 0:
+            print("self-test NG: 中身を付けたら、宣言の有無の表示か終了コードが変わりました"); ok = False
+        rc, out = with_results(
+            [core + "\t0"],
+            [{"name": core, "status": "not_run", "reason": "missing"},
+             {"name": core, "status": "pass", "reason": "passed"},
+             {"name": fresh, "preflight": True, "ready": False}])
+        if "未実施" in out or "すべて測って合格" not in out:
+            print("self-test NG: 回し直して通った段に、前の未実施を付けました"); ok = False
+        res.write_text("{壊れた\n", encoding="utf-8")
+        gate.write_text(core + "\t2\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = main(["--gate-file", str(gate), "--result-file", str(res)])
+        if rc != 0 or "確かめられなかった" not in buf.getvalue() or "未実施" in buf.getvalue():
+            print("self-test NG: 控えが読めないとき、条件ごとの表示まで止めました"); ok = False
+        if read_details(r / "ない.jsonl") is not None or read_details(None) != {}:
+            print("self-test NG: 無い控えを「0 件」として読みました"); ok = False
     print("self-test: " + ("OK" if ok else "NG"))
     return 0 if ok else 1
 

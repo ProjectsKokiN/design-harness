@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""段の結果の控えを読んで、**通過・不合格・未実施・中断を分けてまとめる**（#240・#225・2026-12-23）。
+
+## なぜ要るか
+
+verify.sh は段ごとに OK / NG を出しますが、**「確かめていない段」は通った段に紛れます。**
+
+実害（2026-12-16〜17・文科省の案件）:
+
+- 原本の PDF を使う段が、置き場が無いと echo だけで終わり、**通った段と同じ表示・終了コード0**
+  だった。合流前の確認から黙って抜けていた（#240）
+- 検査用のコピーに node_modules が無くて組み立てが落ち、**そこから先の18段が落ちた**。
+  コードの問題か準備の問題か、ログからは判断できなかった（#225）
+
+`stage_run.py` が段ごとに控えた結果（1段1行の JSON）を読んで、最後に次を出します。
+
+- 4つの数（通過・不合格・未実施・中断）。**未実施と中断は通過に数えません**
+- 未実施の段と理由（準備不足なら何が無いか・前提の段が落ちたならどの段か）
+- 中断した段（時間切れ）
+- verify.sh に書いてあるのに、この回に呼ばれなかった段（`if` で囲んで飛ばした段など）
+
+## これは検査の結果であって、通すかどうかの判断ではありません
+
+期限つきの宣言（`design/stages.json` の「まだ測れない」）で関門を通すかどうかは、
+`not_yet_check.py` が別に判定します。**ここでは宣言を読みません。**結果と判断を混ぜると、
+「宣言があるから未実施でよい」と「確かめた」が同じ表示になります。
+
+## 使い方（verify.sh の最後から呼ぶ。手で回してもよい）
+
+    stage_result.py --summary        [--result-file <控え>]
+    stage_result.py --failed-list    [--result-file <控え>] [--expected-file <予告した段の一覧>]
+    stage_result.py --mark-uncalled --verify design/verify.sh [--result-file <控え>]
+    stage_result.py --preflight-summary [--result-file <控え>]
+
+`--result-file` を省くと、環境変数 HARNESS_RESULT_FILE を読みます。
+
+## 終了コード
+
+    --summary            0 = 必須の段が全部通過 / 1 = 不合格がある / 2 = 不合格は無いが未実施か中断がある
+    --failed-list        0 = 出せた（通過でない必須の段を `名前<TAB>終了コード` で1行ずつ）
+    --mark-uncalled      0 = 見られた（呼ばれなかった段があれば、未実施として控えに足す）
+    --preflight-summary  0 = 準備が全部揃っている / 2 = 足りない物がある
+    どれも、控えや verify.sh が無い・読めないときは 2（**0 件として読みません**）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import stage_run as sr
+
+#: stage_check.py の STEP_RX と同じ読み方（段の行）
+STEP_RX = re.compile(r'^\s*(step|note)\s+"([^"]+)"')
+
+
+def load(path):
+    """控えを読む。(段の結果, 準備の確かめ) を返す。同じ名前は後ろが勝つ。"""
+    runs, pre = {}, {}
+    for d in sr.read_results(path):
+        (pre if d.get('preflight') else runs)[str(d['name'])] = d
+    return runs, pre
+
+
+def declared_stages(verify_path):
+    """verify.sh に書いてある段。`[(種類, 名前)]`。名前に変数（$）を含む行は読めないので外す。"""
+    text = Path(verify_path).read_text(encoding='utf-8', errors='replace')
+    out, seen = [], set()
+    for line in text.splitlines():
+        m = STEP_RX.match(line)
+        if not m or '$' in m.group(2) or m.group(2) in seen:
+            continue
+        seen.add(m.group(2))
+        out.append((m.group(1), m.group(2)))
+    return out
+
+
+def mark_uncalled(verify_path, result_file):
+    """verify.sh に書いてあるのに結果が無い段を、未実施として控えに足す。足した名前を返す。"""
+    runs, _ = load(result_file) if Path(result_file).is_file() else ({}, {})
+    added = []
+    for kind, name in declared_stages(verify_path):
+        if name in runs:
+            continue
+        rec = {'schema': sr.SCHEMA, 'name': name, 'note': kind == 'note', 'status': 'not_run',
+               'reason': 'uncalled', 'exit_code': 2, 'seconds': 0.0}
+        if not sr.write_result(result_file, rec):
+            raise OSError(f'控えに書けません: {result_file}')
+        added.append((kind, name))
+    return added
+
+
+def gating(runs, expected=()):
+    """通過でない必須の段（報せの段と、呼んだ側が予告した段は除く）。"""
+    return [d for d in runs.values()
+            if not d.get('note') and d.get('status') != 'pass' and d.get('name') not in expected]
+
+
+def why_of(d):
+    """その段が通過でない理由を、1行で。"""
+    reason = d.get('reason')
+    if reason == 'missing':
+        items = []
+        for m in d.get('missing') or []:
+            how = f'（直し方: {m["how"]}）' if m.get('how') else ''
+            items.append(f'{sr.NEED_JA.get(m.get("kind"), m.get("kind"))} {m.get("value")} — {m.get("why")}{how}')
+        return '次が足りません: ' + ' / '.join(items) if items else '準備不足'
+    if reason == 'blocked':
+        items = []
+        for b in d.get('blocked_by') or []:
+            st = sr.STATUS_JA.get(b.get('status'), '結果がありません')
+            items.append(f'「{b.get("name")}」が{st}')
+        return '前提の段 ' + '・'.join(items) if items else '前提の段が通っていない'
+    if reason == 'self_reported':
+        return ' / '.join(d.get('reports') or []) or '理由が書かれていません'
+    if reason == 'timeout':
+        t = d.get('timeout')
+        return f'{t:g} 秒で終わらず止めました' if isinstance(t, (int, float)) else '時間切れで止めました'
+    if reason == 'uncalled':
+        return 'verify.sh に書いてありますが、この回に呼ばれていません（if で囲んで飛ばしていないか）'
+    if reason == 'violation':
+        return f'終了コード {d.get("exit_code")}'
+    if d.get('detail'):
+        return str(d['detail'])
+    return sr.REASON_JA.get(reason, str(reason))
+
+
+def summary(result_file, out=None) -> int:
+    out = out or sys.stdout
+    runs, _ = load(result_file)
+    if not runs:
+        print('段の結果が 1 件もありません。**何を確かめたか言えません。**', file=out)
+        return 2
+    need = [d for d in runs.values() if not d.get('note')]
+    notes = [d for d in runs.values() if d.get('note')]
+
+    def count(rows, st):
+        return sum(1 for d in rows if d.get('status') == st)
+
+    print('  必須の段: ' + ' / '.join(f'{sr.STATUS_JA[s]} {count(need, s)}' for s in sr.STATUS_JA)
+          + f'（全 {len(need)} 段）', file=out)
+    if notes:
+        print('  報せの段（落とさない）: '
+              + ' / '.join(f'{sr.STATUS_JA[s]} {count(notes, s)}' for s in sr.STATUS_JA), file=out)
+
+    def block(title, rows):
+        if not rows:
+            return
+        print(f'  {title}: {len(rows)} 件', file=out)
+        for d in rows:
+            mark = '（報せ）' if d.get('note') else ''
+            print(f'    {d.get("name")}{mark} — {why_of(d)}', file=out)
+
+    all_rows = list(runs.values())
+    for reason in ('missing', 'blocked', 'uncalled', 'self_reported', 'stage_said',
+                   'cannot_start', 'bad_args'):
+        block(f'未実施（{sr.REASON_JA[reason]}）',
+              [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') == reason])
+    block('未実施（理由の控えなし）',
+          [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') not in sr.REASON_JA])
+    block('中断（時間切れ）', [d for d in all_rows if d.get('status') == 'aborted'])
+    block('不合格（確かめて違反）', [d for d in all_rows if d.get('status') == 'fail'])
+    unknown = [d for d in all_rows if d.get('status') not in sr.STATUS_JA]
+    block('状態が読めない控え', unknown)
+
+    bad = gating(runs)
+    if not bad:
+        print('  **必須の段は、全部確かめて通過しています。**', file=out)
+        return 0
+    n_not = sum(1 for d in bad if d.get('status') != 'fail')
+    if n_not:
+        print(f'  **未実施・中断の {n_not} 段は、通過に数えていません**（確かめていないものを緑にしない）。',
+              file=out)
+    print('  これは検査の結果です。期限つきの宣言（まだ測れない）で関門を通すかは、別に判定します。',
+          file=out)
+    if any(d.get('status') == 'fail' for d in bad):
+        return 1
+    return 2
+
+
+def failed_list(result_file, expected=(), out=None) -> int:
+    out = out or sys.stdout
+    runs, _ = load(result_file)
+    for d in gating(runs, expected):
+        code = d.get('exit_code')
+        if not isinstance(code, int) or code == 0:
+            code = 2 if d.get('status') in ('not_run', 'aborted') else 1
+        print(f'{d.get("name")}\t{code}', file=out)
+    return 0
+
+
+def preflight_summary(result_file, out=None) -> int:
+    out = out or sys.stdout
+    _, pre = load(result_file)
+    if not pre:
+        print('準備の確かめが 1 件もありません。**準備が揃っているか言えません。**', file=out)
+        return 2
+    not_ready = [d for d in pre.values() if not d.get('ready')]
+    declared = sum(1 for d in pre.values() if d.get('declared'))
+    #: 報せの段（落とさない段）の準備不足は、並べるが終了コードには数えない
+    blocking = [d for d in not_ready if not d.get('note')]
+    print(f'  段 {len(pre)} のうち、準備を宣言している段 {declared} / 準備が足りない段 {len(not_ready)}'
+          + (f'（うち報せの段 {len(not_ready) - len(blocking)}）' if len(blocking) != len(not_ready) else ''),
+          file=out)
+    items = {}
+    for d in not_ready:
+        for m in d.get('missing') or []:
+            key = (m.get('kind'), m.get('value'), m.get('why'), m.get('how') or '')
+            items.setdefault(key, []).append(d.get('name'))
+    if items:
+        print(f'  足りない物: {len(items)} 件', file=out)
+        for (kind, value, why, how), names in items.items():
+            tail = f'（直し方: {how}）' if how else ''
+            print(f'    {sr.NEED_JA.get(kind, kind)} {value} — {why}{tail}', file=out)
+            print(f'      これが無いと実行できない段: {"・".join(str(n) for n in names)}', file=out)
+    blocked = [d for d in not_ready if d.get('blocked_by') and not d.get('missing')]
+    if blocked:
+        print(f'  前提の段の準備が足りないので、実行できない段: {len(blocked)} 件', file=out)
+        for d in blocked:
+            print(f'    {d.get("name")} — 前提: '
+                  + '・'.join(f'「{b.get("name")}」' for b in d['blocked_by']), file=out)
+    if not blocking:
+        print('  **必須の段に宣言された準備は、全部揃っています。**'
+              '（宣言の無い段の準備は、回したときに分かります）', file=out)
+        return 0
+    print('  **準備が足りません。これは検査の失敗ではありません。**上を揃えてから回してください。',
+          file=out)
+    return 2
+
+
+def self_test() -> int:
+    import io
+    import tempfile
+    ok = True
+
+    def check(cond, msg):
+        nonlocal ok
+        if not cond:
+            print(f'self-test NG: {msg}')
+            ok = False
+
+    def rec(name, status, reason, code, **kw):
+        d = {'schema': sr.SCHEMA, 'name': name, 'note': False, 'status': status,
+             'reason': reason, 'exit_code': code}
+        d.update(kw)
+        return d
+
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        res = t / 'r.jsonl'
+
+        def put(*rows):
+            res.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows),
+                           encoding='utf-8', newline='\n')
+
+        def run(argv):
+            buf = io.StringIO()
+            old = sys.stdout
+            sys.stdout = buf
+            try:
+                rc = main(argv + ['--result-file', str(res)])
+            finally:
+                sys.stdout = old
+            return rc, buf.getvalue()
+
+        ok_rec = rec('禁止パターン（全量・条件1）', 'pass', 'passed', 0)
+        fail_rec = rec('テスト', 'fail', 'violation', 1)
+        miss = rec('組み立て', 'not_run', 'missing', 2,
+                   missing=[{'kind': 'dir', 'value': 'web/node_modules', 'why': 'ありません',
+                             'how': 'cd web && npm ci'}])
+        blk = rec('画面の計測', 'not_run', 'blocked', 2,
+                  blocked_by=[{'name': '組み立て', 'status': 'not_run'}])
+        tmo = rec('止まる段', 'aborted', 'timeout', 2, timeout=600)
+        said = rec('原本の照合', 'not_run', 'self_reported', 2, reports=['原本の PDF がありません'])
+        note = rec('Figma の直値', 'not_run', 'stage_said', 2, note=True)
+
+        # 全部通過
+        put(ok_rec)
+        rc, out = run(['--summary'])
+        check(rc == 0 and '全部確かめて通過' in out, f'全部通過なのに 0 でない: {rc}')
+
+        # 未実施・中断だけ → 2。**通過に数えない**
+        put(ok_rec, miss, blk, tmo, said, note)
+        rc, out = run(['--summary'])
+        check(rc == 2, f'未実施と中断があるのに 2 でない（**確かめていないものを通過に数えた**）: {rc}')
+        check('通過 1 / 不合格 0 / 未実施 3 / 中断 1' in out, '4つの数を分けて出していない:\n' + out)
+        check('web/node_modules' in out and 'cd web && npm ci' in out, '足りない物と直し方を出していない')
+        check('「組み立て」が未実施' in out, '前提のどの段が落ちたかを出していない')
+        check('600 秒で終わらず' in out, '時間切れの段を出していない')
+        check('原本の PDF がありません' in out, '段が自分で書いた理由を出していない')
+        check('Figma の直値（報せ）' in out and '報せの段' in out, '報せの段を分けて出していない')
+        check('通過に数えていません' in out and '別に判定します' in out,
+              '未実施を通過に数えないことと、宣言の判断が別であることを言っていない')
+
+        # 不合格があれば 1
+        put(ok_rec, miss, fail_rec)
+        rc, out = run(['--summary'])
+        check(rc == 1 and '不合格（確かめて違反）: 1 件' in out, f'不合格があるのに 1 でない: {rc}')
+
+        # 報せの段だけが未実施なら、必須の段は通過
+        put(ok_rec, note)
+        rc, out = run(['--summary'])
+        check(rc == 0, f'報せの段の未実施で、必須の段を落とした: {rc}')
+
+        # 同じ名前は後ろが勝つ（回し直した段）
+        put(fail_rec, rec('テスト', 'pass', 'passed', 0))
+        check(run(['--summary'])[0] == 0, '回し直して通った段を、前の結果で数えた')
+
+        # 関門に渡す一覧: 通過でない必須の段だけ。予告した段と報せの段は出さない
+        put(ok_rec, miss, fail_rec, tmo, note)
+        exp = t / 'expected.txt'
+        exp.write_text('テスト\n', encoding='utf-8')
+        rc, out = run(['--failed-list'])
+        check(rc == 0 and out.splitlines() == ['組み立て\t2', 'テスト\t1', '止まる段\t2'],
+              f'通過でない必須の段の一覧が違う: {out!r}')
+        rc, out = run(['--failed-list', '--expected-file', str(exp)])
+        check(out.splitlines() == ['組み立て\t2', '止まる段\t2'], f'予告した段を外していない: {out!r}')
+        put(rec('コードなし', 'not_run', 'uncalled', None), rec('コード0の違反', 'fail', 'violation', 0))
+        rc, out = run(['--failed-list'])
+        check(out.splitlines() == ['コードなし\t2', 'コード0の違反\t1'],
+              f'終了コードの無い控えを 0 で渡した: {out!r}')
+
+        # 呼ばれなかった段
+        sh = t / 'verify.sh'
+        sh.write_text('step "禁止パターン（全量・条件1）" x\n'
+                      '# step "注釈の中の段" x\n'
+                      'if false; then\n  step "飛ばした段" \\\n    x\nfi\n'
+                      'note "呼ばれなかった報せ" x\n'
+                      'step "$NAME" x\n'
+                      'step "禁止パターン（全量・条件1）" y\n', encoding='utf-8')
+        put(ok_rec)
+        rc, out = run(['--mark-uncalled', '--verify', str(sh)])
+        runs, _ = load(res)
+        check(rc == 0 and runs.get('飛ばした段', {}).get('reason') == 'uncalled',
+              f'**verify.sh にあるのに呼ばれなかった段を、未実施にしていない**: {rc}')
+        check(runs.get('呼ばれなかった報せ', {}).get('note') is True, '呼ばれなかった報せの段の印が違う')
+        check('注釈の中の段' not in runs and '$NAME' not in runs, '注釈や変数の名前を段として数えた')
+        check(len(runs) == 3, f'呼ばれた段まで足した: {sorted(runs)}')
+        rc, out = run(['--summary'])
+        check(rc == 2 and 'この回に呼ばれていません' in out, f'呼ばれなかった段を通過に数えた: {rc}')
+        rc, _ = run(['--mark-uncalled', '--verify', str(sh)])
+        check(rc == 0 and len(load(res)[0]) == 3, '2回呼ぶと、同じ段を足し直した')
+        check(run(['--mark-uncalled', '--verify', str(t / '無い.sh')])[0] == 2,
+              'verify.sh が無いのに 2 で止まらない')
+        check(run(['--mark-uncalled'])[0] == 2, '--verify が無いのに 2 で止まらない')
+
+        # 準備の確かめのまとめ
+        pre_ok = {'schema': 1, 'name': 'A', 'preflight': True, 'ready': True, 'declared': 1,
+                  'missing': [], 'blocked_by': []}
+        pre_ng = {'schema': 1, 'name': '組み立て', 'preflight': True, 'ready': False, 'declared': 1,
+                  'missing': miss['missing'], 'blocked_by': []}
+        pre_ng2 = {'schema': 1, 'name': '型の検査', 'preflight': True, 'ready': False, 'declared': 1,
+                   'missing': miss['missing'], 'blocked_by': []}
+        pre_blk = {'schema': 1, 'name': '画面の計測', 'preflight': True, 'ready': False, 'declared': 1,
+                   'missing': [], 'blocked_by': [{'name': '組み立て', 'status': 'not_run'}]}
+        put(pre_ok)
+        rc, out = run(['--preflight-summary'])
+        check(rc == 0 and '全部揃っています' in out, f'準備が揃っているのに 0 でない: {rc}')
+        put(pre_ok, dict(pre_ng, note=True))
+        rc, out = run(['--preflight-summary'])
+        check(rc == 0 and 'うち報せの段 1' in out and 'web/node_modules' in out,
+              f'報せの段の準備不足で止めた、または並べていない: {rc}')
+        put(pre_ok, pre_ng, pre_ng2, pre_blk)
+        rc, out = run(['--preflight-summary'])
+        check(rc == 2 and '足りない物: 1 件' in out and '組み立て・型の検査' in out,
+              f'足りない物を1つにまとめて、困る段を並べていない: {rc}\n{out}')
+        check('実行できない段: 1 件' in out and '画面の計測' in out, '前提の段で止まる段を出していない')
+        check('検査の失敗ではありません' in out, '準備不足を検査の失敗と区別して言っていない')
+        check(run(['--summary'])[0] == 2, '準備の確かめだけの控えを、段の結果として数えた')
+        put(ok_rec)
+        check(run(['--preflight-summary'])[0] == 2, '準備の確かめが無いのに、揃っていると言った')
+
+        # 控えが無い・壊れている・空 → 2（0 件として読まない）
+        res.write_text('{壊れた\n', encoding='utf-8')
+        for mode in ('--summary', '--failed-list', '--preflight-summary'):
+            check(run([mode])[0] == 2, f'**壊れた控えを 0 件として読んだ**: {mode}')
+        check(run(['--mark-uncalled', '--verify', str(sh)])[0] == 2, '壊れた控えに足そうとした')
+        res.write_text('', encoding='utf-8')
+        check(run(['--summary'])[0] == 2, '段の結果が 0 件なのに 2 で止まらない')
+        res.unlink()
+        for mode in ('--summary', '--failed-list', '--preflight-summary'):
+            check(run([mode])[0] == 2, f'控えが無いのに 2 で止まらない: {mode}')
+        check(run(['--failed-list', '--expected-file', str(t / '無い.txt')])[0] == 2,
+              '予告の一覧が読めないのに 2 で止まらない')
+
+        # 控えの指定が無い・することの指定が無い
+        saved = os.environ.pop(sr.RESULT_ENV, None)
+        try:
+            buf = io.StringIO()
+            old = sys.stdout
+            sys.stdout = buf
+            try:
+                rc = main(['--summary'])
+            finally:
+                sys.stdout = old
+            check(rc == 2, '控えの指定が無いのに 2 で止まらない')
+        finally:
+            if saved is not None:
+                os.environ[sr.RESULT_ENV] = saved
+        put(ok_rec)
+        check(run([])[0] == 2, 'することの指定が無いのに 2 で止まらない')
+
+    check(why_of({'reason': 'violation', 'exit_code': 3}) == '終了コード 3'
+          and '準備不足' == why_of({'reason': 'missing'})
+          and 'x' == why_of({'reason': 'bad_args', 'detail': 'x'}), '理由の言い方が変わった')
+
+    print('self-test: ' + ('OK' if ok else 'NG'))
+    return 0 if ok else 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description='段の結果の控えを読んでまとめる')
+    ap.add_argument('--result-file', default=os.environ.get(sr.RESULT_ENV) or None)
+    ap.add_argument('--summary', action='store_true')
+    ap.add_argument('--failed-list', action='store_true')
+    ap.add_argument('--expected-file', type=Path, default=None,
+                    help='呼んだ側が予告した段の名前を1行ずつ書いたファイル（関門に渡す一覧から外す）')
+    ap.add_argument('--mark-uncalled', action='store_true')
+    ap.add_argument('--verify', type=Path, default=None, help='verify.sh（--mark-uncalled で読む）')
+    ap.add_argument('--preflight-summary', action='store_true')
+    ap.add_argument("--self-test", action="store_true")   # 変異試験は、この書き方（二重引用符）で旗を探します
+    a = ap.parse_args(argv)
+    if a.self_test:
+        return self_test()
+    if not a.result_file:
+        print(f'段の結果の控えが指定されていません（--result-file か環境変数 {sr.RESULT_ENV}）。'
+              f'**何を確かめたか言えません。**')
+        return 2
+    try:
+        if a.mark_uncalled:
+            if a.verify is None or not a.verify.is_file():
+                print(f'verify.sh がありません: {a.verify}。**呼ばれなかった段を見られません。**')
+                return 2
+            for kind, name in mark_uncalled(a.verify, a.result_file):
+                tag = '報せの段' if kind == 'note' else '段'
+                print(f'未実施（この回に呼ばれなかった）: {tag}「{name}」', file=sys.stderr)
+            return 0
+        if not Path(a.result_file).is_file():
+            print(f'段の結果の控えがありません: {a.result_file}。**何を確かめたか言えません。**')
+            return 2
+        if a.summary:
+            return summary(a.result_file)
+        if a.failed_list:
+            expected = set()
+            if a.expected_file is not None:
+                expected = {l.strip() for l in a.expected_file.read_text(
+                    encoding='utf-8', errors='replace').splitlines() if l.strip()}
+            return failed_list(a.result_file, expected)
+        if a.preflight_summary:
+            return preflight_summary(a.result_file)
+    except (OSError, ValueError) as e:
+        print(f'段の結果の控えを読めません: {e}。**0 件として読むと、未実施が見えなくなります。**')
+        return 2
+    print('することが指定されていません（--summary・--failed-list・--mark-uncalled・--preflight-summary）。')
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

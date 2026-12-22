@@ -17,6 +17,15 @@ PlantTalk の取り込み（同日）で、もう 1 つ分かりました。
 - quick の出口は「まだ測れない段の宣言」を見ずに抜けていたため、**全体の検査なら宣言で
   覆われる段で、quick だけが 1 を返していた**（出口の扱いを finish にまとめた）
 
+文科省の案件（2026-12-16〜17・#240・#225）で、さらに 2 つ分かりました。
+
+- 原本の置き場が無い段が echo だけで終わり、**通った段と同じ表示・終了コード 0** だった
+- 依存が無くて組み立てが落ち、**そこから先の 18 段が落ちた**（準備の問題かコードの問題か分からない）
+
+そこで段の結果を**通過・不合格・未実施・中断**に分けて控えるようにしました（2026-12-23）。
+ここでは決まった作り物（正常・実違反・準備不足・前提の段の失敗・時間切れ・呼ばれなかった段・
+段が自分で言う未実施・準備だけ見る入口）で、**ログの見え方と終了コードの両方**を見ます。
+
 ## 何をするか
 
 元ファイルの `{{ }}` を作り物の呼び出しに置き換え、**道具を全部、決めた終了コードを
@@ -52,6 +61,16 @@ for part in os.environ.get("STUB_RC", "").split(";"):
         if v == "sleep":                       # 止まる段（時間切れの試験・#174）
             import time
             time.sleep(60)
+        if v == "selfreport":                  # 終了コード 0 で終わるが、一部を確かめていないと書く段（#240）
+            with open(os.environ["HARNESS_STAGE_REPORT"], "a", encoding="utf-8") as f:
+                f.write("not_run\\t原本の PDF がありません\\n")
+            sys.exit(0)
+        if v == "dumpfailed":                  # 渡された「落ちた段の一覧」を書き残す（not_yet_check の作り物）
+            a = sys.argv
+            src = Path(a[a.index("--stages-file") + 1]).read_text(encoding="utf-8")
+            with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
+                f.write(src)
+            sys.exit(0)
         if v == "rundir":                      # 作業フォルダを書き残す段（#175）
             d = os.environ.get("HARNESS_RUN_DIR", "")
             with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
@@ -62,6 +81,7 @@ sys.exit(0)
 '''
 
 QUICK_STAGE = "設定の書式（鍵と型。走査対象が0件でも回る）"   # quick の出口より前の段
+PREV_STAGE = "個人の情報（公開に切り替える前に直すもの）"     # その1つ前の段（前提の段の試験に使う）
 PIN_STAGE = "ハーネスの中身（記録されたピンと同じか）"
 
 
@@ -76,7 +96,8 @@ def build(base: Path, git: str):
         (up / "tools" / f"{t}.py").write_text(STUB, encoding="utf-8")
     # **段を回す道具だけは本物**（#174）。作り物にすると、どの段も 0 を返して
     # 段の判定そのものを試せなくなる
-    for real in ("stage_run.py", "_utf8.py"):
+    # 段の結果をまとめる道具も本物（#240）。作り物にすると、未実施が関門に届くかを試せない
+    for real in ("stage_run.py", "stage_result.py", "_utf8.py"):
         shutil.copy(HERE.parent / "tools" / real, up / "tools" / real)
     (up / "engine" / "design_check.py").write_text(STUB, encoding="utf-8")
 
@@ -110,7 +131,8 @@ def build(base: Path, git: str):
 
 def run(prj: Path, home: Path, target=None, stub="", expected=None, extra=None):
     env = {k: v for k, v in os.environ.items()
-           if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR")}
+           if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
+                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT")}
     env.update(HOME=str(home), FIGMA_TOKEN="x", PYTHON=sys.executable,
                PYTHONDONTWRITEBYTECODE="1", STUB_RC=stub)
     env.update(extra or {})
@@ -120,6 +142,36 @@ def run(prj: Path, home: Path, target=None, stub="", expected=None, extra=None):
     r = subprocess.run(cmd, cwd=str(prj), env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=300)
     return r.returncode, r.stdout + r.stderr
+
+
+def results(path: Path):
+    """段の結果の控え（1段1行の JSON）を、名前 → 最後の控え で読む。"""
+    import json
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            d = json.loads(line)
+            out[d["name"]] = d
+    return out
+
+
+class Variant:
+    """案件の verify.sh を、段の前に行を足した形に一時的に書き換える。"""
+
+    def __init__(self, prj: Path, before: str, lines: str):
+        self.path = prj / "design" / "verify.sh"
+        self.before, self.lines = before, lines
+
+    def __enter__(self):
+        self.orig = self.path.read_text(encoding="utf-8")
+        mark = f'step "{self.before}"'
+        if self.orig.count(mark) != 1:
+            raise RuntimeError(f"段が見つかりません（試験の前提が崩れています）: {self.before}")
+        self.path.write_text(self.orig.replace(mark, self.lines + mark), encoding="utf-8")
+        return self
+
+    def __exit__(self, *a):
+        self.path.write_text(self.orig, encoding="utf-8")
 
 
 def main(argv=None):
@@ -132,9 +184,11 @@ def main(argv=None):
         return 2
 
     ok = True
+    n_checks = 0
 
     def ck(cond, msg, out=""):
-        nonlocal ok
+        nonlocal ok, n_checks
+        n_checks += 1
         if not cond:
             ok = False
             print(f"  NG: {msg}", file=sys.stderr)
@@ -236,7 +290,155 @@ def main(argv=None):
         ck(len(dirs) == 2 and dirs[0] != dirs[1], f"検査ごとに別の作業フォルダになっていない: {dirs}")
         ck(all(not Path(d).exists() for d in dirs), f"検査のあと作業フォルダが残っている: {dirs}")
 
-    print("verify_template_test:", "OK（15 通り）" if ok else "NG")
+        # ══ 段の結果を、通過・不合格・未実施・中断に分ける（#240・#225・2026-12-23）══════
+        res = base / "results.jsonl"
+        keep = {"HARNESS_RESULT_FILE": str(res)}
+        missing_dir = base / "node_modules_ない"
+
+        # 13) 正常: 全部の段を pass と控え、4つの数を出す。控えは呼ぶ側が指定した場所に残る
+        rc, out = run(prj, home, extra=keep)
+        r = results(res)
+        ck(rc == 0 and "全部確かめて通過しています" in out and "不合格 0 / 未実施 0 / 中断 0" in out,
+           f"正常な回で、4つの数と通過を言わない（rc={rc}）", out)
+        ck(len(r) > 40 and all(d["status"] == "pass" for d in r.values()),
+           f"正常な回の控えが pass だけになっていない: {sorted(set(d['status'] for d in r.values()))}")
+        ck(r[QUICK_STAGE]["exit_code"] == 0 and "seconds" in r[QUICK_STAGE], "控えに終了コードと秒数が無い")
+        ck(any(d.get("note") for d in r.values()), "報せの段（note）の印が控えに無い")
+        ck(str(res) in out, "指定した控えの場所を言わない", out)
+
+        # 14) 実違反: 不合格（fail）。終了コード 1・見出しは今までどおり NG
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=1", extra=keep)
+        r = results(res)
+        ck(rc == 1 and r[QUICK_STAGE]["status"] == "fail" and r[QUICK_STAGE]["reason"] == "violation",
+           f"違反した段を fail と控えない（rc={rc}）", out)
+        ck("不合格 1 / 未実施 0 / 中断 0" in out and "不合格（確かめて違反）: 1 件" in out,
+           "違反を、未実施や中断と分けて数えない", out)
+
+        # 15) 準備不足: 回さずに未実施。何が無いかと直し方を出す。**通過に数えない**
+        rec = base / "ran.txt"
+        with Variant(prj, QUICK_STAGE, f'needs dir "{missing_dir}" "cd web && npm ci"\n'):
+            rc, out = run(prj, home, target="quick", stub="config_schema_check=rundir",
+                          extra=dict(keep, STUB_OUT=str(rec)))
+        r = results(res)
+        ck(rc == 1 and "NG（確かめられなかった）" in out, f"準備不足の段を通した（rc={rc}）", out)
+        ck(r[QUICK_STAGE]["status"] == "not_run" and r[QUICK_STAGE]["reason"] == "missing",
+           f"準備不足を not_run（missing）と控えない: {r[QUICK_STAGE]}")
+        ck(not rec.exists(), "**準備不足なのに、段のコマンドを回した**")
+        ck("未実施（準備不足）: 1 件" in out and str(missing_dir) in out and "cd web && npm ci" in out,
+           "足りない物と直し方を、最後のまとめに出さない", out)
+        ck("検査の失敗ではありません" in out and "通過に数えていません" in out,
+           "準備不足を、検査の失敗と区別して言わない", out)
+        # 宣言は次の1段にだけ効く（後ろの段まで未実施にしない）
+        with Variant(prj, PREV_STAGE, f'needs dir "{missing_dir}"\n'):
+            rc, out = run(prj, home, target="quick", extra=keep)
+        r = results(res)
+        ck(r[PREV_STAGE]["status"] == "not_run" and r[QUICK_STAGE]["status"] == "pass",
+           "準備の宣言が、次の段より後ろまで効いた")
+
+        # 16) 前提の段が落ちたら、後ろの段は回さずに未実施（「18段が一斉に落ちる」を分ける）
+        with Variant(prj, QUICK_STAGE, f'after "{PREV_STAGE}"\n'):
+            rc, out = run(prj, home, target="quick", stub="privacy_check=1;config_schema_check=rundir",
+                          extra=dict(keep, STUB_OUT=str(rec)))
+            r = results(res)
+            ck(rc == 1 and r[PREV_STAGE]["status"] == "fail" and r[QUICK_STAGE]["status"] == "not_run"
+               and r[QUICK_STAGE]["reason"] == "blocked",
+               f"前提の段が落ちたのに、後ろの段を未実施（blocked）にしない（rc={rc}）", out)
+            ck(not rec.exists(), "**前提の段が落ちているのに、後ろの段のコマンドを回した**")
+            ck("未実施（前提の段が通っていない）: 1 件" in out and f"「{PREV_STAGE}」が不合格" in out
+               and "不合格 1 / 未実施 1 / 中断 0" in out,
+               "前提のどの段が落ちたかを、最後のまとめに出さない", out)
+            # 前提の段が通っていれば、後ろの段は回る
+            rc, out = run(prj, home, target="quick", extra=keep)
+            ck(rc == 0 and results(res)[QUICK_STAGE]["status"] == "pass",
+               f"前提の段が通っているのに、後ろの段を回さない（rc={rc}）", out)
+
+        # 17) 時間切れ: 中断（aborted）。未実施とも違反とも分ける
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=sleep",
+                      extra=dict(keep, HARNESS_STAGE_TIMEOUT="2"))
+        r = results(res)
+        ck(rc == 1 and r[QUICK_STAGE]["status"] == "aborted" and r[QUICK_STAGE]["reason"] == "timeout",
+           f"時間切れを aborted（timeout）と控えない（rc={rc}）", out)
+        ck("不合格 0 / 未実施 0 / 中断 1" in out and "中断（時間切れ）: 1 件" in out,
+           "時間切れを、未実施や違反と分けて数えない", out)
+
+        # 18) 段が終了コード 0 で終わっても、一部を確かめていないと書けば未実施（echo だけで抜けない）
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=selfreport", extra=keep)
+        r = results(res)
+        ck(rc == 1 and r[QUICK_STAGE]["status"] == "not_run" and r[QUICK_STAGE]["reason"] == "self_reported",
+           f"**確かめていないと書いた段を、終了コード 0 のまま通した**（rc={rc}）", out)
+        ck("原本の PDF がありません" in out, "段が書いた理由を出さない", out)
+
+        # 19) verify.sh に書いてあるのに呼ばれなかった段は未実施（if で囲んで飛ばした段）
+        skipped = 'if false; then\n  step "原本との照合（飛ばした段）" "$PY" design/fake_step.py 原本\nfi\n'
+        with Variant(prj, QUICK_STAGE, skipped):
+            rc, out = run(prj, home, extra=keep)
+            r = results(res)
+            ck(rc == 1 and r.get("原本との照合（飛ばした段）", {}).get("reason") == "uncalled",
+               f"**呼ばれなかった段を、黙って通した**（rc={rc}）", out)
+            ck("未実施（この回に呼ばれなかった）: 1 件" in out and "検証に失敗しました" in out,
+               "呼ばれなかった段を、最後のまとめに出さない", out)
+            # 途中の出口（quick）では、後ろの段を「呼ばれなかった」と数えない
+            rc, out = run(prj, home, target="quick", extra=keep)
+            ck(rc == 0 and "この回に呼ばれなかった" not in out,
+               f"quick の出口で、走らない段を未実施に数えた（rc={rc}）", out)
+            # **期限つきの宣言は今までどおり効く**: 落ちた段の一覧に、呼ばれなかった段が 2 で入る
+            (prj / "design" / "stages.json").write_text("{}", encoding="utf-8")
+            dump = base / "failed.txt"
+            rc, out = run(prj, home, stub="not_yet_check=dumpfailed", extra=dict(keep, STUB_OUT=str(dump)))
+            ck(rc == 0 and "宣言が覆っているので関門は通します" in out
+               and "原本との照合（飛ばした段）\t2" in dump.read_text(encoding="utf-8"),
+               f"呼ばれなかった段が、宣言の判定に 2 で渡っていない（rc={rc}）", out)
+            ck("未実施 1" in out, "宣言で関門を通すとき、結果の表示まで通過にした", out)
+            (prj / "design" / "stages.json").unlink()
+
+        # 20) 報せの段（note）が未実施でも、関門は落とさない（まとめには出す）
+        with Variant(prj, PREV_STAGE, ""):
+            pass
+        rc, out = run(prj, home, stub="coverage_check=2", extra=keep)
+        ck(rc == 0 and "報せの段（落とさない）: " in out and "未実施 1" in out,
+           f"報せの段の未実施で関門を落とした、またはまとめに出さない（rc={rc}）", out)
+
+        # 21) 予告した段（これから直す段）は、結果の突き合わせでも関門に戻さない
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=1", expected=QUICK_STAGE,
+                      extra=keep)
+        ck(rc == 0 and "不合格 1" in out and "予告どおり落ちた段: 1 件" in out,
+           f"予告した段を、結果の突き合わせで関門に戻した（rc={rc}）", out)
+
+        # 22) 準備だけ見る入口（preflight）: 段は回さない。揃っていれば 0、足りなければ 2
+        rec.unlink(missing_ok=True)
+        rc, out = run(prj, home, target="preflight", stub="config_schema_check=rundir",
+                      extra=dict(keep, STUB_OUT=str(rec)))
+        ck(rc == 0 and "準備の確かめ（段は回していません）" in out and "全部揃っています" in out,
+           f"準備が揃っているのに preflight が 0 でない（rc={rc}）", out)
+        ck(not rec.exists(), "**preflight なのに、段のコマンドを回した**")
+        ck("すべての検証を通過しました" not in out and "Figma との照合として" not in out,
+           "preflight を、検査を通過したような言い方で終えた", out)
+        with Variant(prj, QUICK_STAGE, f'needs dir "{missing_dir}" "cd web && npm ci"\n'):
+            with Variant(prj, "静的解析", f'needs envpath HARNESS_TEST_ORIGINALS "原本の置き場を入れる"\n'
+                                       f'after "{QUICK_STAGE}"\n'):
+                rc, out = run(prj, home, target="preflight", extra=keep)
+        ck(rc == 2 and "足りない物: 2 件" in out and str(missing_dir) in out
+           and "HARNESS_TEST_ORIGINALS" in out and "準備が足りません" in out,
+           f"足りない依存と原本を preflight が並べない（rc={rc}）", out)
+        ck(all(d.get("preflight") for d in results(res).values()),
+           "preflight の控えに、段を回した結果が混ざった")
+
+        # 23) 段の結果をまとめる道具が無い（submodule が古い）なら、確かめられないので通さない
+        tool = prj / "design" / "harness" / "tools" / "stage_result.py"
+        saved = tool.read_text(encoding="utf-8")
+        tool.unlink()
+        v = prj / "design" / "verify.sh"
+        orig = v.read_text(encoding="utf-8")
+        pin = orig.index('if [ -e design/harness/.git ]; then')
+        pin_end = orig.index('# 報せ。**走らせるが落とさない**')
+        v.write_text(orig[:pin] + orig[pin_end:], encoding="utf-8")   # ピンの段は別の試験が見る
+        rc, out = run(prj, home, target="quick")
+        ck(rc == 1 and "段の結果をまとめる道具" in out,
+           f"まとめる道具が無いのに通した（rc={rc}）", out)
+        v.write_text(orig, encoding="utf-8")
+        tool.write_text(saved, encoding="utf-8")
+
+    print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else "NG")
     return 0 if ok else 1
 
 
