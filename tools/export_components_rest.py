@@ -262,6 +262,35 @@ def self_test():
                     os.environ["FIGMA_TOKEN"] = keep_tok
     finally:
         rest.get = keep
+
+    # ── 鍵の値がおかしいときは、通信の前に 2 で止まる（#221。にせの値だけ）──────────
+    # 通信は rest.get が figma_http.fetch_json に渡す。ここでは入口が受けることを見る
+    import contextlib
+    import io
+    FAKE = "FAKE-TOKEN-not-real-0004"
+    keep_env = os.environ.get("FIGMA_TOKEN"), os.environ.get("FIGMA_API_TOKEN")
+    os.environ.pop("FIGMA_API_TOKEN", None)
+    # 先を、誰も聞いていない 127.0.0.1 に向ける（守りが壊れていても、にせの値が本物の Figma へ届かないように）
+    keep_api, rest.API = rest.API, "http://127.0.0.1:9/v1"
+    try:
+        for label, bad in (("改行", FAKE + "\nX-Evil: 1"), ("末尾の CR", FAKE + "\r")):
+            os.environ["FIGMA_TOKEN"] = bad
+            err = io.StringIO()
+            with tempfile.TemporaryDirectory() as td, contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+                try:
+                    rc = main(["--file", "K", "--page", "System", "--out", str(Path(td) / "o.json")])
+                except Exception as e:   # noqa: BLE001
+                    rc = f"そのまま上がった（{type(e).__name__}）"
+            ck(rc == 2 and "鍵の値" in err.getvalue(), f"鍵に{label}があるとき、入口が 2 で止まらない（{rc}）")
+            ck(FAKE not in err.getvalue() and "Traceback" not in err.getvalue(),
+               f"**鍵に{label}があるとき、入口の出力に値かトレースバックが出た**")
+    finally:
+        rest.API = keep_api
+        for k, v in zip(("FIGMA_TOKEN", "FIGMA_API_TOKEN"), keep_env):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     print("self-test: OK" if ok else "self-test: NG")
     return 0 if ok else 1
 

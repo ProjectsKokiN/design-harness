@@ -95,6 +95,12 @@ jobs:
       - name: 握りつぶし（溜めた指摘を早期 return で捨てていないか）
         run: python3 tools/swallow_check.py --root tools engine build
 
+      # **Figma の鍵を付ける通信は tools/figma_http.py だけ**（2026-12-23・#221）。
+      # 2 か所が urlopen をそのまま呼んでいて、転送先にも鍵が付き、鍵の値が例外の文に出た。
+      # 道具を足すたびに同じ形が入らないよう、外にある通信を落とす
+      - name: Figma の鍵を付ける通信が、決まった道具の外に無いか
+        run: python3 tools/figma_http.py --check-callers
+
       - name: 移植性（Windows でだけ落ちる書き方）
         run: python3 tools/portable_check.py --root tools build
 

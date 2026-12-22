@@ -44,15 +44,16 @@ import math
 import os
 import re
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
+import figma_http  # 鍵を付ける通信は、ここだけが行う（#221）
 
 API = "https://api.figma.com/v1"
+#: 1 回の通信の上限（秒）。大きい画面の応答を待つので長め
+NET_TIMEOUT = 300
 CONSTRAINT = {"LEFT": "MIN", "TOP": "MIN", "RIGHT": "MAX", "BOTTOM": "MAX", "CENTER": "CENTER",
               "LEFT_RIGHT": "STRETCH", "TOP_BOTTOM": "STRETCH", "SCALE": "SCALE"}
 #: 差し込み口（SLOT）も枠と同じ欄を持つ（2026-11-03 器の行で確かめた）
@@ -728,13 +729,16 @@ def token():
 
 
 def get(path, params=None, tok=None):
+    """鍵を付けて読む。**通信は `figma_http.fetch_json()` だけが行います**（#221）。
+
+    転送の拒否・先の確認（https・api.figma.com・読み取りだけ）・鍵の値の検査はそこに入っています。
+    失敗は RuntimeError。**文に鍵・元の例外の文・応答の本文は入りません。**
+    """
     url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    req = urllib.request.Request(url, headers={"X-Figma-Token": tok or token()})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Figma の応答 {e.code}: {path}") from None
+        return figma_http.fetch_json(url, tok or token(), NET_TIMEOUT)
+    except figma_http.FigmaHttpError as e:
+        raise RuntimeError(f"{e}: {path}") from None
 
 
 def load_collections(paths):
@@ -1202,6 +1206,104 @@ def self_test():
                 os.environ.pop("FIGMA_TOKEN", None)
             else:
                 os.environ["FIGMA_TOKEN"] = keep_tok
+
+    # ── 鍵を付ける通信の守り（#221）。**にせのサーバーと、にせの値だけ**で見る ──────────
+    import contextlib
+    import io
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    FAKE = "FAKE-TOKEN-not-real-0002"
+    hits = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    srv = HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    g = globals()
+    keep_api, keep_fetch = g["API"], figma_http.fetch_json
+    keep_env = os.environ.get("FIGMA_TOKEN"), os.environ.get("FIGMA_API_TOKEN")
+    os.environ.pop("FIGMA_API_TOKEN", None)
+    try:
+        # **この節のあいだ、先をにせのサーバー（127.0.0.1）に向けたままにします。**
+        # 守りが壊れていても（get が自分で通信するようになっても）、にせの値が本物の Figma へ届かないようにするためです
+        ck(API == "https://api.figma.com/v1", f"読む先が Figma の API でない: {API}")
+        g["API"] = local = f"http://127.0.0.1:{srv.server_port}/v1"
+
+        # 1) 通信は部品に渡す（先・鍵・待ち時間の上限）。自分では通信しない
+        calls = []
+        figma_http.fetch_json = lambda url, tok, timeout: calls.append((url, tok, timeout)) or {"ok": 1}
+        ck(get("/files/K", {"depth": "1"}, FAKE) == {"ok": 1}
+           and calls == [(local + "/files/K?depth=1", FAKE, NET_TIMEOUT)] and not hits,
+           f"get が、先・鍵・待ち時間の上限を部品に渡していない・自分で通信した: {[(u, t) for u, _, t in calls]} {hits}")
+        os.environ["FIGMA_TOKEN"] = FAKE
+        calls.clear()
+        get("/files/K")
+        ck(calls and calls[0][1] == FAKE and not hits, "環境の鍵を部品に渡していない・自分で通信した")
+        figma_http.fetch_json = keep_fetch
+
+        # 2) 許可していない先（Figma でないサーバー）へは、鍵を送らない
+        try:
+            get("/files/K", None, FAKE)
+            ck(False, "**許可していない先へ、鍵を付けて読んだ**")
+        except RuntimeError as e:
+            ck(not hits and FAKE not in str(e) and "/files/K" in str(e), f"許可していない先へ通信した・文がおかしい: {hits} {e}")
+
+        # 3) 鍵の値がおかしいときは、通信の前に止まる。**値を出さない・トレースバックにしない**
+        for label, bad in (("改行", FAKE + "\nX-Evil: 1"), ("末尾の CR", FAKE + "\r"), ("空白", FAKE + " ")):
+            try:
+                get("/files/K", None, bad)
+                ck(False, f"鍵に{label}があるのに読みに行った")
+            except RuntimeError as e:
+                ck("鍵の値" in str(e), f"鍵に{label}があるとき、鍵の値が理由だと言わない: {e}")
+                ck(FAKE not in str(e) and str(len(bad)) not in str(e) and str(len(FAKE)) not in str(e),
+                   f"**鍵に{label}があるときの文に、値か長さが出た**")
+            except Exception as e:   # noqa: BLE001
+                ck(False, f"鍵に{label}があるとき、例外がそのまま上がった（{type(e).__name__}）")
+            os.environ["FIGMA_TOKEN"] = bad
+            err = io.StringIO()
+            with tempfile.TemporaryDirectory() as td2, contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+                try:
+                    rc = main(["--file", "K", "--ids", "1:1", "--out", str(Path(td2) / "o.json")])
+                except Exception as e:   # noqa: BLE001
+                    rc = f"そのまま上がった（{type(e).__name__}）"
+            ck(rc == 2 and "鍵の値" in err.getvalue(), f"鍵に{label}があるとき、入口が 2 で止まらない（{rc}）")
+            ck(FAKE not in err.getvalue() and "Traceback" not in err.getvalue(),
+               f"**鍵に{label}があるとき、入口の出力に値かトレースバックが出た**")
+        ck(not hits, f"鍵の値がおかしいのに通信した: {hits}")
+
+        # 4) 部品の失敗（転送の拒否・HTTP エラー・時間切れ など）は、どれも RuntimeError で受ける
+        for kind in ("redirect", "http", "timeout", "network", "body", "request", "unexpected"):
+            def boom(url, tok, timeout, kind=kind):
+                raise figma_http.FigmaHttpError(kind, f"にせの失敗（{kind}）")
+            figma_http.fetch_json = boom
+            os.environ["FIGMA_TOKEN"] = FAKE
+            err = io.StringIO()
+            with tempfile.TemporaryDirectory() as td2, contextlib.redirect_stderr(err):
+                try:
+                    rc = main(["--file", "K", "--ids", "1:1", "--out", str(Path(td2) / "o.json")])
+                except Exception as e:   # noqa: BLE001
+                    rc = f"そのまま上がった（{type(e).__name__}）"
+            ck(rc == 2 and f"にせの失敗（{kind}）" in err.getvalue() and FAKE not in err.getvalue() and not hits,
+               f"部品の失敗（{kind}）を、入口が 2 で受けない・自分で通信した（{rc}）")
+    finally:
+        figma_http.fetch_json = keep_fetch
+        g["API"] = keep_api
+        for k, v in zip(("FIGMA_TOKEN", "FIGMA_API_TOKEN"), keep_env):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        srv.shutdown()
+        srv.server_close()
     print("self-test: OK" if ok else "self-test: NG")
     return 0 if ok else 1
 
