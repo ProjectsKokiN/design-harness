@@ -118,15 +118,36 @@ def _is_relative_to_call(node) -> bool:
 #: `%%` と `%(default)s` の形。これを除いて残る `%` は、argparse が書式と読んで落ちる
 HELP_OK = re.compile(r"%%|%\(\w+\)[#0\- +]*\d*(?:\.\d+)?[diouxXeEfFgGcrsa]")
 
+#: `%` で組み立てるときの書式
+FORMAT = re.compile(r"%%|%(?:\(\w+\))?[#0\- +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[diouxXeEfFgGcrsa]")
+
 
 def _bad_help(node) -> bool:
     """`help=` の文に、`%%` と書いていない `%` があるか。"""
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr in ("add_argument", "add_parser", "add_subparsers")):
         return False
-    texts = [n.value for k in node.keywords if k.arg == "help" for n in ast.walk(k.value)
-             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-    return any("%" in HELP_OK.sub("", t) for t in texts)
+    bad = False
+
+    def look(n, times):
+        # `'既定 %s 秒' % 値` の左は、先に1回 `%` で組み立てられる。その後に残る文字で見る
+        nonlocal bad
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
+            look(n.left, times + 1)
+            look(n.right, times)
+            return
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            t = n.value
+            for _ in range(times):
+                t = FORMAT.sub(lambda m: "%" if m.group() == "%%" else "", t)
+            bad = bad or "%" in HELP_OK.sub("", t)
+        for c in ast.iter_child_nodes(n):
+            look(c, times)
+
+    for k in node.keywords:
+        if k.arg == "help":
+            look(k.value, 0)
+    return bad
 
 
 def _reason_ok(src_lines, lineno) -> bool:
@@ -394,7 +415,8 @@ def self_test():
 
         # ─── **`help=` の `%`**（2026-12-24・design_coverage.py が Python 3.14 で起動時に落ちた）
         h = td / "helps.py"
-        for text, bad in (("'割合（%）'", True), ("f'{1}% 以上'", True), ("'100%d'", True), ("'既定 %(default)s・50%%'", False), ("'なし'", False)):
+        for text, bad in (("'割合（%）'", True), ("f'{1}% 以上'", True), ("'100%d'", True), ("'既定 %(default)s・50%%'", False), ("'なし'", False),
+                          ("'既定 %s 秒' % 値", False), ("'%d%%%% 以上' % 値", False), ("'%d%% 以上' % 値", True), ("'既定 %s' % '50%'", True)):
             h.write_text("import _utf8  # noqa\ndef f(ap):\n    ap.add_argument('--x', help=" + text + ")\n", encoding="utf-8")
             for paths in (False, True):
                 got = [m for n, _, m in check_style(td, paths) if n == "helps.py"]

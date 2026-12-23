@@ -383,7 +383,7 @@ def state_findings(conf, d):
     out, why, n = {}, {}, {k: set() for k in [c['ideal'], *c['states']]}
     # 画面そのものが1つの部品だと、中の部品は読めていない。**比べたことにしない**
     why.update({i: '画面そのものが1つの部品なので、中の部品を見ていない' for i, u in d['units'].items() if i not in head_ids and u[4] == '画面（1つの部品）'})
-    done = set()
+    done, placed = set(), set()
     for h in d['headers']:
         members = {}
         for uid, (_, _, section, box, _) in screens.items():
@@ -402,6 +402,10 @@ def state_findings(conf, d):
             for uid in members.get(s, []):
                 if not members.get(c['ideal']):
                     why[uid] = f'同じ区画に、{c["ideal"]} の画面が無い'
+                    continue
+                placed.add(s)
+                if not d['used'].get(uid):       # ばらした部品の画面は、比べる物が無い。**比べたことにしない**
+                    why[uid] = '部品を1つも使っていないので、比べる物が無い'
                     continue
                 n[s].add(uid)
                 done.add(uid)
@@ -424,7 +428,7 @@ def state_findings(conf, d):
     hidden = sum(u[4] == '隠れている' for u in d['units'].values())
     if hidden:
         unseen.append(f'状態の列: 隠れている画面 {hidden} 枚')
-    none = [s for s in c['states'] if not n[s]]
+    none = [s for s in c['states'] if s not in placed]
     if none:
         words = sorted({t for h in d['headers'] for t, *_ in h['columns']})
         unseen.append(f'**状態の列「{"・".join(none)}」は、1枚も比べられませんでした（いまの札: {"・".join(words) or "なし"}）。'
@@ -691,7 +695,7 @@ def self_test():
         ck(rc == 2 and '1つもありません' in out, f'**見出しの枠が無いのに、状態の列を見たことにした**: {out}')
 
         # **比べていないのに「0 件」と言わない**（#228）。比べた枚数・比べられなかった枚数と理由を必ず出す
-        ok = part(used={'1:2': {'c1': 'Card'}, '1:3': {'c1': 'Card'}}, headers=[head])
+        ok = part(used={'1:2': {'c1': 'Card'}, '1:3': {'c1': 'Card'}, '1:4': {'c1': 'Card'}, '1:5': {'c1': 'Card'}}, headers=[head])
         rc, out = go([ok], setting=cols)
         ck(rc == 0 and '状態の列 0 件（宣言つき 0・比べた画面 3 枚（Ideal 1・Loading 2）・比べていない画面 1 枚）' in out and '画面の中心が、どの札の幅にも入っていない画面 1 枚（例: 外 1:5）' in out,
            f'比べた枚数・比べられなかった枚数を言わない: {out}')
@@ -714,6 +718,8 @@ def self_test():
             ck(rc == 2 and '状態の列「Loading」は、1枚も比べられませんでした' in out and word in out, f'**{why}ので比べていないのに通したか、理由を言わない**（{rc}）{out}')
         rc, out = go([ok], setting=cols, pages=moved(n1_4={'type': 'INSTANCE'}))
         ck(rc == 0 and '比べた画面 2 枚' in out and '中の部品を見ていない画面 1 枚（例: 重なり 1:4）' in out, f'**画面そのものが1つの部品なのに、比べたと言った**（{rc}）{out}')
+        rc, out = go([part(used={'1:2': {'c1': 'Card'}, '1:3': {'c1': 'Card'}}, headers=[head])], setting=cols)
+        ck(rc == 0 and '比べた画面 2 枚' in out and '比べる物が無い画面 1 枚（例: 重なり 1:4）' in out, f'**部品を1つも使っていない画面を、比べたと言った**（{rc}）{out}')
         rc, out = go([ok], setting={'stateColumns': {**cols['stateColumns'], 'states': ['Loading', 'Error']}})
         ck(rc == 2 and '状態の列「Error」は' in out, f'**1つの状態だけ1枚も比べていないのに通した**（{rc}）{out}')
         rc, out = go([ok], setting=cols, pages=moved(n1_5={'type': 'TEXT'}, n1_4={'type': 'COMPONENT'}))

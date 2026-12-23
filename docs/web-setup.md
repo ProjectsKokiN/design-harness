@@ -289,7 +289,8 @@ node design/harness/engine/web_render_check.mjs --jobs 4 design/web-render.json
 {
   "references": {
     "figma": {"kind": "figma", "file": "design/figma/frames.json"},
-    "公開版": {"kind": "approved", "file": "design/reference/dialog.json", "sha256": "…64桁…", "why": "この窓は Figma に無い"}
+    "公開版": {"kind": "approved", "file": "design/reference/dialog.json", "sha256": "…64桁…", "why": "この窓は Figma に無い",
+            "approvedAt": "2026-12-01", "approvedWords": "この形でよいです"}
   },
   "screens": [{
     "name": "一覧・通常・1440", "url": "http://127.0.0.1:8802/list", "viewport": {"width": 1440, "height": 960},
@@ -308,16 +309,21 @@ node design/harness/engine/web_render_check.mjs --jobs 4 design/web-render.json
 ```
 
 - **部位（parts）ごとに、参照・画面の ID・原点を書きます。**`origin` は `page`（画面の左上）か、原点にする枠の ID です。
-  窓（モーダル）は、窓の枠を原点にすると、窓の中の距離だけを照らせます
+  窓（モーダル）は、窓の枠を原点にすると、窓の中はその枠からの距離で照らします。**原点の枠そのものは、画面の中の位置で照らします。**
+  開く場所が決まっていない窓は、原点の枠の `x`・`y` を `skip` に理由つきで書きます
 - **書き出しの画面は、全部どこかに書きます。**状態や幅の違いも Figma では別の画面なので、同じ扱いです。載っていない画面は
   一覧で出て不合格です。照らさない画面は `exclude` に理由を書きます（書き出しに無い宣言も不合格）
 - 照らすのは横・縦の位置、幅、高さです。**中身で高さが決まる枠（HUG）の高さも照らします。**照らせない寸法だけを `skip` に
-  理由つきで書きます。許す差は `tolerance`（既定 2px）
+  理由つきで書きます。許す差は `tolerance`（既定 2px）です。広げるときは理由（`toleranceWhy`）が要り、使った値は結果に出ます。
+  1つも照らしていない部位は「確かめられなかった」（2）です
 - Figma の画面の幅と `viewport` の幅が違えば不合格です。窓だけを描いた画面など、外枠の無いものは部位に
-  `"noFrame": "理由"` と書き、`origin` を枠の ID にします
+  `"noFrame": "理由"` と書き、`origin` を枠の ID にします。参照に画面の中の位置が無いので、「原点の位置は照らしていません」と結果に出ます
 - 画面に無い・見えていない・2つ以上に当たる枠は不合格です
 - `lists` に、ほかの検査の対象の一覧を書くと、照らす画面がそこにも載っているかを見ます（載せない画面は `except` に理由）
-- `nodes` に書いていない枠の数は、結果の `unmapped` に出ます（落としません）。照らしていない寸法と画面は `notes` に出ます
+- `nodes` に書いていない枠は、結果の `unmapped` と `notes` に**名前と ID** で出ます（落としません。全部書けば 0 件です）。
+  中の枠を照らせない部品の数・照らしていない寸法と画面も `notes` に出ます
+- 枠が続けて2回同じなら、落ち着いたと見て測ります。あとから高さが変わる画面は、`steps` に `{"waitFor": "…"}` を書いて待ってください
+- ほかの物に覆われているかは見ません（8.5 の表示の点検の仕事です）
 - `--jobs N`・途中経過・測り残しの扱いは、表示の点検（8.5）と同じです
 
 **承認した時点の実測**は、画面に `"capture": {"panel": "#panel", "ok": "#panel .ok"}` を書いて作ります。
@@ -326,7 +332,9 @@ node design/harness/engine/web_render_check.mjs --jobs 4 design/web-render.json
 node design/harness/engine/web_layout_check.mjs --capture 絞り込み --out design/reference/dialog.json design/web-layout.json
 ```
 
-作っただけでは承認になりません。**本人が承認してから**、出たハッシュを `references` に書きます。中身が変わると止まります。
+作っただけでは承認になりません。**本人が承認してから**、出たハッシュと、承認した日
+（`approvedAt`）・本人の言葉（`approvedWords`・原文）を `references` に書きます。中身が変わると止まります。承認した実測と照らした部位は、
+理由・日・言葉つきで結果に出ます。**言葉が本物かは、機械では確かめられません。**
 いまの実装をそのまま正解にしないでください（Figma にある枠は、Figma の書き出しを参照にします）。
 
 ## 9. 関門へ接続する
