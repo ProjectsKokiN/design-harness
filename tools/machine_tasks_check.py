@@ -38,9 +38,21 @@ KIYAKU = '## セッションログの書き方'
 
 #: 未対応の印。全体の `[未対応]` と、宛先ごとの `[Windows:未対応 / Mac mini:完了]` の両方
 MITAIOU = re.compile(r'\[[^\]\n]*未対応[^\]\n]*\]')
+#: 状態の欄と分かる印（`[完了]` など）
+JOUTAI = re.compile(r'\[[^\]\n]*(?:未対応|完了|取り下げ|保留|確認済み)[^\]\n]*\]')
 
 #: **依頼が1件も無いことの宣言。** 日付と理由つきで、人（AI）が書く。
 NASHI = '## 依頼はありません'
+
+
+def is_open(head: str) -> bool:
+    """見出しの依頼が未対応か。**状態の欄（件名の前）だけを見る。**
+
+    件名に「[未対応の画面]」とある完了した依頼を、未対応と数えていた（2026-12-23 の監査）。
+    件名の前に状態と分かる印が無い見出しは、全体を見る（印の置き場所が違う依頼を、見落とさない）。
+    """
+    before = head.split('—', 1)[0]
+    return bool(MITAIOU.search(before if JOUTAI.search(before) else head))
 
 
 def recipients(head: str) -> list:
@@ -61,7 +73,7 @@ def check(path: Path, people=()) -> int:
 
     idx = re.findall(r'^- (20\d\d-\d\d-\d\d 宛先: [^\n]+)$', s, re.M)
     secs = list(re.finditer(r'^## (20\d\d-\d\d-\d\d 宛先: [^\n]+)$', s, re.M))
-    mitaiou = [m for m in secs if MITAIOU.search(m.group(1))]
+    mitaiou = [m for m in secs if is_open(m.group(1))]
 
     if not secs:
         # **0件を黙って通さない。ただし「無い」と言えるようにする。**
@@ -105,7 +117,7 @@ def check(path: Path, people=()) -> int:
                   '**片方だけ直すと、読む人が依頼を取りこぼします**')
 
     for i, m in enumerate(secs):
-        if not MITAIOU.search(m.group(1)):
+        if not is_open(m.group(1)):
             continue
         if all(n in people for n in recipients(m.group(1))):
             continue
@@ -191,6 +203,17 @@ def self_test() -> int:
             f.write_text(bare.replace('Windows [未対応] — やること', head), encoding='utf-8')
             if check(f, ('依頼主さん',)) != want:
                 print(f'self-test NG: {label} の判定が違う'); ok = False
+        # **状態の欄だけで決める。** 件名の「[未対応の画面]」で、完了した依頼を未対応と数えない
+        for head, want in (('Windows [完了] — [未対応の画面] を直す', False), ('Windows [取り下げ] — 一覧の [未対応] の行', False),
+                           ('Windows [Windows:完了 / Mac mini:未対応] — [完了] の表示', True),
+                           # 状態の印が件名の前に無い依頼は、見落とさない
+                           ('Windows — [未対応] やること', True), ('Windows [至急] — [未対応] やること', True),
+                           ('Windows [至急][未対応] — やること', True), ('Windows [未対応] やること', True)):
+            if is_open('2026-12-23 宛先: ' + head) is not want:
+                print(f'self-test NG: 未対応かどうかの判定が違う: {head}'); ok = False
+        f.write_text(good + '\n## 2026-08-31 宛先: Windows [完了] — [未対応の画面] を直す\n\n済み\n', encoding='utf-8')
+        if check(f) != 0:
+            print('self-test NG: 完了した依頼の件名で、未対応と数えた'); ok = False
         if check(Path(td) / 'nai.md') != 2:
             print('self-test NG: 受信箱が無いのに通した'); ok = False
     print('self-test: ' + ('OK' if ok else 'NG'))
