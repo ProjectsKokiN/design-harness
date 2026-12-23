@@ -155,6 +155,27 @@ node --test attack/web_browser_test.mjs
 node design/harness/engine/web_browser_check.mjs design/web-browser.json
 ```
 
+### HTTP の番号と、JavaScript が無効のときの案内（#217）
+
+404 の案内など、**スクリプトが動かなくても読めなければならない画面**を `responses` に書きます
+（`pages` と一緒でも、これだけでも使えます）。
+
+```json
+{
+  "responses": [
+    {"url": "http://127.0.0.1:8802/no-such-page", "status": 404, "text": ["ページが見つかりません", "最初の画面へ"]},
+    {"url": "http://127.0.0.1:8802/", "status": 200, "text": ["最初の画面"], "notText": ["見つかりません"]},
+    {"url": "http://127.0.0.1:8802/app", "status": 200, "text": ["一覧"], "scriptOnly": "ログインの後にだけ使う画面"}
+  ]
+}
+```
+
+同じ URL を、JavaScript を有効にしたブラウザと無効にしたブラウザの両方（Chromium・WebKit）で開きます。
+番号が違う（200 で返る見かけの404、404 で返るふつうの画面）・本文が空・`text` の文字が見えない・`notText` の
+文字が見える、のどれでも不合格です。無効のときの画面は、サーバーが返した最初の HTML そのものです。
+JavaScript が無効だと読めなくてよい画面は `scriptOnly` に理由を書きます（番号と `notText` は見ます）。
+`responses` を書いていなければ、結果の `limits` に「見ていません」と出ます。
+
 ブラウザが無ければ未検証として終了コード2で停止します。Safariの操作バー、iOS実機、指定外の画面・要素は未検証と出します。画像の印象による見た目の合否は判断しません。
 
 配布版Chromiumを取得できず既存のChromeを使う場合は、設定に `chromiumChannel: "chrome"` を指定します。試験固定具では `HARNESS_TEST_CHROME_CHANNEL=chrome` を使います。結果には使用したchannelを出し、配布版Chromiumを試したことにはしません。
@@ -176,6 +197,20 @@ node design/harness/engine/web_browser_check.mjs design/web-browser.json
 | cancel | 途中で打ち切られた動き（animationcancel・transitioncancel） |
 | gap | 宣言した2つの要素の間隔が、Figma の値と違う |
 | overlap | 重なってはいけない2つの要素が重なっている |
+| unseen | `visible` に書いた要素が読めない（下） |
+| status | 画面が 400 以上の番号を返した（中身は測らない）。その番号が正しい画面は、ページに `"status": 404` と書く |
+
+**次は意図した作りなので、違反に数えません**（#233）。外した要素の数は、結果の `passed` に型ごとに出ます。
+
+| 型 | 外す条件 |
+|---|---|
+| 行の高さによる縦のはみ出し | 縦だけのはみ出しで、量が「字の高さ − 行の高さ」の半分まで（それより大きければ spill） |
+| スクロール枠の外 | 行の中心が、いまのスクロール枠の見える範囲の外にある（occluded の相手を探さない） |
+| 何も塗っていない物の下 | 上にある要素が、背景・画像・字・入力値のどれも塗っていない（透明な入力欄・カード全体のリンク） |
+| 押せない薄い飾りの下 | 上が `pointer-events: none` で、塗りつぶしていない（塗りつぶしていれば occluded） |
+| hover・focus で出る物 | CSS の `:hover`・`:focus` の規則で、不透明度 0.9 以上か visible になる。**自分自身の hover は数えない** |
+
+スクリプトで出し入れする説明は見分けられないので、これまでどおり `allow` に書きます。
 
 案件側は `design/web-render.json` に書きます。**viewports には、同じ幅で高さだけを変えたものを2つ以上入れます**
 （高さで位置が変わる配置は、1つの高さでは見つかりません）。間隔の値は Figma の書き出しから生成し、手で書きません。
@@ -188,6 +223,7 @@ node design/harness/engine/web_browser_check.mjs design/web-browser.json
     "hover": ["[data-layout-id=\"card\"]"],
     "gaps": [{"a": "#title", "b": "#lead", "gap": 24}],
     "noOverlap": [["#row-text", "#gauge"]],
+    "visible": [{"selector": "#source", "at": "load"}, {"selector": ".row-last", "at": "scroll"}],
     "allow": [{"check": "hidden", "selector": ".caption", "why": "ホバーで出す説明。止まっている間は隠す"}]
   }]
 }
@@ -198,11 +234,36 @@ node design/harness/engine/web_render_check.mjs design/web-render.json
 ```
 
 意図して隠しているもの・切っているものは `allow` に**理由（why）つき**で書きます。理由が無いと確かめずに止めます（終了コード2）。
+`clipped` と `occluded` の `allow` には、**`by` に相手（切っている枠・上に重なっている要素）の selector** を書けます
+（`{"check": "clipped", "selector": ".list p", "by": ".list", "why": "…"}`）。書くと、別の要素に切られた・隠れたときは
+違反のまま残ります。相手は結果の `by` に出ます。列や一覧を丸ごと許す `allow` は、`by` を付けて絞ってください（#233）。
 下書きの組み立てにだけ出る要素（PREVIEW の帯など）は、`allow` ではなく `ignore` に書きます
 （`"ignore": [{"selector": ".preview-banner", "why": "下書きだけに出る帯"}]`。ページごとか、設定の全体に書けます・#192）。
 `ignore` の要素は、点検される側にも、上に重なる相手にもなりません（その下の要素が相手になります）。
 `allow` は「その要素のその違反を許す」宣言なので、帯の下に入る本文ごとに書くと、本物の重なりまで隠れます。理由が無いと終了コード2です。
 動きが落ち着かない・記録が4枚に満たない・ブラウザが無いときも終了コード2です。
+
+### 読めなければならない要素（#218）
+
+スクロールすれば読める文字は、ふつうは指摘しません。**操作しなくても読めなければならない要素**は `visible` に書きます。
+
+- `"at": "load"` … 最初の表示で、全部の行が、画面とすべての枠の見える範囲に入り、何にも覆われていない
+- `"at": "scroll"` … 人が動かせる枠（`overflow: auto`・`scroll` と画面）を動かせば、1行ずつ読める。
+  `overflow: hidden` の枠と `inert` の中は、人が動かせないので届いたことにしない
+
+要素が無ければ不合格です。`viewports` の全部で確かめるので、低い画面では読めなくてよい要素は、ページを分けて書きます。
+画面の状態ごとに分けて書くときは、ページに `"name"`（結果に出る名前）を付けます。
+
+### 画面が多いとき（#232）
+
+```sh
+node design/harness/engine/web_render_check.mjs --jobs 4 design/web-render.json
+```
+
+ブラウザ × 画面 × 幅と高さを1件として、束に分けて並べて測ります（設定に `"jobs": 4` と書いても同じ）。
+最初に決めた予定の全件と、測り終えた件を突き合わせ、**欠けがあれば終了コード2**です（結果の `plan` に件数と一覧）。
+段の実行役から回すと、時間切れのときも、測った件・違反のあった件・測っていない件が出ます。
+並べる数を増やしすぎると、動きの記録が足りずに測れない件が出ます。そのときは減らしてください。
 
 ## 9. 関門へ接続する
 

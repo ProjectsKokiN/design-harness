@@ -1,19 +1,66 @@
 // WebKitとChromiumで実際のスクロールとSVG描画を試す（#168）。
+// #217: `responses` に、URL ごとの HTTP の番号と、読めなければならない文字を書く。同じ URL を、JavaScript を
+// 有効にしたブラウザと無効にしたブラウザの両方で開き、番号・最初の HTML・見えている文字を確かめる
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
 
+// 見えている文字だけを集める。白い字・枠の外までは見ない（それは描画の点検の仕事）
+const squeeze=s=>s.replace(/\s+/g,'');
+
+function validateResponses(list) {
+  if(!Array.isArray(list)||!list.length) throw new Error('responsesが空です（対象0件）');
+  for(const r of list) {
+    if(!r||!r.url||!Number.isInteger(r.status)) throw new Error(`responsesにはurlとstatus（番号）が要ります: ${JSON.stringify(r)}`);
+    if(!Array.isArray(r.text)||!r.text.length||r.text.some(t=>typeof t!=='string'||!squeeze(t)))
+      throw new Error(`responsesには、読めなければならない文字（text）が1つ以上要ります: ${r.url}`);
+    if(r.notText!==undefined&&(!Array.isArray(r.notText)||r.notText.some(t=>typeof t!=='string'||!squeeze(t))))
+      throw new Error(`notTextは文字の一覧で書きます: ${r.url}`);
+    if(r.scriptOnly!==undefined&&(typeof r.scriptOnly!=='string'||!r.scriptOnly.trim()))
+      throw new Error(`scriptOnlyには、JavaScriptが無効だと読めなくてよい理由を書きます: ${r.url}`);
+  }
+}
+
+// 1つの URL を、JavaScript の有効・無効のどちらかで開いて確かめる
+async function respond(browser,name,entry,script,viewport) {
+  const context=await browser.newContext({viewport,javaScriptEnabled:script});
+  const mode=script?'JavaScript有効':'JavaScript無効',row={browser:name,url:entry.url,kind:'response',mode};
+  try {
+    const page=await context.newPage();
+    const response=await page.goto(entry.url,{waitUntil:script?'networkidle':'load'});
+    const why=[],code=response?response.status():null;
+    if(code!==entry.status) why.push(`HTTP ${code} が返りました（宣言は ${entry.status}）`);
+    const body=page.locator('body'),visible=squeeze(await body.innerText());
+    // 無効のときの DOM は、サーバーが返した最初の HTML そのもの（書き換えるスクリプトが動かないため）
+    const markup=script?null:squeeze(await body.evaluate(n=>{const c=n.cloneNode(true);c.querySelectorAll('script,style,template').forEach(x=>x.remove());return c.textContent;}));
+    if(script||!entry.scriptOnly) {
+      if(!visible) why.push(script?'本文に読める文字がありません':'最初のHTMLの本文に、読める文字がありません');
+      else for(const t of entry.text) if(!visible.includes(squeeze(t)))
+        why.push(markup!==null&&markup.includes(squeeze(t))?`「${t}」は最初のHTMLにありますが、見えていません`:`「${t}」が読めません`);
+    }
+    for(const t of entry.notText??[]) if(visible.includes(squeeze(t))) why.push(`出てはいけない「${t}」が出ています`);
+    const moved=response&&response.url().split('#')[0]!==new URL(entry.url).href.split('#')[0]?{movedTo:response.url()}:{};
+    return why.length?{...row,...moved,status:'failed',why:why.join(' / ')}:{...row,...moved,status:'checked',http:code,...(!script&&entry.scriptOnly?{note:`文字は見ていません（${entry.scriptOnly}）`}:{})};
+  } catch(e) {return {...row,status:'failed',why:String(e)};}
+  finally {await context.close();}
+}
+
 export async function check(config) {
   const results=[];
-  if(!Array.isArray(config.pages)||!config.pages.length) throw new Error('pagesがありません（対象0件）');
+  const pages=config.pages??[];
+  if(config.responses!==undefined) validateResponses(config.responses);
+  if(!Array.isArray(pages)||(!pages.length&&config.responses===undefined)) throw new Error('pagesがありません（対象0件）');
   for(const [name,type] of [['chromium',chromium],['webkit',webkit]]) {
     let browser;
     try {
       browser=await type.launch({headless:true,...(name==='chromium'&&config.chromiumChannel?{channel:config.chromiumChannel}:{})});
-      for(const entry of config.pages) {
+      for(const entry of config.responses??[]) for(const script of [true,false])
+        results.push(await respond(browser,name,entry,script,config.viewport??{width:1280,height:900}));
+      for(const entry of pages) {
         const page=await browser.newPage({viewport:config.viewport??{width:1280,height:900}});
         try {
-          await page.goto(entry.url,{waitUntil:'networkidle'});
+          const response=await page.goto(entry.url,{waitUntil:'networkidle'});
+          if(response&&response.status()>=400) throw new Error(`HTTP ${response.status()} が返りました（この画面は測れません）`);
           if(!Array.isArray(entry.scroll)||!entry.scroll.length||!Array.isArray(entry.vectors)||!entry.vectors.length)
             throw new Error('scrollとvectorsの対象が必要です（宣言が空なら未検証）');
           for(const selector of entry.scroll) {
@@ -61,7 +108,7 @@ export async function check(config) {
       results.push({browser:name,status:'unverified',why:String(e)});
     } finally {if(browser)await browser.close();}
   }
-  return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です']};
+  return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?[]:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {

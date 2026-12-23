@@ -5,6 +5,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { check } from '../engine/web_render_check.mjs';
 
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#888"/></svg>');
@@ -151,4 +154,141 @@ test('正常なページは違反0、壊し方ごとにその種類で落ちる'
     await assert.rejects(check({pages: [{...page(url), viewports: [{width: 800, height: 900}]}]}), /viewports/);
     await assert.rejects(check({pages: [{...page(url), allow: [{check: 'hidden', selector: '#cap'}]}]}), /理由/);
   } finally { await new Promise(r => server.close(r)); }
+});
+
+// ── #233・#218・#232・#217 ──
+async function serve(pages, run) {
+  const server = createServer((req, res) => {
+    const hit = pages[req.url];
+    res.statusCode = Array.isArray(hit) ? hit[0] : hit === undefined ? 404 : 200;
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:16px/24px sans-serif} p{margin:0} .box{position:relative;width:200px;height:40px} .cover{position:absolute;inset:0}</style>${Array.isArray(hit) ? hit[1] : hit ?? '<p>ありません</p>'}`);
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try { return await run(`http://127.0.0.1:${server.address().port}`); }
+  finally { server.closeAllConnections(); await new Promise(r => server.close(r)); }
+}
+const two = [{width: 800, height: 600}, {width: 800, height: 500}];
+const common = {chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, settleMs: 4000};
+const each = (report, fn) => { for (const browser of ['chromium', 'webkit']) fn(report.results.filter(r => r.browser === browser), browser); };
+
+test('意図した作りは数えず、型ごとの件数を出す。本物は残る（#233）', {timeout: 120000}, async () => {
+  const page = `<style>
+.tip{opacity:0} .host:hover .tip{opacity:1}
+.skip{visibility:hidden} .host:focus-within .skip{visibility:visible}
+@media (hover:hover){ .nest{ & .deep{opacity:0} &:hover .deep{opacity:100%} } }
+.btn{opacity:0} .btn:hover{opacity:1}
+.dim{opacity:0} .host:hover .dim{opacity:.5}
+</style>
+<h2 id="tight" style="margin:0;font-size:40px;line-height:30px;width:300px">行の高さ</h2>
+<h2 id="tall" style="margin:0 0 60px;font-size:40px;line-height:30px;width:300px;height:30px">高さを決めた枠に<br>二行目が入る</h2>
+<div class="box"><p id="label" style="pointer-events:none;position:absolute;z-index:2">押せない札</p><div class="cover" style="background:#fff"></div></div>
+<div class="box"><p id="under-input">透明な入力欄</p><input class="cover" style="opacity:0"></div>
+<div class="box"><p id="under-link">カード全体のリンク</p><a class="cover" href="#x"></a></div>
+<div class="box"><p id="under-fade">押せない薄い飾り</p><i class="cover" style="pointer-events:none;background:rgba(0,0,0,.2)"></i></div>
+<div class="box"><p id="under-wall">押せない壁の下</p><i class="cover" style="pointer-events:none;background:#fff"></i></div>
+<div class="box"><p id="under-pseudo">塗った飾りの下</p><style>#veil::after{content:"";position:absolute;inset:0;background:#fff}</style><b id="veil" class="cover"></b></div>
+<div class="box"><p id="under-value">字の入った入力欄</p><input class="cover" value="入力済みの長い文字です入力済み" style="background:none;border:0;padding:0;font:inherit;height:24px"></div>
+<div style="position:relative;height:40px"><div style="width:200px;overflow-x:auto;white-space:nowrap"><span style="display:inline-block;width:260px">最初の項目</span><span id="beyond">枠の外の項目</span></div>
+<div style="position:absolute;left:210px;top:0;width:300px;height:40px;background:#eee"></div></div>
+<div class="host"><p class="tip" id="tip">重ねると出る</p><p class="skip" id="skip">入ると出る</p><p class="dim" id="dim">薄くしか出ない</p></div>
+<div class="nest"><p class="deep" id="deep">入れ子の規則</p></div>
+<p class="btn" id="btn">自分の hover だけ</p>`;
+  await serve({'/': page}, async url => {
+    each(await check({...common, pages: [{url: url + '/', viewports: [{width: 800, height: 900}, {width: 800, height: 800}]}]}), (rows, browser) => {
+      const bad = rows.filter(r => r.status === 'failed').map(r => `${r.check} ${r.target}`), say = `${browser} ${JSON.stringify(rows)}`;
+      assert.deepEqual([...new Set(bad)].sort(), ['hidden #btn', 'hidden #dim', 'occluded #under-pseudo', 'occluded #under-value', 'occluded #under-wall', 'spill #tall'], say);
+      const checked = rows.filter(r => r.status === 'checked');
+      assert.equal(checked.length, 2, say);
+      // WebKit は、行からはみ出た字を中身の高さに入れないので、行の高さの型は Chromium だけに出る
+      for (const r of checked) assert.deepEqual(r.passed, {...(browser === 'chromium' ? {'行の高さによる縦のはみ出し': 1} : {}), '何も塗っていない物の下': 2, '押せない薄い飾りの下': 1, 'スクロール枠の外': 1, 'hover・focus で出る物': 3}, say);
+    });
+  });
+});
+
+test('allow の by は、書いた相手による指摘だけを許す（#233）', {timeout: 120000}, async () => {
+  const page = `<div class="outer" style="width:60px;overflow:hidden"><div class="inner" style="width:90px;overflow:hidden"><p id="cut" style="width:200px">二重に切られる長い文字です</p></div></div>
+<div class="box"><p id="hid">二重に隠れる</p><div class="cover" id="low" style="background:#eee"></div><div class="cover" id="high" style="background:#fff"></div></div>`;
+  await serve({'/': page}, async url => {
+    const run = allow => check({...common, pages: [{url: url + '/', viewports: two, allow}]});
+    const all = [['clipped', '#cut', '.inner'], ['clipped', '#cut', '.outer'], ['occluded', '#hid', '#low'], ['occluded', '#hid', '#high']]
+      .map(([check, selector, by]) => ({check, selector, by, why: '試験'}));
+    each(await run(all), rows => assert.ok(!rows.some(r => r.status === 'failed'), JSON.stringify(rows)));
+    for (let i = 0; i < all.length; i++)
+      each(await run(all.filter((_, k) => k !== i)), rows => {
+        const bad = rows.filter(r => r.status === 'failed');
+        assert.equal(bad.length, 2, `${all[i].by} ${JSON.stringify(rows)}`);
+        assert.ok(bad.every(r => r.check === all[i].check && r.by.includes(all[i].by.slice(1))), JSON.stringify(bad));
+      });
+    await assert.rejects(run([{check: 'hidden', selector: '#cut', by: '#x', why: '試験'}]), /by は/);
+    await assert.rejects(run([{check: 'clipped', selector: '#cut', by: '', why: '試験'}]), /by は/);
+  });
+});
+
+test('最初から読めなければならない物と、スクロールで届けばよい物を分ける（#218）', {timeout: 180000}, async () => {
+  const col = (style, tail = '') => `<div id="col" style="width:200px;height:100px;${style}"><p>一行目</p><p style="height:100px">二行目</p><p id="source">出典の名前</p>${tail}</div>`;
+  const pages = {
+    '/col': col('overflow:auto'), '/snap': col('overflow:auto;scroll-snap-type:y proximity;scroll-behavior:smooth', '<p style="height:300px">続き</p>'),
+    '/hidden': col('overflow:hidden'), '/open': col('overflow:visible'), '/inert': col('overflow:auto').replace('<div', '<div inert'),
+    '/low': '<div style="height:900px"></div><p id="source">出典</p>',
+    '/lock': '<style>html{overflow:hidden}</style><div style="height:900px"></div><p id="source">出典</p>',
+    '/under': '<div class="box"><p id="source">出典</p><div class="cover" style="background:#fff"></div></div>',
+    '/clear': '<div class="box"><p id="source">出典</p><a class="cover" href="#x"></a></div>',
+    '/faint': '<p id="source" style="opacity:0">出典</p>', '/none': '<p id="source" style="display:none">出典</p>',
+    '/fixed': '<div style="height:20px;overflow:hidden"><p id="source" style="position:fixed;top:200px">出典</p></div>',
+    '/half': '<div style="height:30px;overflow:auto;width:200px"><p id="source">出典の一行目<br>出典の二行目</p></div>',
+  };
+  //            [最初から, スクロールで]  true は読める
+  const want = {'/col': [false, true], '/snap': [false, true], '/hidden': [false, false], '/open': [true, true], '/inert': [false, false],
+    '/low': [false, true], '/lock': [false, false], '/under': [false, false], '/clear': [true, true], '/faint': [false, false],
+    '/none': [false, false], '/fixed': [true, true], '/half': [false, true], '/col#none': [false, false]};
+  await serve(pages, async url => {
+    const list = Object.keys(want).flatMap(path => ['load', 'scroll'].map(at => ({name: `${path} ${at}`, url: url + path, viewports: two, visible: [{selector: path.endsWith('#none') ? '#nothing' : '#source', at}]})));
+    each(await check({...common, jobs: 4, pages: list}), (rows, browser) => {
+      for (const [path, [load, scroll]] of Object.entries(want)) for (const [at, ok] of [['load', load], ['scroll', scroll]]) {
+        const mine = rows.filter(r => r.name === `${path} ${at}`), bad = mine.filter(r => r.check === 'unseen');
+        assert.equal(mine.filter(r => r.status === 'checked').length, 2, JSON.stringify(mine));
+        assert.equal(bad.length, ok ? 0 : 2, `${browser} ${path} ${at} ${JSON.stringify(mine)}`);
+      }
+    });
+    await assert.rejects(check({...common, pages: [{url, viewports: two, visible: [{selector: '#a'}]}]}), /at（load か scroll）/);
+  });
+});
+
+test('束に分けた合計が予定の全件と合い、欠けたら確かめられなかったにする（#232）。404 を測らない（#217）', {timeout: 180000}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'render-progress-'));
+  const log = join(dir, 'progress.txt');
+  process.env.HARNESS_STAGE_PROGRESS = log;
+  const read = () => readFileSync(log, 'utf8').trim().split('\n').map(l => l.split('\t'));
+  try {
+    await serve({'/a': '<p>一</p>', '/b': '<p>二</p>', '/c': '<p style="width:20px;white-space:nowrap">はみ出す文字</p>', '/nf': [404, '<p>お探しのページはありません</p>'],
+      '/move': '<style>@keyframes m{to{left:9px}} p{position:relative;animation:m 60s}</style><p>動き続ける</p>'}, async url => {
+      const of = (...paths) => paths.map(p => ({url: url + p, viewports: two}));
+      const good = await check({...common, jobs: 3, pages: of('/a', '/b', '/a')});
+      assert.deepEqual([good.plan.total, good.plan.measured, good.plan.left], [12, 12, []]);
+      assert.ok(good.results.every(r => r.status === 'checked'), JSON.stringify(good.results));
+      const rows = read(), names = kind => rows.filter(r => r[0] === kind).map(r => r[1]).sort();
+      assert.equal(new Set(names('plan')).size, 12);
+      assert.deepEqual(names('plan'), names('done'));
+
+      rmSync(log);
+      const lost = await check({...common, settleMs: 700, jobs: 2, browsers: ['chromium'], pages: of('/a', '/move', '/c')});
+      assert.deepEqual([lost.plan.total, lost.plan.measured, lost.plan.left.length], [6, 4, 2], JSON.stringify(lost.results));
+      assert.ok(lost.plan.left.every(id => id.includes('/move')));
+      assert.ok(lost.results.some(r => r.status === 'unverified' && r.left?.length === 2 && r.why.includes('6 件のうち 2 件')));
+      assert.equal(read().filter(r => r[0] === 'failed' && r[1].includes('/c')).length, 2);
+      assert.equal(read().filter(r => r[0] !== 'plan').length, 4);
+
+      const dead = await check({...common, chromiumChannel: 'no-such-channel', jobs: 2, pages: of('/a')});
+      assert.deepEqual([dead.plan.measured, dead.plan.left.length], [2, 2]);
+      assert.ok(dead.plan.left.every(id => id.startsWith('chromium')));
+
+      const nf = await check({...common, browsers: ['chromium'], pages: [...of('/nf'), {...of('/nf')[0], name: '404', status: 404}, {...of('/a')[0], name: '見かけ', status: 404}]});
+      const bad = nf.results.filter(r => r.status === 'failed');
+      assert.deepEqual(bad.map(r => [r.check, r.name]), [['status', undefined], ['status', undefined], ['status', '見かけ'], ['status', '見かけ']], JSON.stringify(nf.results));
+      assert.equal(nf.results.filter(r => r.status === 'checked' && r.name === '404').length, 2);
+      await assert.rejects(check({...common, jobs: 0, pages: of('/a')}), /jobs は/);
+      await assert.rejects(check({...common, browsers: ['firefox'], pages: of('/a')}), /対象0件/);
+    });
+  } finally { delete process.env.HARNESS_STAGE_PROGRESS; rmSync(dir, {recursive: true}); }
 });
