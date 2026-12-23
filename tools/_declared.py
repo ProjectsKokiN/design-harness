@@ -10,11 +10,16 @@ Web の画面の側は `engine/web_declared.mjs` が同じ決まりで見る（`
 - **限界**: 引用した文が、その例外を本当に認めているかは分からない（監査が読む）
 """
 import re
+import unicodedata
 from pathlib import Path
 
-CITES = re.compile(r"決定\s*([0-9]+)")
+CITES = re.compile(r"(?:決定\s*(?:No\.?\s*|#)?|log:\s*)([0-9]+)", re.I)
+NOT = r"(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな)"
+DROPPED = re.compile(r"状態\**\s*[:：]\s*\**\s*(?:取り?消|廃止|撤回)" + NOT)
+DROPS = re.compile(r"(?:決定\s*|log:\s*)([0-9]+)\s*(?:は|を)[、\s]*(?:取り?消し?|廃止|撤回)" + NOT, re.I)
+DATES = re.compile(r"[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?")
 HEAD = re.compile(r"^##\s+(?!#)(.+?)\s*$")
-NUM = re.compile(r"^([0-9]+)[.)]\s+")
+NUM = re.compile(r"^([0-9]+)[.)]\s+([0-9]{4}-[0-9]{2}-[0-9]{2})?")
 SUPERSEDES = re.compile(r"supersedes:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 
 
@@ -30,21 +35,32 @@ def flat(s):
     return re.sub(r"[\s*`]+", "", s)
 
 
+def cited(s):
+    return CITES.findall(unicodedata.normalize("NFKC", s))
+
+
 def entries_of(text):
-    out, fence = [], False
+    out, fence, open_, titled = [], False, False, False
     for line in text.splitlines():
         if re.match(r"\s*(```|~~~)", line):
             fence = not fence
         head, num = (None, None) if fence else (HEAD.match(line), NUM.match(line))
+        if not fence and re.match(r"#\s", line):            # 別の章。前の決定の文に入れない
+            open_ = titled = False
+            continue
+        # 見出しの中の番号つきの箇条書きは、その決定の文。日付で始まる番号だけを別の決定と読む
         if head:
-            out.append({"ids": [head[1], *CITES.findall(head[1])], "body": ""})
-        elif num:
-            out.append({"ids": [num[1]], "body": ""})
-        if out:
+            out.append({"ids": [head[1], *(i for n in cited(head[1]) for i in (n, f"log:{n}"))], "body": ""})
+            open_ = titled = True
+        elif num and (not titled or num[2]):
+            out.append({"ids": [num[1], f"log:{num[1]}"], "body": ""})
+            open_ = True
+        if open_:
             out[-1]["body"] += line + "\n"
     dead = {s.strip("*").strip() for e in out for s in SUPERSEDES.findall(e["body"])}
+    dead |= {n for e in out for n in DROPS.findall(unicodedata.normalize("NFKC", e["body"])) if n not in e["ids"]}
     for e in out:
-        e["dead"] = any(i in dead for i in e["ids"])
+        e["dead"] = any(i in dead for i in e["ids"]) or bool(DROPPED.search(e["body"]))
     return out
 
 
@@ -69,16 +85,16 @@ def shape_error(d, needs_decision=True):
     if not filled(d.get("why")):
         return "理由（why）がありません"
     dec, und = d.get("decision"), d.get("undecided")
-    if "decision" in d and not (isinstance(dec, dict) and filled(dec.get("id")) and filled(dec.get("says")) and len(flat(dec["says"])) >= 6):
-        return "decision には、id（決定の番号か見出し）と says（その決定に書いてある文の一部・6文字以上）が要ります"
+    if "decision" in d and not (isinstance(dec, dict) and filled(dec.get("id")) and filled(dec.get("says")) and len(flat(DATES.sub("", dec["says"]))) >= 6):
+        return "decision には、id（決定の番号か見出し）と says（その決定に書いてある文の一部・日付を除いて6文字以上）が要ります"
     if "undecided" in d and not filled(und):
         return "undecided には、誰の何を待っているかを書きます"
     if "decision" in d and "undecided" in d:
         return "decision と undecided は、どちらか1つだけを書きます"
     if needs_decision and "decision" not in d and "undecided" not in d:
         return "決定の引用（decision）か、決まっていないこと（undecided）を書いてください"
-    cited = re.findall(r"[0-9]+", dec["id"]) if dec else []
-    loose = [n for n in CITES.findall(d["why"]) if n not in cited]
+    named = re.findall(r"[0-9]+", dec["id"]) if dec else []
+    loose = [n for n in cited(d["why"]) if n not in named]
     if loose:
         return f"理由の文に決定{loose[0]} とありますが、decision に書かれていません（文だけの引用は確かめられません）"
     return None
@@ -100,6 +116,12 @@ def citation_error(d, decisions):
     if all(e["dead"] for e in says):
         return f"決定「{dec['id']}」は、取り消されています"
     return None
+
+
+def waiting(items):
+    """本人の判断待ちの数を、最後に1行で出す。"""
+    held = [d["undecided"] for d in items if d.get("undecided")]
+    return [f"**本人の判断待ちの宣言が {len(held)} 件あります**: {'、'.join(dict.fromkeys(held))}"] if held else []
 
 
 def say_why(d):

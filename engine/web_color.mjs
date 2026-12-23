@@ -75,20 +75,33 @@ export function installColor() {
 // ページの中で測る色。kind は text（字の色。中の字が全部同じ色のときだけ決まる）か fill（背景の色）
 export function measureColors(nodes) {
   const H = window.__hc;
+  // 自分と祖先の不透明度を掛ける。色を変えずに薄くした字も、色の違いとして出る
+  const veil = el => { let o = 1, mixed = null; for (const n of H.up(el)) { const c = getComputedStyle(n); o *= parseFloat(c.opacity); if (c.filter !== 'none') mixed ??= `${H.desc(n)} の filter`; if (c.mixBlendMode !== 'normal') mixed ??= `${H.desc(n)} の重ね方（mix-blend-mode）`; } return {o, mixed}; };
+  const faded = (c, o) => [c[0], c[1], c[2], c[3] * o];
   return Object.fromEntries(Object.entries(nodes).map(([id, {sel, kind}]) => {
     const el = [...document.querySelectorAll(sel)].find(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
     if (!el) return [id, {unread: '画面にありません'}];
-    if (kind === 'fill') {
-      const cs = getComputedStyle(el), own = H.rgba(cs.backgroundColor);
+    const own = veil(el);
+    if (own.mixed) return [id, {unread: `${own.mixed}で、見える色が変わっています`}];
+    if (kind === 'fill' || kind === 'none') {
+      const cs = getComputedStyle(el), back = H.rgba(cs.backgroundColor);
       if (cs.backgroundImage !== 'none') return [id, {unread: '背景が絵かグラデーションです'}];
-      if (own[3] > 0) return [id, {color: own}];
+      if (kind === 'none') {                         // 参照に塗りが無い枠。塗っていても、下に見える色と同じなら見え方は変わらない
+        const s = back[3] > 0 && el.parentElement ? H.stack(H.up(el.parentElement)) : null;
+        return [id, {color: faded(back, own.o), clear: !s || (!s.unsure && [0, 1, 2].every(i => Math.abs(H.over(back, s.color)[i] - s.color[i]) <= 2))}];
+      }
+      if (back[3] > 0) return [id, {color: faded(back, own.o)}];
       const s = H.stack(H.up(el));                   // 自分では塗っていない。下に見えている色で比べる
       return [id, s.unsure ? {unread: '下にある背景が絵かグラデーションです'} : {color: s.color}];
     }
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), found = new Map();
-    for (let t; (t = walk.nextNode());) if (t.data.trim() && t.parentElement.getClientRects().length) { const c = getComputedStyle(t.parentElement); found.set(c.webkitTextFillColor || c.color, 1); }
-    if (!found.size && 'value' in el) { const c = getComputedStyle(el); found.set(c.webkitTextFillColor || c.color, 1); }
-    const all = [...found.keys()].map(H.rgba);
+    for (let t; (t = walk.nextNode());) if (t.data.trim() && t.parentElement.getClientRects().length) {
+      const c = getComputedStyle(t.parentElement), v = veil(t.parentElement);
+      if (v.mixed) return [id, {unread: `${v.mixed}で、見える色が変わっています`}];
+      const color = faded(H.rgba(c.webkitTextFillColor || c.color), v.o); found.set(color.map(n => n.toFixed(3)).join(), color);
+    }
+    if (!found.size && 'value' in el) { const c = getComputedStyle(el); found.set('', faded(H.rgba(c.webkitTextFillColor || c.color), own.o)); }
+    const all = [...found.values()];
     if (!all.length) return [id, {unread: '字がありません'}];
     return [id, all.length > 1 ? {colors: all} : {color: all[0]}];
   }));

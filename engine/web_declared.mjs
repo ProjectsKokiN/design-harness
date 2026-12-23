@@ -14,22 +14,31 @@ import { resolve } from 'node:path';
 export const filled = v => typeof v === 'string' && v.trim() !== '';
 export const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const flat = s => s.replace(/[\s*`]+/g, '');
-const CITES = /決定\s*(\d+)/g;
+// 決定の番号。「決定137」「log:137」。全角の数字・No. も同じ物と見る
+const CITES = /(?:決定\s*(?:No\.?\s*|#)?|log:\s*)(\d+)/gi;
+const cited = s => [...s.normalize('NFKC').matchAll(CITES)].map(m => m[1]);
+const NOT = '(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな)';
+// 取り消し。supersedes の行のほか、その決定の「状態: 取り消し」と、ほかの決定の「決定137 を取り消す」も読む
+const DROPPED = new RegExp(`状態\\**\\s*[:：]\\s*\\**\\s*(?:取り?消|廃止|撤回)${NOT}`), DROPS = new RegExp(`(?:決定\\s*|log:\\s*)(\\d+)\\s*(?:は|を)[、\\s]*(?:取り?消し?|廃止|撤回)${NOT}`, 'gi');
+const DATES = /\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g;
 
 // 決定の記録を、1件ずつに分ける。見出し（## …）か、行の頭の番号（137. …）で始まる
 export function entriesOf(text) {
   const out = [];
-  let fence = false;
+  let fence = false, open = false, titled = false;
   for (const line of text.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    const head = fence ? null : /^##\s+(?!#)(.+?)\s*$/.exec(line), num = fence ? null : /^(\d+)[.)]\s+/.exec(line);
+    const head = fence ? null : /^##\s+(?!#)(.+?)\s*$/.exec(line), num = fence ? null : /^(\d+)[.)]\s+(\d{4}-\d{2}-\d{2})?/.exec(line);
+    if (!fence && /^#\s/.test(line)) { open = titled = false; continue; }          // 別の章。前の決定の文に入れない
     // 見出しの中の「決定137」も番号と見る
-    if (head) out.push({name: head[1], ids: [head[1], ...[...head[1].matchAll(CITES)].map(m => m[1])], body: ''});
-    else if (num) out.push({name: num[1], ids: [num[1]], body: ''});
-    if (out.length) out.at(-1).body += line + '\n';
+    // 見出しの中の番号つきの箇条書きは、その決定の文。**日付で始まる番号だけ**を別の決定と読む
+    if (head) { out.push({name: head[1], ids: [head[1], ...cited(head[1]).flatMap(n => [n, `log:${n}`])], body: ''}); open = titled = true; }
+    else if (num && (!titled || num[2])) { out.push({name: num[1], ids: [num[1], `log:${num[1]}`], body: ''}); open = true; }
+    if (open) out.at(-1).body += line + '\n';
   }
   const dead = new Set(out.flatMap(e => [...e.body.matchAll(/supersedes:\s*(.+?)\s*(?:\*\*)?\s*$/gim)].map(m => m[1].replace(/^\*+|\*+$/g, '').trim())));
-  return out.map(e => ({...e, dead: e.ids.some(i => dead.has(i))}));
+  for (const e of out) for (const m of e.body.normalize('NFKC').matchAll(DROPS)) if (!e.ids.includes(m[1])) dead.add(m[1]);
+  return out.map(e => ({...e, dead: e.ids.some(i => dead.has(i)) || DROPPED.test(e.body)}));
 }
 
 export async function loadDecisions(files, base) {
@@ -48,12 +57,12 @@ export async function loadDecisions(files, base) {
 // 書き方の誤り。あれば文を返す（使う側は、確かめられなかった（2）で止める）
 export function shapeError(d, {needsDecision = true} = {}) {
   if (!filled(d.why)) return '理由（why）がありません';
-  if (d.decision !== undefined && (!isMap(d.decision) || !filled(d.decision.id) || !filled(d.decision.says) || flat(d.decision.says).length < 6))
-    return 'decision には、id（決定の番号か見出し）と says（その決定に書いてある文の一部・6文字以上）が要ります';
+  if (d.decision !== undefined && (!isMap(d.decision) || !filled(d.decision.id) || !filled(d.decision.says) || flat(d.decision.says.replace(DATES, '')).length < 6))
+    return 'decision には、id（決定の番号か見出し）と says（その決定に書いてある文の一部・日付を除いて6文字以上）が要ります';
   if (d.undecided !== undefined && !filled(d.undecided)) return 'undecided には、誰の何を待っているかを書きます';
   if (d.decision !== undefined && d.undecided !== undefined) return 'decision と undecided は、どちらか1つだけを書きます';
   if (needsDecision && d.decision === undefined && d.undecided === undefined) return '決定の引用（decision）か、決まっていないこと（undecided）を書いてください';
-  const loose = [...d.why.matchAll(CITES)].map(m => m[1]).filter(n => ![...(d.decision?.id ?? '').matchAll(/\d+/g)].some(m => m[0] === n));
+  const loose = cited(d.why).filter(n => ![...(d.decision?.id ?? '').matchAll(/\d+/g)].some(m => m[0] === n));
   if (loose.length) return `理由の文に決定${loose[0]} とありますが、decision に書かれていません（文だけの引用は確かめられません）`;
   return null;
 }
@@ -69,6 +78,9 @@ export function citationError(d, decisions) {
   if (says.every(e => e.dead)) return `決定「${d.decision.id}」は、取り消されています`;
   return null;
 }
+
+// 本人の判断待ちの数を、結果の一番上に1行で出す（画面が多いと、注記の中に埋もれるため）
+export const waiting = list => { const l = list.filter(d => d.undecided); return l.length ? [`**本人の判断待ちの宣言が ${l.length} 件あります**: ${[...new Set(l.map(d => d.undecided))].join('、')}`] : []; };
 
 // 結果に毎回出す1行
 export const sayWhy = d => `${d.why}${d.decision ? `（決定 ${d.decision.id}「${d.decision.says}」）` : d.undecided ? `（**本人の判断待ち**: ${d.undecided}）` : ''}`;

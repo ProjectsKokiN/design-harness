@@ -140,6 +140,10 @@ test('正常なページは違反0、壊し方ごとにその種類で落ちる'
       }
     }
 
+    assert.ok(good.notes.some(n => /点検しない要素: #banner は1画面で 1 件まで — 下書き/.test(n)), JSON.stringify(good.notes));
+    const gone = await check({...base, pages: [{...page(url), ignore: [...page(url).ignore, {selector: '#gone', why: '帯'}]}]});
+    assert.ok(gone.notes.some(n => /#gone は1画面で 0 件まで（どの画面にもありません）/.test(n)), JSON.stringify(gone.notes));
+
     // ignore を外すと、帯の下の見出しを「隠れている」と数える（宣言した要素だけを外している・#192）
     broken = null;
     const noIgnore = await check({...base, pages: [{...page(url), ignore: []}]});
@@ -374,6 +378,9 @@ test('allow の by は、書いた相手による指摘だけを許す（#233）
     const good = await check({...common, pages: [same, two2]});
     assert.equal(say(good), '');
     assert.ok(good.notes.some(n => n.startsWith('2 ページ・allow clipped #cut') && n.includes('1 個まで')), JSON.stringify(good.notes));
+    assert.match(good.warnings.join(), /^数を書いていない許し（allow）が \d+ 種類/);
+    const held = await check({...common, pages: [{...same, allow: [{...all[0], undecided: '本人に聞いている'}, ...all.slice(1)]}]});
+    assert.match(held.warnings[0], /判断待ちの宣言が 1 件.*本人に聞いている/);
     assert.match(say(await check({...common, pages: [{...same, allow: counted(3)}]})), /実測 1・宣言 3/);
     const gone = await check({...common, pages: [{...same, allow: [...all, {check: 'spill', selector: '#none', why: '試験'}]}, {url: url + '/none', viewports: two, allow: [{check: 'spill', selector: '#other', why: '試験'}]}]});
     assert.ok(gone.results.some(x => x.check === 'status') && !gone.results.some(x => x.target?.includes('#other')), '測れなかったページの宣言を、当たらないと言った');

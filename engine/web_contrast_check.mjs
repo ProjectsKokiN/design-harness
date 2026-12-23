@@ -12,6 +12,7 @@
 // **区切りの飾り線（カードの枠・罫線）は対象外**です。数だけ出します。飾りではない線は lines に selector で書くと見ます。
 //
 // 終了コード: 0 届かない所は無い・1 ある（**報せ**）・2 確かめられなかった。
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -118,7 +119,8 @@ async function collect({lines, selected, ignore}) {
   }
   still.remove();
   const miss = [...lines.map(s => ['lines', s]), ...selected.map(s => ['selected', s]), ...ignore.map(s => ['ignore', s])].filter(([, s]) => !document.querySelector(s)).map(a => a.join(' '));
-  return {found: out, plain, unsure, miss, native: [...document.querySelectorAll('input[type=checkbox], input[type=radio]')].filter(el => shown(el) && native(el)).length, counts: {枠: controls.length, フォーカス: focused}};
+  const left = ignore.map(s => [...document.querySelectorAll(CONTROL)].filter(el => el.closest(s)).length);
+  return {left, found: out, plain, unsure, miss, native: [...document.querySelectorAll('input[type=checkbox], input[type=radio]')].filter(el => shown(el) && native(el)).length, counts: {枠: controls.length, フォーカス: focused}};
 }
 
 export async function check(config) {
@@ -126,7 +128,7 @@ export async function check(config) {
   const scope = {lines: config.lines ?? [], selected: config.selected ?? [], ignore: (config.ignore ?? []).map(g => g.selector)}, browsers = pickBrowsers(config, ['chromium']);
   const plan = named(browsers.flatMap(browser => config.pages.map(p => ({browser, p, label: `${p.viewport.width}x${p.viewport.height} ${p.name}`}))));
   const low = new Map(), unsure = new Map();
-  const missed = new Map(), empty = [];
+  const missed = new Map(), empty = [], left = scope.ignore.map(() => 0);
   let plain = 0, native = 0, opened = 0;
   const note = (map, key, at) => map.set(key, [...(map.get(key) ?? []), at]);
   const run = await runPlan(config, plan, async (browser, {browser: name, p}, rows) => {
@@ -138,6 +140,7 @@ export async function check(config) {
       await page.evaluate(installColor);
       const got = await page.evaluate(collect, scope);
       plain += got.plain; native += got.native; opened++;
+      got.left.forEach((n, i) => { left[i] += n; });
       for (const m of got.miss) note(missed, m, p.name);
       if (!got.found.length) empty.push(p.name);
       for (const u of got.unsure) note(unsure, u, p.name);
@@ -148,6 +151,8 @@ export async function check(config) {
         bad++;
         note(low, `${name}\n${f.kind}\n${best ? `${toHex(best.c)} と背景 ${toHex(best.b)} は ${(Math.floor(best.v * 100) / 100).toFixed(2)}:1` : '印が見つかりません（当てる前と変わりません）'}`, `${p.name} ${f.target}`);
       }
+      // 部品はあるのに、1つも測れなかった画面を「届いている」と見せない
+      if (!got.found.length && got.unsure.length) { rows.push({...where, status: 'unverified', why: `測れた物が0件で、確かめられない物が ${got.unsure.length} 件あります`}); return; }
       rows.push({...where, status: 'checked', looked: got.found.length, low: bad, ...got.counts});
     } catch (e) { rows.push({...where, status: 'unverified', why: String(e)}); }
     finally { await context.close(); }
@@ -159,6 +164,7 @@ export async function check(config) {
   return {...run, notes: [
     ...(empty.length ? [`照らす物が1つも無かった画面: ${[...new Set(empty)].join('、')}`] : []),
     ...[...missed].filter(([, l]) => l.length === opened).map(([m]) => `設定の ${m} は、どの画面にもありません`),
+    ...(config.ignore ?? []).map((g, i) => [g, left[i]]).filter(([, n]) => n).map(([g, n]) => `測らない部品: ${g.selector} の ${n} 件 — ${g.why}`),
     ...(native ? [`ブラウザが描く既定のチェックボックスとラジオ（対象外）: ${native} 件`] : []),
     `飾りの線（対象外）: ${plain} 件。飾りではない線は、設定の lines に書いてください`,
     ...[...unsure].map(([u, l]) => `確かめられない物: ${u}（${few(l)}）`),
@@ -166,12 +172,13 @@ export async function check(config) {
   ], limits: [
     '背景は、要素の親をたどって重ねた色です。別の要素が後ろに重なっている形・半透明の要素（opacity）は見ていません',
     '開いた画面の、いまの状態だけです（開いた後は steps に書く）。マウスを重ねた状態・アイコンの形・操作できない部品は見ていません',
+    'iframe と shadow DOM の中は見ていません',
     'ブラウザが描く既定のチェックボックスとラジオは対象外です',
     `見たブラウザは ${browsers.join('・')} だけです`,
   ]};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const {values, positionals} = parseArgs({options: {jobs: {type: 'string'}}, allowPositionals: true});
     if (!positionals[0]) throw new Error('設定（design/web-contrast.json）を渡してください');

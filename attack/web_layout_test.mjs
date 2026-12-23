@@ -95,9 +95,9 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
     // 原点の枠は、画面の中の位置も照らす。理由つきで外せば、窓の中の距離だけを照らす
     const moved = bad(await run('/panel'));
     assert.ok(moved.length === 1 && /横の位置 130.0（参照 100.0）・縦の位置 350.0（参照 300.0）/.test(moved[0].detail), JSON.stringify(moved));
-    const free = await run('/panel', (c, p) => { p[1].skip = [{node: 'panel', dims: ['x', 'y'], why: '開く場所は決まっていない'}]; });
+    const free = await run('/panel', (c, p) => { p[1].skip = [{node: 'panel', dims: ['x', 'y'], why: '開く場所は決まっていない', undecided: '本人に聞いている'}]; });
     assert.deepEqual(bad(free), [], '原点からの距離で照らしていない');
-    assert.ok(free.notes.some(n => n.includes('横の位置を照らしていません — 開く場所は決まっていない')));
+    assert.ok(free.notes.some(n => /横の位置を照らしていません（実際のずれ \+30\.0） — 開く場所は決まっていない/.test(n)));
     const dot = await run('/dot');
     assert.deepEqual(bad(dot), []);
     assert.ok(dot.notes.some(n => n.includes('Dot×3') && n.includes('高さを照らしていません')), '分からない高さを言っていない');
@@ -125,15 +125,18 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
     assert.match(wide.warnings[0], /2px より広い 10px にしています\*\* — 実データの端数。2px なら違反になる寸法は [1-9]/);
     assert.ok(wide.warnings.length > 1 && Object.keys(wide)[0] === 'warnings', JSON.stringify(wide.warnings));
     // 全部の寸法を除いた枠は、照らした数に入れない。1つも照らしていない部位は、確かめられなかった
-    const all = ['x', 'y', 'w', 'h'], off = node => ({node, dims: all, why: 'x'});
+    const all = ['x', 'y', 'w', 'h'], off = node => ({node, dims: all, why: 'x', undecided: '本人に聞いている'});
     const most = await run('/', (c, p) => { p[0].skip = [off('r10:800')]; });
     assert.equal(most.results.find(r => r.status === 'checked').parts[0].compared, 3);
     const nothing = await run('/', (c, p) => { p[1].skip = [off('panel'), off('ok')]; });
     assert.ok(nothing.results.some(r => r.status === 'unverified' && r.why.includes('1つも照らしていません')) && !bad(nothing).length, JSON.stringify(nothing.results));
-    const skip = await run('/tall', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる'}]; });
+    const skip = await run('/tall', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', undecided: '本人に聞いている'}]; });
     assert.deepEqual(bad(skip), []);
-    assert.ok(skip.notes.some(n => n.includes('Row') && n.includes('高さを照らしていません — 件数で変わる')), JSON.stringify(skip.notes));
-    assert.equal(bad(await run('/moved', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる'}]; })).length, 2, '高さの除外が、位置まで外した');
+    assert.ok(skip.notes.some(n => n.includes('Row') && /高さを照らしていません（実際のずれ \+[\d.]+） — 件数で変わる（\*\*本人の判断待ち/.test(n)), JSON.stringify(skip.notes));
+    assert.match(skip.warnings[0], /判断待ちの宣言が 1 件/);
+    const idle = await run('/', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', undecided: '本人に聞いている'}]; });
+    assert.ok(idle.notes.some(n => n.includes('いまは参照と合っています')), JSON.stringify(idle.notes));
+    assert.equal(bad(await run('/moved', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', undecided: '本人に聞いている'}]; })).length, 2, '高さの除外が、位置まで外した');
   }, pages);
 });
 
@@ -231,7 +234,7 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
       [c => { c.references = {}; }, /references/], [c => { c.screens.push(c.screens[0]); }, /重なって/], [c => { delete c.screens[0].viewport; }, /viewport/], [c => { c.screens[0].parts = []; }, /parts/],
       [c => { c.screens[0].parts[0].reference = 'x'; }, /reference/], [c => { delete c.screens[0].parts[0].frame; }, /frame/], [c => { delete c.screens[0].parts[1].state; }, /state/],
       [c => { c.screens[0].parts[0].nodes = {}; }, /nodes/], [c => { delete c.screens[0].parts[0].origin; }, /origin/], [c => { c.screens[0].parts[0].origin = 'x'; }, /origin/],
-      [c => { c.screens[0].parts[0].noFrame = '窓'; }, /外枠が無いので/], [c => { c.screens[0].parts[0].skip = [{node: 'h10:800', dims: ['h']}]; }, /skip/], [c => { c.screens[0].parts[0].skip = [{node: 'zz', dims: ['h'], why: 'x'}]; }, /skip/],
+      [c => { c.screens[0].parts[0].noFrame = '窓'; }, /外枠が無いので/], [c => { c.screens[0].parts[0].skip = [{node: 'h10:800', dims: ['h']}]; }, /skip/], [c => { c.screens[0].parts[0].skip = [{node: 'h10:800', dims: ['h'], why: 'x'}]; }, /decision/], [c => { c.screens[0].parts[0].skip = [{node: 'h10:800', dims: ['h'], why: '決定137 のとおり', undecided: 'x'}]; }, /決定137/], [c => { c.screens[0].parts[0].skip = [{node: 'zz', dims: ['h'], why: 'x'}]; }, /skip/],
       [c => { delete c.exclude[0].why; }, /exclude/], [c => { c.screens[0].steps = [{tap: '#a'}]; }, /steps/], [c => { c.tolerance = '2'; }, /tolerance/], [c => { c.lists = [{name: 'x'}]; }, /lists/], [c => { c.browsers = []; }, /対象0件/],
     ];
     for (const [edit, why] of edits) { const c = basic(url, sha); edit(c); await assert.rejects(check(c, dir), why, String(edit)); }

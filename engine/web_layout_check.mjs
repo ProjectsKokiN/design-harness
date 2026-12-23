@@ -14,13 +14,14 @@
 //
 // 判定は枠の数値と色の値だけで行う。**画像の見比べで合否を決めない。**
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった（設定や参照が足りない・ブラウザが無い）。
+import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
-import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
+import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
@@ -45,7 +46,7 @@ export function boxesOf(frame) {
     let own = {};
     try { own = keys.modes ? JSON.parse(keys.modes) : {}; } catch { throw new Error(`変数のモード（modes=）を読めません: ${f[1]}`); }
     const modes = {...up?.modes, ...own};
-    const base = {name: f[1], type: f[2], w, h, hidden: keys.vis === '0' || Boolean(up?.hidden), fill: keys.fill, modes};
+    const base = {name: f[1], type: f[2], w, h, hidden: keys.vis === '0' || Boolean(up?.hidden), fill: keys.fill, modes, opacity: (keys.opacity === undefined ? 1 : Number(keys.opacity)) * (up?.opacity ?? 1)};
     const put = (id, px, py) => {
       const box = {...base, x: depth ? up.ox + px : 0, y: depth ? up.oy + py : 0};
       if (!base.hidden && DIMS.some(d => !Number.isFinite(box[d]))) throw new Error(`${id}（${f[1]}）の位置か大きさを読めません`);
@@ -57,10 +58,10 @@ export function boxesOf(frame) {
       if (at.length !== ids[i].length) throw new Error(`畳んだ行（${f[1]}）の位置の数が、ID の数と合いません`);
       // 畳む条件に高さは入っていないので、2つ目からの高さは分からない
       ids[i].forEach((id, k) => { put(id, ...at[k]).noHeight = k > 0; });
-      stack[depth] = {ox: 0, oy: 0, hidden: base.hidden, modes};
+      stack[depth] = {ox: 0, oy: 0, hidden: base.hidden, modes, opacity: base.opacity};
     } else {
       const box = put(ids[i], x, y), own = ['GROUP', 'BOOLEAN_OPERATION'].includes(f[2]);
-      stack[depth] = {ox: own && depth ? up.ox : box.x, oy: own && depth ? up.oy : box.y, hidden: base.hidden, modes};
+      stack[depth] = {ox: own && depth ? up.ox : box.x, oy: own && depth ? up.oy : box.y, hidden: base.hidden, modes, opacity: base.opacity};
     }
   });
   return out;
@@ -123,6 +124,8 @@ function validate(config) {
       for (const k of p.skip ?? []) {
         if (!isMap(k) || !p.nodes[k.node] || !Array.isArray(k.dims) || !k.dims.length || k.dims.some(d => !DIMS.includes(d)) || !filled(k.why))
           throw new Error(`${here}の skip には、node（nodes にある ID）・dims（x・y・w・h）・why（理由）が要ります: ${JSON.stringify(k)}`);
+        const why = shapeError(k);
+        if (why) throw new Error(`${here}の skip（${k.node}）: ${why}`);
       }
       const taken = new Set((p.skip ?? []).flatMap(k => k.dims.map(d => `${k.node}\n${d}`)));
       for (const k of p.known ?? []) {
@@ -203,7 +206,9 @@ function measureBoxes(nodes) {
     const all = [...document.querySelectorAll(sel)], seen = all.filter(shown);
     if (seen.length !== 1) return [id, {found: all.length, shown: seen.length}];
     const r = seen[0].getBoundingClientRect();
-    return [id, {box: {x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height}}];
+    let o = 1;                       // 薄くなっていく途中で色を測らないように、不透明度も落ち着くまで待つ
+    for (let n = seen[0]; n; n = n.parentElement) o *= parseFloat(getComputedStyle(n).opacity);
+    return [id, {box: {x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height}, o}];
   }));
 }
 
@@ -244,9 +249,14 @@ function tintsOf(part, ref, want) {
   const out = {};
   for (const [id, sel] of Object.entries(part.nodes)) {
     const b = want.boxes.get(id);
-    if (!b || b.hidden || !b.fill) continue;
+    if (!b || b.hidden) continue;
     const kind = b.type === 'TEXT' ? 'text' : ['FRAME', 'INSTANCE', 'COMPONENT', 'RECTANGLE', 'SECTION'].includes(b.type) ? 'fill' : null;
-    out[id] = {sel, kind: kind ?? 'fill', want: kind ? ref.colors.color(b.fill, b.modes) : {unread: `図形（${b.type}）の色は見ていません`}};
+    let seen;
+    if (!b.fill) seen = kind === 'text' ? {unread: '参照の字に、1つに決まる色がありません（途中で色が変わる字など）'} : kind || ['COMPONENT_SET', 'GROUP'].includes(b.type) ? {none: true} : {unread: `図形（${b.type}）の色は見ていません`};
+    else seen = kind ? ref.colors.color(b.fill, b.modes) : {unread: `図形（${b.type}）の色は見ていません`};
+    // 参照の不透明度（自分と、中に入っている枠）も色に掛ける
+    if (seen.value && b.opacity !== 1) { const c = fromHex(seen.value); seen = {value: toHex([c[0], c[1], c[2], c[3] * b.opacity])}; }
+    out[id] = {sel, kind: seen.none ? 'none' : kind ?? 'fill', want: seen};
   }
   return out;
 }
@@ -281,7 +291,13 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
     let looked = 0;
     for (const d of DIMS) {
       const k = (part.skip ?? []).find(x => x.node === id && x.dims.includes(d));
-      if (k) { notes.push(`${s.name}・${target(id)}: ${JA[d]}を照らしていません — ${k.why}`); continue; }
+      if (k) {
+        // 外した寸法も、参照に値があれば実際のずれを出す（理由の文に書いた数と食い違っても、読めば分かるように）
+        const place = d === 'x' || d === 'y', none = (d === 'h' && b.noHeight) || (place && id === o && part.noFrame);
+        const gap = g[d] - (place && id !== o ? here[d] : 0) - b[d] + (place && id !== o ? from[d] : 0);
+        notes.push(`${s.name}・${target(id)}: ${JA[d]}を照らしていません（${none ? '参照に値がありません' : Math.abs(gap) <= TOLERANCE ? 'いまは参照と合っています。外さなくて済みます' : `実際のずれ ${signed(gap)}`}） — ${sayWhy(k)}`);
+        continue;
+      }
       if (d === 'h' && b.noHeight) { notes.push(`${s.name}・${target(id)}: 高さを照らしていません — 書き出しが同じ形の兄弟を1行に畳んでいて、2つ目からの高さが入っていません`); continue; }
       const place = d === 'x' || d === 'y', own = id === o;
       if (place && own && part.noFrame) continue;
@@ -308,11 +324,12 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
         else notes.push(`${s.name}・${target(id)}: 色を照らしていません — ${c.want.unread ?? c.got.unread}`);
       } else if (c.got.colors) off.push(`字の色が ${c.got.colors.length} 色あります: ${c.got.colors.map(toHex).join('・')}（参照 ${c.want.value}）`);
       else {
-        const same = sameColor(c.got.color, fromHex(c.want.value));
+        const say = c.want.none ? '塗りなし' : c.want.value;
+        const same = c.want.none ? c.got.clear : sameColor(c.got.color, fromHex(c.want.value));
         if (n && same) off.push(`色は参照と合っています。宣言した色（${n.measured.color}）は、もうありません。宣言を消してください`);
-        else if (n && !sameColor(c.got.color, fromHex(n.measured.color))) off.push(`色が、宣言と違います（実測 ${got}・宣言 ${n.measured.color}・参照 ${c.want.value}）`);
-        else if (n) notes.push(`${s.name}・${target(id)}: 色の違い ${got}（参照 ${c.want.value}）を認めました — ${sayWhy(n)}`);
-        else if (!same) off.push(`色 ${got}（参照 ${c.want.value}）`);
+        else if (n && !sameColor(c.got.color, fromHex(n.measured.color))) off.push(`色が、宣言と違います（実測 ${got}・宣言 ${n.measured.color}・参照 ${say}）`);
+        else if (n) notes.push(`${s.name}・${target(id)}: 色の違い ${got}（参照 ${say}）を認めました — ${sayWhy(n)}`);
+        else if (!same) off.push(`色 ${got}（参照 ${say}）`);
       }
     }
     if (off.length) fail(id, off.join('・'));
@@ -334,7 +351,7 @@ export async function check(config, base = '.') {
   const refs = {};
   for (const [name, ref] of Object.entries(config.references)) refs[name] = await loadReference(name, ref, base);
   const cover = await coverage(config, refs, base), decisions = await loadDecisions(config.decisions, base);
-  for (const s of config.screens) for (const p of s.parts) for (const k of p.known ?? []) {
+  for (const s of config.screens) for (const p of s.parts) for (const k of [...(p.known ?? []), ...(p.skip ?? [])]) {
     const why = citationError(k, decisions);
     if (why) cover.rows.push({status: 'failed', check: 'decision', target: `${s.name}・${p.name} ${k.node}`, detail: why});
   }
@@ -372,10 +389,11 @@ export async function check(config, base = '.') {
   // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）
   const warnings = tolerance > TOLERANCE ? [`**許す差を、決まりの ${TOLERANCE}px より広い ${tolerance}px にしています** — ${config.toleranceWhy}。${TOLERANCE}px なら違反になる寸法は ${wide.length} 件です`, ...wide] : [];
   if (!Object.values(refs).some(r => r.kind === 'figma')) warnings.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
+  warnings.push(...waiting(config.screens.flatMap(s => s.parts.flatMap(p => [...(p.known ?? []), ...(p.skip ?? [])]))));
   return {...(warnings.length ? {warnings} : {}), results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
-    `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しは見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
+    `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しと、疑似要素・影・上に重ねた別の要素で塗った色は見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
   ]};
 }
 
@@ -400,7 +418,7 @@ export async function capture(config, name, base = '.') {
   return {state: name, url: s.url, viewport: {width: s.viewport.width, height: s.viewport.height}, boxes};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const {values, positionals} = parseArgs({options: {jobs: {type: 'string'}, root: {type: 'string'}, capture: {type: 'string'}, out: {type: 'string'}}, allowPositionals: true});
     if (!positionals[0]) throw new Error('設定（design/web-layout.json）を渡してください');

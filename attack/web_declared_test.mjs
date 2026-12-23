@@ -31,15 +31,30 @@ supersedes: 帯の色は青にする
 ## 囲みの中の見出し
 139. 囲みの中の番号
 \`\`\`
+## 2026-11-28（log:150）段も選べる
+
+1. 帯は状態にだけ出してよい
+2. 件数は7行までにする
+## 決定151 帯の余白
+
+状態: 取り消し済み（2026-12-20）
+帯の余白は広げてよいです
+160. 2026-12-20 帯の影は付けてよい
+161. 2026-12-21 決定160 を取り消す。決定137 は取り消さない。
+# 参考
+ここに書いた帯は10行まで広げてよい
 `;
 const D = (decision, why = '理由') => ({why, decision});
 const SHAPES = [
+  [D({id: '137', says: '2026-12-17'}), '日付を除いて'], [{why: '決定１３７のとおり', undecided: 'x'}, '決定137'], [{why: '決定 No.137 のとおり', undecided: 'x'}, '決定137'], [{why: 'log:137 のとおり', undecided: 'x'}, '決定137'],
   [{why: '理由', undecided: '本人に聞いている'}, null], [D({id: '137', says: '空の状態の画面は、作らない'}), null], [D({id: '137', says: '空の状態の画面'}, '決定137 のとおり'), null],
   [{}, '理由（why）'], [{why: ' ', undecided: 'x'}, '理由（why）'], [{why: '理由'}, 'decision）か'], [D({id: '137'}), 'says'], [D({id: '', says: '空の状態の画面'}), 'id'], [D({id: '137', says: '空の 画面'}), '6文字'],
   [D('137'), 'says'], [{why: '理由', undecided: ''}, 'undecided'], [{...D({id: '137', says: '空の状態の画面'}), undecided: 'x'}, 'どちらか'], [D({id: '137', says: '空の状態の画面'}, '決定60 で足した'), '決定60'],
   [{why: '決定 60 で足した', undecided: 'x'}, '決定60'], [D({id: '1370', says: '空の状態の画面'}, '決定137 のとおり'), '決定137'],
 ];
 const CITES = [
+  [D({id: '150', says: '帯は状態にだけ出してよい'}), null], [D({id: 'log:150', says: '件数は7行までにする'}), null], [D({id: '1', says: '帯は状態にだけ出してよい'}), '記録にありません'],
+  [D({id: '151', says: '帯の余白は広げてよいです'}), '取り消されて'], [D({id: '160', says: '帯の影は付けてよい'}), '取り消されて'], [D({id: '161', says: '決定160 を取り消す'}), null], [D({id: '161', says: '帯は10行まで広げてよい'}), '引用した文'],
   [{why: '理由', undecided: 'x'}, null], [D({id: '137', says: '空の状態の画面は、作らない'}), null], [D({id: '140', says: 'その場の値でよい'}), null], [D({id: '帯の色は緑にする', says: '帯の色は緑にする'}), null],
   [D({id: '136', says: '空の状態の画面'}), '記録にありません'], [D({id: '138', says: '空の状態の画面'}), '引用した文'], [D({id: '帯の色は青にする', says: '青にする。取り消し前の文'}), '取り消されて'], [D({id: '139', says: '囲みの中の番号'}), '記録にありません'],
 ];
@@ -88,7 +103,7 @@ const html = css => `<!doctype html><meta charset="utf-8"><style>*{box-sizing:bo
 ${css}</style><div id="row"><p id="label">字</p></div><div id="night"><p id="n">夜</p></div><div id="art"></div>`;
 
 test('参照とのずれと色の違いは、測った値と決定の引用があるときだけ認める（#236・#246）', {timeout: 180000}, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'web-declared-')), pages = {'/': '', '/tall': '#row{height:60px}', '/dark': '#label{color:#595959}', '/two': '#label::first-letter{color:red} #label{color:#767676}', '/bg': '#row{background:#eee}', '/grad': '#row{background:linear-gradient(#fff,#eee)}', '/night': '#night{background:#fff}', '/oklch': '#label{color:oklch(from #767676 l c h)}'};
+  const dir = mkdtempSync(join(tmpdir(), 'web-declared-')), pages = {'/': '', '/tall': '#row{height:60px}', '/dark': '#label{color:#595959}', '/two': '#label::first-letter{color:red} #label{color:#767676}', '/bg': '#row{background:#eee}', '/thin': '#label{opacity:.5}', '/veil': '#row{opacity:.5}', '/filter': '#label{filter:brightness(.6)}', '/blend': '#label{mix-blend-mode:multiply}', '/same': '#row{background:#fff}', '/grad': '#row{background:linear-gradient(#fff,#eee)}', '/night': '#night{background:#fff}', '/oklch': '#label{color:oklch(from #767676 l c h)}'};
   const server = createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(html(pages[q.url]) + (q.url === '/two' ? '<script>label.innerHTML="字<b style=color:red>赤</b>"</script>' : '')); });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
@@ -127,11 +142,23 @@ test('参照とのずれと色の違いは、測った値と決定の引用が�
     await both(run('/dark', color('#333333')), /宣言と違います（実測 #595959・宣言 #333333/, '違う色');
     await both(run('/', color('#595959')), /もうありません/, '無くなった色の差');
     await both(run('/grad', [{node: 'R', measured: {color: '#eeeeee'}, ...ok}]), /確かめられません/, '照らせない色の宣言');
+    // 不透明度は色に掛けて比べる。filter と重ね方は、照らせないと名前で出す
+    await both(run('/thin'), /色 #7676767f（参照 #767676）|色 #76767680（参照 #767676）/, '薄くした字');
+    await both(run('/veil'), /色 #7676767f|色 #76767680/, '親を薄くした');
+    for (const p of ['/filter', '/blend']) { const r = await run(p); assert.ok(r.notes.some(n => /Label（L）: 色を照らしていません — .*(filter|重ね方)/.test(n)), JSON.stringify(r.notes)); }
+    const half = c => { writeFileSync(join(dir, 'half.json'), JSON.stringify({frames: {F: {...FRAMES.F, rows: FRAMES.F.rows.map(x => x.startsWith('2|Label') ? x + '|opacity=0.5' : x)}}})); c.references.figma.file = 'half.json'; };
+    await both(run('/', null, half), /色 #767676（参照 #76767680）/, '参照だけ薄い');
+    assert.deepEqual(said(await run('/thin', null, half)), []);
+    // 塗りの無い枠は、実装も塗っていないことを確かめる。色が決まらない字は、名前で出す
+    const bare = c => { writeFileSync(join(dir, 'bare.json'), JSON.stringify({frames: {F: {...FRAMES.F, rows: FRAMES.F.rows.map(x => /^(1\|Row|2\|Label)/.test(x) ? x.replace(/\|fill=[^|]*/, '') : x)}}})); c.references.figma.file = 'bare.json'; };
+    await both(run('/bg', null, bare), /色 #eeeeee（参照 塗りなし）/, '足した背景');
+    for (const p of ['/', '/same']) { const r = await run(p, null, bare); assert.deepEqual(said(r), [], p); assert.ok(r.notes.some(n => /Label（L）: 色を照らしていません — 参照の字に/.test(n)), JSON.stringify(r.notes)); }
+    assert.deepEqual(said(await run('/bg', [{node: 'R', measured: {color: '#eeeeee'}, ...ok}], bare)), []);
     const plain = await run('/dark', null, c => { delete c.references.figma.variables; });
     assert.ok(!said(plain).length && plain.notes.some(n => n.includes('色は照らしていません')), JSON.stringify(plain.notes));
 
     for (const [known, rx, edit] of [[[{node: 'R', measured: {}, ...ok}], /known には/], [[{node: 'zz', measured: {h: 1}, ...ok}], /known には/], [[{node: 'R', measured: {h: '16'}, ...ok}], /known には/], [[{node: 'R', measured: {color: 'red'}, ...ok}], /known には/], [[{node: 'R', measured: {h: 16}, why: 'x'}], /決定の引用/],
-      [[{node: 'R', measured: {h: 16}, ...ok}, {node: 'R', measured: {h: 16}, ...ok}], /2回/], [[{node: 'R', measured: {h: 16}, ...ok}], /2回/, (c, p) => { p.skip = [{node: 'R', dims: ['h'], why: 'x'}]; }], [color('#595959'), /variables がない/, c => { delete c.references.figma.variables; }],
+      [[{node: 'R', measured: {h: 16}, ...ok}, {node: 'R', measured: {h: 16}, ...ok}], /2回/], [[{node: 'R', measured: {h: 16}, ...ok}], /2回/, (c, p) => { p.skip = [{node: 'R', dims: ['h'], why: 'x', undecided: 'y'}]; }], [color('#595959'), /variables がない/, c => { delete c.references.figma.variables; }],
       [null, /変数の書き出しを読めません/, c => { c.references.figma.variables = 'none.json'; }], [null, /collections/, c => { c.references.figma.variables = 'frames.json'; }]]) await assert.rejects(run('/', known, edit), rx);
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(dir, {recursive: true}); }
 });

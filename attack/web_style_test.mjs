@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,7 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     '/weight': '<p style="font-weight:700">太い</p>', '/lh': '<p style="line-height:22px">行</p>', '/ls': '<p style="letter-spacing:1px">字間</p>', '/normal': '<p style="line-height:normal">行</p>',
     '/input': '<p>本文</p><input class="off" value="入力">', '/holder': '<p>本文</p><input class="off" placeholder="例">', '/select': '<p>本文</p><select class="off" style="line-height:24px;letter-spacing:0"><option>選択</option></select>', '/area': '<p>本文</p><textarea class="off" style="font:400 15px/24px serif;letter-spacing:0">長い</textarea>', '/field': '<p>本文</p><input value="入力">', '/shadow': '<p>本文</p><div id="h"></div><script>h.attachShadow({mode:"open"}).innerHTML="<b style=font-weight:900>影</b>"</script>',
     '/hidden': '<p>本文</p><p class="off" style="display:none">無</p><p class="off" style="visibility:hidden">無</p><p class="off" style="opacity:0">無</p><p class="off" style="position:absolute;width:1px;height:1px;overflow:hidden">読み上げ</p><script class="off">1</script><details><summary>開く</summary><p class="off">中</p></details>',
-    '/open': '<p>本文</p><details><summary>開く</summary><p class="off">中</p></details>', '/none': '<p style="display:none">無</p>', '/ignored': '<p>本文</p><div class="badge"><b class="off">下書き</b></div>',
+    '/open': '<p>本文</p><details><summary>開く</summary><p class="off">中</p></details>', '/span': '<p>本文</p><p><span class="off" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">切る字</span></p>', '/clip': '<p>本文</p><span style="overflow:clip"><b class="off">切る字</b></span>', '/late': '<p>本文</p><script>setTimeout(()=>{const p=document.createElement("p");p.className="off";p.textContent="あとの字";document.body.append(p)},400)</script>', '/none': '<p style="display:none">無</p>', '/ignored': '<p>本文</p><div class="badge"><b class="off">下書き</b></div>',
   };
   const server = createServer((q, r) => { const p = pages[decodeURI(q.url)]; r.statusCode = p === undefined ? 404 : 200; r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html>' + CSS + (p ?? '無い')); });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -59,8 +59,13 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     assert.ok(none.every(x => x.status === 'unverified') && none.filter(x => /1つもありません/.test(x.why)).length === 2, JSON.stringify(none));
     assert.match(bad(await run('/zzz'))[0].detail, /HTTP 404/);
     assert.equal(bad(await run('/ignored')).length, 2);
+    // 行の中の要素の overflow は効かないので、読み上げ専用の字と間違えない。あとから出る字も測る
+    for (const p of ['/span', '/clip', '/late']) assert.equal(bad(await run(p)).filter(r => r.check === 'style').length, 2, p);
+    assert.ok((await run('/open')).results.find(r => r.status === 'checked').hidden >= 1);
     const held = await run('/ignored', {ignore: [{selector: '.badge', why: '下書きの帯'}]});
     assert.deepEqual([bad(held), held.results.find(r => r.status === 'checked').ignored], [[], 1]);
+    assert.ok(held.notes.some(n => /測らない字: \.badge の \d+ 件 — 下書きの帯/.test(n)), JSON.stringify(held.notes));
+    assert.ok(bad(await run('/ignored', {ignore: [{selector: '.gone', why: 'x'}]})).some(r => r.check === 'ignore' && /宣言が古い/.test(r.detail)));
 
     // 宣言。件数が合うときだけ通る
     const known = (count, more = {}) => ({known: [{style: '15px/400/24px/0px', measured: {count}, why: '差し替え待ち', decision: {id: '7', says: 'この字は残してよい'}, ...more}]});
@@ -98,7 +103,9 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     const twice = conf(['/', '/']); await assert.rejects(check(twice, dir), /重なって/);
     const steps = conf('/'); steps.pages[0].steps = [{tap: 'x'}]; await assert.rejects(check(steps, dir), /steps/);
 
-    const cli = c => new Promise(done => { writeFileSync(join(dir, 'c.json'), JSON.stringify(c)); spawn(process.execPath, [TOOL, '--root', dir, '--jobs', '2', join(dir, 'c.json')], {stdio: 'ignore'}).on('close', done); });
+    symlinkSync(TOOL, join(dir, 'link.mjs'));            // リンク越しに呼んでも、測らずに 0 で終わらない
+    const cli = (c, tool = TOOL) => new Promise(done => { writeFileSync(join(dir, 'c.json'), JSON.stringify(c)); spawn(process.execPath, [tool, '--root', dir, '--jobs', '2', join(dir, 'c.json')], {stdio: 'ignore'}).on('close', done); });
+    assert.equal(await cli(conf('/off'), join(dir, 'link.mjs')), 1);
     assert.deepEqual([await cli(conf('/')), await cli(conf('/off')), await cli(conf('/none')), await cli({})], [0, 1, 2, 2]);
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(dir, {recursive: true}); }
 });

@@ -10,12 +10,13 @@
 // - site に組み立てた出力（out/）を書くと、中の .html を全部測る。測らないページは理由つきで exclude に書く
 //
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった。**画像の見比べで合否を決めない。**
+import { realpathSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolver } from './web_color.mjs';
-import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
+import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const NEAR = 0.1;                    // 計算後の値の端数
@@ -113,13 +114,14 @@ function validate(config, pages) {
 
 // ページの中で、見えている字を持つ要素を1つずつ集める
 function collect(ignore) {
-  let ignored = 0;
-  const out = [], skip = el => ignore.some(sel => el.closest(sel));
+  const ignored = ignore.map(() => 0), out = [];
+  let hidden = 0;
   const seen = el => {
-    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'OPTION'].includes(el.tagName.toUpperCase()) || skip(el)) return false;
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'OPTION'].includes(el.tagName.toUpperCase()) ) return false;
     if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: false})) return false;
     // 読み上げ専用の字（1×1px に切り取る形）は、画面に出ていない
-    for (let n = el; n && n !== document.body; n = n.parentElement) { const c = getComputedStyle(n); if (/hidden|clip/.test(c.overflowX) && n.clientWidth <= 1 && n.clientHeight <= 1 && n.getClientRects().length) return false; if (/^rect\((0|1)px, (0|1)px, (0|1)px, (0|1)px\)$/.test(c.clip)) return false; }
+    for (let n = el; n && n !== document.body; n = n.parentElement) { const c = getComputedStyle(n); if (c.display === 'inline') continue;         // 行の中の要素には、overflow も clip も効かない（clientWidth は 0 と出る）
+      if (/hidden|clip/.test(c.overflowX) && n.clientWidth <= 1 && n.clientHeight <= 1 && n.getClientRects().length) return false; if (['absolute', 'fixed'].includes(c.position) && /^rect\((0|1)px, (0|1)px, (0|1)px, (0|1)px\)$/.test(c.clip)) return false; }
     return true;
   };
   const add = (el, text, field) => {
@@ -134,12 +136,15 @@ function collect(ignore) {
       const boxed = own.some(n => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()].some(q => q.width > 0 && q.height > 0); });
       const field = ['INPUT', 'SELECT'].includes(el.tagName) && !['hidden', 'checkbox', 'radio', 'range', 'color', 'file', 'image'].includes(el.type) ? (el.tagName === 'SELECT' ? el.selectedOptions[0]?.text : el.value || el.placeholder) : el.tagName === 'TEXTAREA' ? el.value || el.placeholder : '';
       if (!(boxed && el.tagName !== 'TEXTAREA') && !field?.trim()) continue;
-      if (skip(el)) { ignored++; continue; }
-      if (seen(el)) add(el, field?.trim() ? field : own.map(n => n.data).join(''), Boolean(field?.trim()));
+      if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'OPTION'].includes(el.tagName.toUpperCase())) continue;
+      if (!seen(el)) { hidden++; continue; }
+      const at = ignore.findIndex(sel => el.closest(sel));
+      if (at >= 0) { ignored[at]++; continue; }
+      add(el, field?.trim() ? field : own.map(n => n.data).join(''), Boolean(field?.trim()));
     }
   };
   walk(document);
-  return {all: out, ignored};
+  return {all: out, ignored, hidden};
 }
 
 export async function check(config, base = '.') {
@@ -147,7 +152,7 @@ export async function check(config, base = '.') {
   validate(config, pages);
   for (const g of config.ignore ?? []) if (!isMap(g) || !filled(g.selector) || !filled(g.why)) throw new Error(`ignore には selector と why が要ります: ${JSON.stringify(g)}`);
   const table = await loadTable(config.styles, base), decisions = await loadDecisions(config.decisions, base), ignore = (config.ignore ?? []).map(g => g.selector);
-  const browsers = pickBrowsers(config, ['chromium']), off = new Map(browsers.map(b => [b, []]));
+  const browsers = pickBrowsers(config, ['chromium']), off = new Map(browsers.map(b => [b, []])), out = ignore.map(() => 0);
   const plan = named(browsers.flatMap(browser => pages.map(p => ({browser, p, label: `${p.viewport.width}x${p.viewport.height} ${p.name}`}))));
   const run = await runPlan(config, plan, async (browser, {browser: name, p}, rows) => {
     const where = {browser: name, name: p.name, url: p.url, viewport: `${p.viewport.width}x${p.viewport.height}`}, {context, page} = await open(browser, p);
@@ -155,13 +160,28 @@ export async function check(config, base = '.') {
       const why = await arrive(page, p);
       if (why) { rows.push({...where, status: 'failed', check: 'open', target: p.url, detail: why}); return; }
       await page.evaluate(() => document.fonts.ready.then(() => true));
-      const {all, ignored} = await page.evaluate(collect, ignore);
+      // あとから出る字も測る。続けて測った3回が同じになるまで待つ
+      let seen, text = '', same = 0;
+      for (const end = Date.now() + (config.settleMs ?? 5000); same < 3 && Date.now() < end;) {
+        seen = await page.evaluate(collect, ignore);
+        const now = JSON.stringify(seen);
+        same = now === text ? same + 1 : 1; text = now;
+        if (same < 3) await page.waitForTimeout(300);
+      }
+      if (same < 3) { rows.push({...where, status: 'unverified', why: '字が変わり続けていて、測れません'}); return; }
+      const {all, ignored, hidden} = seen;
+      ignored.forEach((n, i) => { out[i] += n; });
       if (!all.length) { rows.push({...where, status: 'unverified', why: '見えている字が1つもありません'}); return; }
       const bad = all.filter(s => !table.some(t => hits(s, t)));
       off.get(name).push(...bad.map(s => ({key: keyOf(s), page: p.name, target: s.target})));
-      rows.push({...where, status: 'checked', texts: all.length, ignored, off: bad.length});
+      rows.push({...where, status: 'checked', texts: all.length, ignored: ignored.reduce((a, b) => a + b, 0), hidden, off: bad.length});
     } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: p.url, detail: String(e)}); }
     finally { await context.close(); }
+  });
+  // 外した字は、数と理由を出す。どのページでも当たらない ignore は、古い宣言として落とす（測れなかったページがあるうちは言わない）
+  (config.ignore ?? []).forEach((g, i) => {
+    if (out[i]) notes.push(`測らない字: ${g.selector} の ${out[i]} 件 — ${g.why}`);
+    else if (run.results.length && run.results.every(r => r.status === 'checked')) run.results.push({status: 'failed', check: 'ignore', target: g.selector, detail: 'どのページでも当たりません（宣言が古い）。消してください'});
   });
   const known = config.known ?? [];
   for (const k of known) { const c = citationError(k, decisions); if (c) early.push({status: 'failed', check: 'decision', target: k.style, detail: c}); }
@@ -184,7 +204,8 @@ export async function check(config, base = '.') {
       else notes.push(`${b}: ${head} の ${l.length} 件を認めました — ${sayWhy(k)}`);
     }
   }
-  return {results: [...early, ...run.results], plan: run.plan, styles: table.length, notes: [...new Set(notes)], limits: [
+  const warnings = waiting(known);
+  return {...(warnings.length ? {warnings} : {}), results: [...early, ...run.results], plan: run.plan, styles: table.length, notes: [...new Set(notes)], limits: [
     '見るのは大きさ・太さ・行の高さ・字間の組だけです。書体・色・字の置き換え（大文字）は見ていません',
     '::before・::after の字、iframe の中、絵の中の字は見ていません。開いた画面の、いまの状態だけです（操作の後は steps に書く）',
     'page を書かない known は、全部のページの合計で数えます。あるページで減って別のページで増えると、合計が同じなら分かりません',
@@ -192,7 +213,7 @@ export async function check(config, base = '.') {
   ]};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const {values, positionals} = parseArgs({options: {jobs: {type: 'string'}, root: {type: 'string'}}, allowPositionals: true});
     if (!positionals[0]) throw new Error('設定（design/web-style.json）を渡してください');

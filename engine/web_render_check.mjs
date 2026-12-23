@@ -21,10 +21,11 @@
 // 判定は getBoundingClientRect・getComputedStyle・elementFromPoint・アニメーションのイベントだけで行う。
 // **画像の見比べで合否を決めない**（見た目の評価はデザイナー本人）。
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった（ブラウザが無い・動きが落ち着かない・宣言が足りない）。
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { citationError, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
+import { citationError, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
 import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
@@ -847,7 +848,7 @@ function validate(config) {
 
 export async function check(config, base = '.') {
   validate(config);
-  const decisions = await loadDecisions(config.decisions, base), hits = new Map(config.pages.map(p => [p, (p.allow ?? []).map(() => 0)])), whole = new Map(config.pages.map(p => [p, 0]));
+  const decisions = await loadDecisions(config.decisions, base), hits = new Map(config.pages.map(p => [p, (p.allow ?? []).map(() => 0)])), whole = new Map(config.pages.map(p => [p, 0])), skipped = new Map();
   const settleMs = config.settleMs ?? 5000;
   const browsers = pickBrowsers(config, ['chromium', 'webkit']);
   const plan = named(browsers.flatMap(browser => config.pages.flatMap(p => p.viewports.map(vp => ({browser, p, vp, label: `${vp.width}x${vp.height} ${p.name ?? p.url}`})))));
@@ -929,6 +930,7 @@ export async function check(config, base = '.') {
         }, {a, b});
         if (area !== 0) findings.push({check: 'overlap', target: `${a} × ${b}`, detail: area < 0 ? '要素がありません' : `${area.toFixed(0)}px² 重なっている`, phase: '重なり'});
       }
+      for (const [sel, n] of Object.entries(await page.evaluate(l => Object.fromEntries(l.map(s => [s, document.querySelectorAll(s).length])), ignore))) skipped.set(sel, Math.max(skipped.get(sel) ?? 0, n));
       for (const f of findings) results.push({...where, status: 'failed', ...f});
       const saw = await page.evaluate(() => {
         const S = window.__hr, rest = [...S.known].filter(el => !S.looked.has(el));
@@ -959,7 +961,12 @@ export async function check(config, base = '.') {
     else if (a.measured && a.measured.count !== n) run.results.push({...at, check: 'allow', detail: `許した要素の数が、宣言と違います（1画面で最も多いとき 実測 ${n}・宣言 ${a.measured.count}）`});
     else notes.push(`${say}: 1画面で ${n} 個までの要素を許しました${a.measured || TIMED.includes(a.check) ? '' : '（数は宣言されていません）'} — ${sayWhy(a)}`);
   }
-  return {...run, notes, limits: [
+  // 点検から外した要素も、数と理由を出す（下書きだけに出る帯もあるので、当たらなくても落とさない）
+  const outs = [...new Map([...(config.ignore ?? []), ...config.pages.flatMap(p => p.ignore ?? [])].map(g => [JSON.stringify(g), g])).values()];
+  for (const g of outs) notes.push(`点検しない要素: ${g.selector} は1画面で ${skipped.get(g.selector) ?? 0} 件まで${skipped.get(g.selector) ? '' : '（どの画面にもありません）'} — ${g.why}`);
+  const allows = [...new Map(config.pages.flatMap(p => p.allow ?? []).map(a => [JSON.stringify(a), a])).values()], loose = allows.filter(a => !a.measured && !TIMED.includes(a.check));
+  const warnings = [...waiting(allows), ...(loose.length ? [`数を書いていない許し（allow）が ${loose.length} 種類あります。許した要素が増えても落ちません（measured.count を書くと落ちます）`] : [])];
+  return {...(warnings.length ? {warnings} : {}), ...run, notes, limits: [
     '`texts.notSeen` は、宣言したスクロール位置では一度も画面に入らず、見ていない字の数です（名前は `texts.names`）',
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS の規則を当てて測ります（スクリプトで出す物は hidden に数えます）',
@@ -970,7 +977,7 @@ export async function check(config, base = '.') {
   ]};
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const {values, positionals} = parseArgs({options: {jobs: {type: 'string'}}, allowPositionals: true});
     const config = JSON.parse(await readFile(positionals[0], 'utf8'));

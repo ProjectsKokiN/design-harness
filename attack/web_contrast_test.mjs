@@ -59,9 +59,11 @@ test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、
     await none('/icon'); await say('/icon', '選択の印', /#7096f8/, {selected: ['.on']});
 
     await none('/line'); await say('/line', '線', /#dddddd/, {lines: ['.meter']}); await say('/line', '線', /#dddddd/, {lines: ['.bar']});
-    noted(await none('/image'), /枠 .*絵かグラデーション/);
-    noted(await none('/bare'), /枠線も塗りもありません/);
-    await none('/border', {ignore: [{selector: '#a', why: '差し替え待ち'}]});
+    // 部品はあるのに1つも測れなかった画面は、確かめられなかった（「照らした」に数えない）
+    const image = await run('/image'); noted(image, /枠 .*絵かグラデーション/);
+    assert.ok(image.results.filter(x => /測れた物が0件で、確かめられない物が \d+ 件/.test(x.why)).length === 2 && image.results.every(x => x.status === 'unverified'), JSON.stringify(image.results));
+    noted(await none('/bare'), /枠線も塗りもありません/);          // フォーカスの印は測れている
+    noted(await none('/border', {ignore: [{selector: '#a', why: '差し替え待ち'}]}), /測らない部品: #a の \d+ 件 — 差し替え待ち/);
     assert.ok(low(await run('/zzz')).every(x => x.status === 'unverified'), '開けない画面を、届かない色と言った');
 
     for (const [edit, rx] of [[{pages: []}, /対象0件/], [{lines: '.a'}, /lines/], [{selected: ['']}, /selected/], [{ignore: [{selector: 'x'}]}, /ignore/], [{pages: [{name: 'x'}]}, /viewport/]]) await assert.rejects(run('/good', edit), rx);

@@ -1,4 +1,5 @@
 // Reactの静的な見た目の値を読む。実行時の値とトークン対応は断定しない。
+import { realpathSync } from 'node:fs';
 import ts from 'typescript';
 import { pathToFileURL } from 'node:url';
 
@@ -825,7 +826,7 @@ export function analyzeExpectations(source, filename = 'test.mjs') {
   return out;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const { source, filename, mode } = JSON.parse(input);

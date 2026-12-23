@@ -1,6 +1,7 @@
 // WebKitとChromiumで実際のスクロールとSVG描画を試す（#168）。
 // #217: `responses` に、URL ごとの HTTP の番号と、読めなければならない文字を書く。同じ URL を、JavaScript を
 // 有効にしたブラウザと無効にしたブラウザの両方で開き、番号・最初の HTML・見えている文字を確かめる
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
@@ -163,7 +164,7 @@ export async function check(config) {
   return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?['案内の文字と背景の色の差（白い背景の白い字など）は見ていません']:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
+if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const result=await check(JSON.parse(await readFile(process.argv[2],'utf8')));
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
