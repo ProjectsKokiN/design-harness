@@ -33,6 +33,15 @@ use_figma の呼び出しと戻りは、Claude Code が会話の記録（`~/.cla
 **守れない範囲**: 会話の記録そのものを書き換えられたら見抜けません。読み取りのあとの Figma の変更も見えません
 （結果に「いつ読んだか」を必ず書きます）。変数の値も見ません（REST の検査と同じ）。
 
+**見ていない所**: 器は、深すぎる子・引けない上書きを行にせず「読めなかったもの」に残します。インスタンスの中にも降りません。
+そこだけが変わっても一致と出るので、**件数を必ず結果に書きます**（あるだけでは落としません。どの案件にもあるため）。
+
+## 写しの中で回すとき（`verify.sh at`・`snapshot`）
+
+依頼は作業ツリーごとに .git の中に置くので、写しの中にはありません。写しを作った `verify_copy.py` が教える元の作業ツリーの
+依頼を、**読むだけ**で使います。比べるのは写しの中の書き出しで、読み取りの条件（時刻・ハッシュ・画面のそろい）は同じです。
+自分で作った別の作業ツリー（`git worktree add`）には引き継ぎません。そこで `start` からやり直します。
+
 ## 設定（figma-freshness.json。REST の検査と同じファイル）
 
     fileKey・export・framesExport・pageScope・stylesExport・descsExport … いまのまま使う
@@ -77,6 +86,8 @@ TOOL_RX = re.compile(r'(?:^|__)use_figma$')
 SAVED_RX = re.compile(r'Full output saved to: (.+?\.(?:txt|json))\s')
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError)
 HOW = '直接読み取り（use_figma）で確認'
+#: 写しの中で回すとき、`verify_copy.py` が元の作業ツリーの場所を入れる
+SOURCE_ENV = 'HARNESS_COPY_OF'
 
 
 class NotSure(Exception):
@@ -203,7 +214,7 @@ class Case:
         """部品。変異ごとの ID と行を持つ形（export_components.js）だけを比べる。"""
         path = self.file('export')
         self.has_components = path is not None
-        self.component_excluded, self.no_rows = set(), set()
+        self.component_excluded, self.no_rows, self.compared = set(), set(), set()
         if path is None:
             return
         doc = self.load(path)
@@ -218,6 +229,7 @@ class Case:
                 self.unseen.append(f'部品 {name}: 書き出しが変異ごとの行を持たない形なので、直接読み取りでは比べられません')
                 continue
             for key, v in variants.items():
+                self.compared.add(name)
                 full = name if s.get('kind') == 'single' or key == '-' else f'{name}/{key}'
                 if v['id'] in self.units:
                     raise NotSure(f'ID が重なっています: {v["id"]}')
@@ -261,6 +273,15 @@ class Case:
         except screen_ledger.LedgerError as e:
             raise NotSure(str(e)) from e
 
+    def inside(self):
+        """中を見ていないインスタンスの行の数。元の部品を、この検査で比べていない物（別のファイルの部品・分からない物も）。"""
+        n = 0
+        for row in (x for u in self.units.values() for x in u.rows if '|INSTANCE|' in x):
+            of = re.search(r'\|of=((?:[^|\\]|\\.)*)', row)
+            known = of and '|remote=1' not in row and any(of[1] == c or of[1].startswith(c + '/') for c in self.compared)
+            n += not known
+        return n
+
     @property
     def lookup(self):
         return sorted(set(self.sources) | set(self.ledger_ids))
@@ -283,10 +304,28 @@ def state_dir(case, given=None):
     if given:
         return Path(given).resolve()
     try:
-        rel = _snapshot.text(case.base, 'rev-parse', '--git-path', 'harness-figma-direct')
+        return place_of(case.base, case.path)
     except _snapshot.SnapshotError as e:
         raise NotSure(f'依頼の置き場を決められません（--state で渡せます）: {e}') from e
-    return (case.base / rel).resolve() / hashlib.sha256(str(case.path).encode('utf-8')).hexdigest()[:12]
+
+
+def place_of(base, path):
+    rel = _snapshot.text(base, 'rev-parse', '--git-path', 'harness-figma-direct')
+    return (base / rel).resolve() / hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:12]
+
+
+def read_dir(case, folder, given=None):
+    """依頼を読む場所。写しの中に依頼が無ければ、元の作業ツリーの物（**読むだけ。書かない**）。"""
+    source = os.environ.get(SOURCE_ENV)
+    if given or not source or (Path(folder) / 'request.json').exists():
+        return folder
+    try:
+        top = Path(_snapshot.text(case.base, 'rev-parse', '--show-toplevel')).resolve()
+        source = Path(source).resolve()
+        there = place_of(source, source / case.path.relative_to(top))
+    except (_snapshot.SnapshotError, ValueError):
+        return folder
+    return there if (there / 'request.json').exists() else folder
 
 
 def exporter_core():
@@ -521,7 +560,7 @@ class Reading:
             if set(units) != set(s['args']['ids']):
                 raise NotSure(f'{s["file"]}: 頼んだ画面が全部は返っていません')
             for k, v in units.items():
-                if v[0] is not None and (len(v) != 3 or not v[0]):
+                if v[0] is not None and (len(v) != 4 or not v[0]):
                     raise NotSure(f'{s["file"]}: {k} の行が空です')
                 out[k] = v
         return out
@@ -595,7 +634,7 @@ def evaluate(case, req, roots=None):
     if not case.units:
         unseen.append('比べる画面も部品もありません（0 件）')
     info = {'first': first, 'last': max(r.used), 'changed': changed, 'new': new, 'placed': placed, 'frames': frames,
-            'notes': r.notes, 'reading': r, 'no_ids': sum(u.ids is None for u in case.units.values()),
+            'unread': sum(v[3] for v in now_units.values() if v[0] is not None), 'inside': case.inside(), 'notes': r.notes, 'reading': r, 'no_ids': sum(u.ids is None for u in case.units.values()),
             'counts': {k: sum(u.kind == k for u in case.units.values()) for k in ('frame', 'component')},
             'excluded': [i for i in case.excluded if i in frames], 'file': r.data(req.of('inventory')[0]).get('file')}
     return diff, unseen, info
@@ -613,6 +652,8 @@ def report(case, req, folder, roots=None):
     print(f'{HOW}: 画面 {c["frame"]}・部品の変異 {c["component"]}（Figma「{info["file"]}」・読んだ時刻 {local(info["first"])}〜{local(info["last"])}）')
     print(f'  比べた候補: {case.candidate()}')
     print('  **版の番号は取れないので保証しません。**このあとの Figma の変更と、変数の値は見ていません')
+    print(f'  **見ていない所**: 器が読めなかったもの {info["unread"]} 件（深すぎる子・引けない上書きなど）・'
+          f'部品の中 {info["inside"]} 件（元の部品を比べていないインスタンス）。ここだけが変わっていても分かりません')
     if info['no_ids']:
         print(f'  {info["no_ids"]} 件は、写しにノードの ID の一覧が無いので、行だけを比べました')
     if info['excluded']:
@@ -630,7 +671,8 @@ def report(case, req, folder, roots=None):
     elif unseen:
         print('**見ていない物があるので、合格にしません**', file=sys.stderr)
     else:
-        print('一致しました')
+        print('一致しました' + ('（上の「見ていない所」を除く）' if info['unread'] or info['inside'] else ''))
+    Path(folder).mkdir(parents=True, exist_ok=True)
     (Path(folder) / 'last.json').write_text(dumps({'at': info['first'].isoformat(), 'rc': rc, 'diff': len(diff)}) + '\n',
                                             encoding='utf-8', newline='\n')
     return rc
@@ -745,7 +787,7 @@ def rebuilt(case, req, r):
             continue
         f = doc['frames'][fid]
         u = Unit('frame', f['name'], f['section'], f['rows'], f['ids'])
-        if now_units[fid][1:] != [u.hash, u.ids_hash]:
+        if now_units[fid][1:3] != [u.hash, u.ids_hash]:
             raise NotSure(f'{fid}: 読み取りの途中で Figma が動きました。start からやり直してください')
         out[fid] = (f, doc['$meta']['読めなかったもの'])
     return out, again
@@ -862,8 +904,9 @@ def show_scripts(req, r):
 def run(a):
     case = Case(a.config)
     folder = state_dir(case, a.state)
+    source = read_dir(case, folder, a.state)
     if a.cmd == 'status':
-        return status(case, folder)
+        return status(case, source)
     if a.cmd == 'start':
         if not case.units:
             raise NotSure('比べる画面も部品もありません（0 件）: ' + '、'.join(case.unseen))
@@ -873,9 +916,12 @@ def run(a):
         req.save()
         show_scripts(req, Reading(case, req, a.transcript))
         return 0
-    req = Request.open(folder)
     if a.cmd == 'check':
+        req = Request.open(source)
+        if source != folder:
+            print('依頼は、写しの元の作業ツリーの物を使います（書き込みはしません）')
         return report(case, req, folder, a.transcript)
+    req = Request.open(folder)
     if a.cmd == 'fetch':
         fetch(case, req, a.transcript, a.ids)
     elif a.cmd == 'apply':
@@ -931,20 +977,22 @@ class FakeFigma:
     def __init__(self):
         self.units = {'1:1': ['frame', '最初', 'Home', ['0|最初|FRAME|300|400|0|0', '1|見出し😀|TEXT|10|20|0|0'], ['1:1', ['1:2', '1:3']]],
                       '1:9': ['frame', '次', 'Home', ['0|次|FRAME|300|400|0|0'], ['1:9']]}
+        self.unread, self.parts = 0, {}
         self.gone, self.pages = set(), ['Design', 'Archive']
 
     def run(self, req):
         base = {'nonce': req['nonce'], 'seq': req['seq'], 'mode': req['mode'], 'file': '見本'}
-        live = {k: v for k, v in self.units.items() if k not in self.gone}
+        live = {k: v for k, v in {**self.units, **self.parts}.items() if k not in self.gone}
         if req['mode'] == 'inventory':
             items = [['page', f'0:{k}', p] for k, p in enumerate(self.pages)]
-            items += [['frame', k, v[1], 'Design', [v[2]], True] for k, v in live.items()]
+            items += [['frame', k, v[1], 'Design', [v[2]], True] for k, v in live.items() if v[0] == 'frame']
+            items += [['component', k, *v[1].rsplit('/', 1)] for k, v in live.items() if v[0] == 'component']
             items += [['at', i, *([live[i][1], 'Design', [live[i][2]], False, True, 'FRAME'] if i in live else [None])] for i in req['lookup']]
             end = min(len(items), req['start'] + 3)
             return {**base, 'total': len(items), 'start': req['start'], 'next': end, 'listHash': h64(dumps(items)), 'items': items[req['start']:end]}
         us = {i: live.get(i) for i in req['ids']}
         if req['mode'] == 'digest':
-            return {**base, 'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4]))] if u else [i, None] for i, u in us.items()]}
+            return {**base, 'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4])), self.unread] if u else [i, None] for i, u in us.items()]}
         frames = {}
         for i, u in us.items():
             fh, unread = frame_hash(dumps([u[2], u[1], u[3]])), [{'instance': i, 'why': '見本'}]
@@ -998,14 +1046,14 @@ def self_test():
                            '--transcript', str(root / 'log'), *args[1:]])
             return rc, out.getvalue()
 
-        def play(key='KEY', tool='mcp__figma__use_figma', change=None, code=None, at=None, error=False, only=None, raw=None):
+        def play(key='KEY', state=root / 'state', tool='mcp__figma__use_figma', change=None, code=None, at=None, error=False, only=None, raw=None):
             """まだ渡していないスクリプトを全部渡し、アプリと同じ形で会話の記録に残す。"""
-            req = Request.open(root / 'state')
+            req = Request.open(state)
             for s in req.data['scripts']:
                 if s['sha'] in played or (only and s['mode'] != only):
                     continue
                 played.add(s['sha'])
-                text = (root / 'state' / s['file']).read_text(encoding='utf-8')
+                text = (state / s['file']).read_text(encoding='utf-8')
                 ans = fig.run(json.loads(text.split('\n')[0][len('const REQ = '):-1]))
                 if change:
                     ans = change(ans)
@@ -1035,6 +1083,58 @@ def self_test():
         rc, out = full()
         ck(rc == 0 and HOW in out and '保証しません' in out, f'同じなのに 0 でない・保証の範囲を言わない: {rc} {out}')
         ck('最後に一致を確かめた' in cli('status')[1], 'status が最後の一致を言わない')
+        ck('読めなかったもの 0 件' in out and '部品の中 0 件' in out and out.rstrip().endswith('一致しました'), f'見ていない所が無いことを言わない: {out}')
+        # 見ていない所の件数。あるだけでは落とさないが、必ず言う
+        setup(export='comp.json')
+        put('comp.json', {'componentSets': {'Btn/A': {'variants': {'Size=M': {'id': '6:1', 'rows': ['0|M|COMPONENT|1|1|0|0']}}}}})
+        fig.units['1:9'][3] += ['1|a|INSTANCE|1|1|0|0|of=Btn/A/M', '1|b|INSTANCE|1|1|0|0|of=Btn/A/M|remote=1', '1|c|INSTANCE|1|1|0|0|of=?',
+                                '1|d|INSTANCE|1|1|0|0|of=Btn/AB', '1|e|INSTANCE|1|1|0|0']
+        put('frames.json', {'frames': frames(fig.units), '$meta': {}})
+        fig.parts, fig.unread = {'6:1': ['component', 'Btn/A/Size=M', '', ['0|M|COMPONENT|1|1|0|0'], ['6:1']]}, 3
+        rc, out = full()
+        ck(rc == 0 and '読めなかったもの 9 件' in out and '部品の中 4 件' in out and '一致しました（上の「見ていない所」を除く）' in out,
+           f'**見ていない所の件数を言わない**（{rc}）{out}')
+        # 写しの中では、元の作業ツリーの依頼を、読むだけで使う
+        setup()
+        made = {}
+        for k in ('origin', 'copy', 'other'):
+            d = root / k / 'design'
+            d.mkdir(parents=True)
+            _snapshot.git(root / k, 'init', '-q')
+            for n in ('conf.json', 'frames.json', 'scope.json'):
+                (d / n).write_bytes((root / n).read_bytes())
+            made[k] = state_dir(Case(d / 'conf.json'))
+
+        def at(k, cmd, **env):
+            out = io.StringIO()
+            was = os.environ.pop(SOURCE_ENV, None)
+            os.environ.update(env)
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    rc = main([cmd, '--config', str(root / k / 'design/conf.json'), '--transcript', str(root / 'log')])
+            finally:
+                os.environ.pop(SOURCE_ENV, None)
+                if was is not None:
+                    os.environ[SOURCE_ENV] = was
+            return rc, out.getvalue()
+
+        at('origin', 'start')
+        for _ in range(3):
+            play(state=made['origin'])
+            at('origin', 'next')
+        files = {p.name: p.read_bytes() for p in made['origin'].iterdir()}
+        here = {SOURCE_ENV: str(root / 'origin')}
+        rc, out = at('copy', 'check', **here)
+        ck(rc == 0 and '元の作業ツリーの物' in out, f'写しの中で、元の依頼を使えない（{rc}）{out}')
+        ck('最後に一致を確かめた' in at('copy', 'status', **here)[1], '写しの中の status が、元の記録を読まない')
+        ck(at('copy', 'check')[0] == 2 and at('other', 'check')[0] == 2, '**教わっていないのに、別の作業ツリーの依頼を使った**')
+        ck(at('copy', 'next', **here)[0] == 2 and at('copy', 'fetch', **here)[0] == 2, '**写しの中から、元の依頼を進めようとした**')
+        old = read_json(root / 'copy/design/frames.json')
+        old['frames']['1:9']['rows'] = ['0|古い|FRAME|1|1|0|0']
+        (root / 'copy/design/frames.json').write_text(dumps(old), encoding='utf-8')
+        rc, out = at('copy', 'check', **here)
+        ck(rc == 1 and '次' in out, f'**写しの中の書き出しでなく、元の物と比べた**（{rc}）{out}')
+        ck({p.name: p.read_bytes() for p in made['origin'].iterdir()} == files, '**写しの中の検査が、元の作業ツリーの依頼を書き換えた**')
         # 1件も渡していない・途中でやめた・別のファイル・別の道具・コードが違う・失敗・時刻
         said = {'渡していない': '件足りません', 'ハッシュの画面が欠けた': '頼んだ画面が全部は返っていません'}
         for why, kw in (('渡していない', None), ('一覧だけで止めた', {'only': 'inventory'}), ('別のファイル', {'key': 'OTHER'}),
@@ -1045,7 +1145,7 @@ def self_test():
                         ('大きすぎた', {'change': lambda a: {**a, 'error': '戻りが大きすぎます'}}),
                         ('一覧が欠けた', {'change': lambda a: {**a, 'items': a['items'][:-1], 'next': a['next'] - 1, 'total': a['next'] - 1} if 'items' in a else a}),
                         ('ハッシュの画面が欠けた', {'change': lambda a: {**a, 'units': a['units'][:1]} if 'units' in a else a}),
-                        ('行が空', {'change': lambda a: {**a, 'units': [[u[0], 0, 'x', 'y'] for u in a['units']]} if 'units' in a else a})):
+                        ('行が空', {'change': lambda a: {**a, 'units': [[u[0], 0, 'x', 'y', 0] for u in a['units']]} if 'units' in a else a})):
             setup()
             if kw is None:
                 cli('start')

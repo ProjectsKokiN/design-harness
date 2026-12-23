@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""**画面の台帳。**画面の ID ごとに、Figma での置き場所・状態・公開してよいか・どこから参照されているかを
+"""**画面の台帳。**画面の ID ごとに、Figma での置き場所・状態・どこから参照されているかを
 1か所で見て、食い違いを名指しする（#206・2026-12-23）。
 
 画面のハッシュは ID ごとに取るので、画面を別の区画へ移しても `figma_freshness.py` の差には出ません。
 Figma で退役させた画面の ID が、照合の設定・書き出し・依頼の文に残っていても、誰も言いませんでした。
 
 **公開してよいかは、Figma の区画で決めます**（2026-12-23 本人の答え「区画で決める」）。
+確定の区画にある画面は、それだけで公開してよい扱いです。画面ごとの印は要りません（`published` は書けません）。
 区画の名前は案件ごとに違うので、台帳の `zones` に宣言します。
 
 ## 台帳（design/screen-ledger.json。パスはこのファイルの置き場から書く）
@@ -18,15 +19,17 @@ Figma で退役させた画面の ID が、照合の設定・書き出し・依�
         "retired":   ["Design/退役", "Archive"]    //   使わない
       },
       "screens": {
-        "1:1": {"name": "ホーム", "at": "Design/確定", "state": "confirmed", "published": true},
+        "1:1": {"name": "ホーム", "at": "Design/確定", "state": "confirmed"},
         "1:5": {"name": "旧ホーム", "at": "Archive", "state": "retired", "replacedBy": "1:1", "why": "作り直した"},
-        "1:6": {"name": "検索", "at": "Design/確定", "state": "confirmed", "published": true, "formerNames": ["さがす"]}
+        "1:6": {"name": "検索", "at": "Design/確定", "state": "confirmed", "formerNames": ["さがす"]}
       },
-      "references": ["../web/src", "component-map.json"],   // 画面の ID・名前を書いているファイルやフォルダ
+      "references": ["../web/src", "component-map.json"],   // 画面の ID・名前を書いているファイルやフォルダ（要る。無いなら []）
       "requests":   ["requests"],                           // 依頼の文（Figma のリンクを照らす）
-      "keep":       {"archive/*": "過去の記録なので直さない"},  // 残してよい参照（理由が要る）
+      "keep":       {"map.json#1:5": "…", "archive/*": "過去の記録なので直さない"},  // 残してよい参照（理由が要る）
       "labels":     {"confirmed": ["確定"], "review": ["未確定"], "retired": ["退役"]}  // 省ける
     }
+
+`keep` は、`パス#ID` か `パス#名前` で書くと、そのファイルのその参照だけを残せます。パスだけなら、ファイル全体を探しません。
 
 **承認した移動・改名は、台帳の `at`・`name` を書き換えて表します**（書き換えるまで落ちます）。
 
@@ -34,20 +37,22 @@ Figma で退役させた画面の ID が、照合の設定・書き出し・依�
 
     screen_ledger.py check --config design/screen-ledger.json    # 照らす（verify.sh の段）
     screen_ledger.py list  --config …                            # ID ごとの所属・状態・公開・参照の一覧
-    screen_ledger.py init  --config … [--write]                  # 台帳に無い画面を足す（published は false）
+    screen_ledger.py init  --config … [--write]                  # 台帳に無い画面を足す
 
 いまの置き場所は、FIGMA_TOKEN があれば REST、無ければ `figma_direct.py` の読み取りから取ります
 （figma-freshness.json に `"screenLedger": "screen-ledger.json"` を書くと、台帳の ID も一緒に読みます）。
 
 ## 見ていないもの
 
-- 依頼の文は、Figma の URL（node-id つき）だけを照らします。URL でなく文字で書いた ID は見ません
+- 依頼の文は、Figma の URL（node-id つき）だけを照らします。URL でなく文字で書いた ID と、画面の名前は見ません
 - 読んでよいページの外にある画面のうち、台帳にも依頼にも無い物
-- 参照は文字で探します。名前は、引用符で囲んだ全体一致だけです
+- 参照は文字で探します。名前は、引用符で囲んだ全体一致だけです。`"1-3"` の形の ID は、引用符で囲んだ物だけです
+- 退役した画面の名前は、同じ名前の確定の画面があると、どちらを指すか決められないので言いません
+- 比率（`ratio: "1:3"` のように、直前が ratio か比率の物）は ID と数えません
 
 ## 終了コード
 
-    0  食い違いが無い   1  食い違いか、残った参照がある   2  確かめられなかった（台帳が空・Figma を読めない・参照先が無い）
+    0  食い違いが無い   1  食い違いか、残った参照がある   2  確かめられなかった（台帳が空・Figma を読めない・references が無い）
 """
 import argparse
 import fnmatch
@@ -66,6 +71,8 @@ STATES = {'confirmed': '確定', 'review': '未確定', 'retired': '退役'}
 LABELS = {'confirmed': ['確定'], 'review': ['未確定', '確認中', 'レビュー中', 'Review'], 'retired': ['退役', '廃止', 'Archive']}
 ID_RX = re.compile(r'^\d+:\d+$')
 LINK_RX = re.compile(r'figma\.com/(?:design|file|proto|board)/([A-Za-z0-9]+)[^\s)"\'<>]*?node-id=(\d+)(?:-|:|%3A)(\d+)', re.I)
+#: 直前がこれなら、`1:3` は画面の ID でなく比率
+RATIO_RX = re.compile(r'(?:ratio|比率)["\'`]?\s*[:=]\s*["\'`]?$', re.I)
 TEXT_EXT = {'.json', '.css', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.dart', '.swift', '.kt', '.md', '.html', '.yaml', '.yml',
             '.toml', '.sh', '.txt', '.csv'}
 SKIP = {'.git', 'node_modules', '__pycache__', '.next'}
@@ -125,8 +132,10 @@ class Ledger:
         for i, s in self.screens.items():
             if not ID_RX.match(i) or not isinstance(s, dict) or s.get('state') not in STATES \
                     or not isinstance(s.get('name'), str) or not isinstance(s.get('at'), str) \
-                    or not isinstance(s.get('published', False), bool) or not isinstance(s.get('formerNames', []), list):
-                raise LedgerError(f'台帳の {i} が読めません（name・at・state（{"・".join(STATES)}）・published が要ります）')
+                    or not isinstance(s.get('formerNames', []), list):
+                raise LedgerError(f'台帳の {i} が読めません（name・at・state（{"・".join(STATES)}）が要ります）')
+            if 'published' in s:
+                raise LedgerError(f'台帳の {i} の published は使えません。公開してよいかは区画（zones の confirmed）で決めるので、消してください')
             if s['state'] == 'retired' and not s.get('replacedBy') and not str(s.get('why') or '').strip():
                 raise LedgerError(f'台帳の {i}: 退役には、replacedBy（置き換え先）か why（置き換えない理由）が要ります')
 
@@ -152,8 +161,14 @@ class Ledger:
     def show(self, f):
         return Path(os.path.relpath(f, self.base.parent)).as_posix()
 
-    def kept(self, f):
-        return any(fnmatch.fnmatch(self.show(f), k) or fnmatch.fnmatch(Path(os.path.relpath(f, self.base)).as_posix(), k) for k in self.keep)
+    def kept(self, f, what=None):
+        """残すと宣言した参照か。`what`（ID か名前）が無ければ、ファイル全体を残す宣言だけを見る。"""
+        paths = (self.show(f), Path(os.path.relpath(f, self.base)).as_posix())
+        for k in self.keep:
+            path, _, only = k.partition('#')
+            if (not only or only == what) and any(fnmatch.fnmatch(p, path) for p in paths):
+                return True
+        return False
 
 
 def lines_of(path):
@@ -164,11 +179,11 @@ def lines_of(path):
 
 
 def links(ledger):
-    """依頼の文の Figma のリンク: [(場所, 行の文, ファイルの鍵, ID)]"""
+    """依頼の文の Figma のリンク: [(場所, 行の文, ファイルの鍵, ID, 残す宣言があるか)]"""
     out = []
     for f in ledger.files('requests'):
         for n, line in enumerate(lines_of(f), 1):
-            out += [(f'{ledger.show(f)}:{n}', line, m[1], f'{m[2]}:{m[3]}') for m in LINK_RX.finditer(line)]
+            out += [(f'{ledger.show(f)}:{n}', line, m[1], f'{m[2]}:{m[3]}', ledger.kept(f, f'{m[2]}:{m[3]}')) for m in LINK_RX.finditer(line)]
     return out
 
 
@@ -176,31 +191,36 @@ def ids_to_look_up(path):
     """`figma_direct.py` が一緒に読む ID（台帳の画面と、依頼のリンクの先）。"""
     led = Ledger(path)
     more = {s['replacedBy'] for s in led.screens.values() if s.get('replacedBy')}
-    return sorted(set(led.screens) | more | {i for _, _, key, i in links(led) if key == led.file_key})
+    return sorted(set(led.screens) | more | {i for _, _, key, i, _ in links(led) if key == led.file_key})
 
 
 def references(ledger, ids, names):
-    """{ID か名前: [ファイル:行]}。`names` は {名前: ID}（引用符で囲んだ全体一致だけ）。"""
-    found = {}
+    """({ID か名前: [ファイル:行]}, 探したファイルの数, keep で残した数)。`names` は引用符で囲んだ全体一致だけ。"""
+    found, kept = {}, 0
     files = ledger.files('references')
     if ledger.conf.get('framesExport'):
         export = (ledger.freshness.parent / ledger.conf['framesExport']).resolve()
         if export.exists() and export not in files:
             files.append(export)
-    id_rx = re.compile(r'(?<![\d:;])(\d+):(\d+)(?![\d:])|node-id=(\d+)(?:-|%3A)(\d+)(?![\d-])'
-                       r'|[-_](\d+)-(\d+)(?=\.json\b)', re.I)
+    id_rx = re.compile(r'(?<![\d:])(\d+):(\d+)(?![\d:])|node-id=(\d+)(?:-|%3A)(\d+)(?![\d-])'
+                       r'|[-_](\d+)-(\d+)(?=\.json\b)|(?<=["\'`])(\d+)-(\d+)(?=["\'`])', re.I)
     name_rx = re.compile('(["\'`])(' + '|'.join(map(re.escape, sorted(names, key=len, reverse=True))) + r')\1') if names else None
     for f in files:
         if ledger.kept(f):
+            kept += 1
             continue
         for n, line in enumerate(lines_of(f), 1):
             where = f'{ledger.show(f)}:{n}'
-            hits = {f'{m[1] or m[3] or m[5]}:{m[2] or m[4] or m[6]}' for m in id_rx.finditer(line)} & ids
+            hits = {f'{m[1] or m[3] or m[5] or m[7]}:{m[2] or m[4] or m[6] or m[8]}' for m in id_rx.finditer(line)
+                    if not RATIO_RX.search(line[:m.start()])} & ids
             if name_rx:
                 hits |= {m[2] for m in name_rx.finditer(line)}
             for h in hits:
-                found.setdefault(h, []).append(where)
-    return found, len(files)
+                if ledger.kept(f, h):
+                    kept += 1
+                else:
+                    found.setdefault(h, []).append(where)
+    return found, len(files), kept
 
 
 def state_word(ledger, line):
@@ -214,12 +234,13 @@ def state_word(ledger, line):
 
 
 def judge(ledger, seen, frames, exported, refs, found_links):
-    """食い違いの文の並び。
+    """(食い違いの文の並び, 知らせるだけの文の並び)。
 
     seen: {ID: None（Figma に無い）か (名前, 置き場所, 見えるか)}・frames: いま読んでよいページにある画面の ID 一覧（同じ形）
     exported: 書き出しにある画面の ID（書き出しが無ければ None）
     """
-    out = []
+    out, notes = [], []
+    confirmed = {s['name'] for s in ledger.screens.values() if s['state'] == 'confirmed'}
 
     def left(i, names=()):
         r = [w for k in (i, *names) for w in refs.get(k, [])]
@@ -227,8 +248,8 @@ def judge(ledger, seen, frames, exported, refs, found_links):
 
     for i, s in ledger.screens.items():
         what, o, state = f'{s["name"]}（{i}）', seen[i], s['state']
-        if s.get('published') and state != 'confirmed':
-            out.append(f'{what}: {STATES[state]}なのに、公開の対象（published）になっています')
+        # 退役した画面は、名前で書いた参照も残りとみなす。同じ名前の確定の画面があれば、そちらの参照かもしれないので言わない
+        called = [s['name']] if state == 'retired' and s['name'] not in confirmed else []
         if s.get('replacedBy'):
             to = s['replacedBy']
             t = seen.get(to)
@@ -237,8 +258,8 @@ def judge(ledger, seen, frames, exported, refs, found_links):
         if o is None:
             if state != 'retired':
                 out.append(f'{what}: Figma から消えています。置き換え先も書いてありません{left(i)}')
-            elif left(i):
-                out.append(f'{what}: 退役して Figma からも消えた画面です{left(i)}')
+            elif left(i, called):
+                out.append(f'{what}: 退役して Figma からも消えた画面です{left(i, called)}')
             continue
         name, place, visible = o
         zone = ledger.zone_of(place)
@@ -248,23 +269,31 @@ def judge(ledger, seen, frames, exported, refs, found_links):
             out.append(f'{what}: 台帳では{STATES[state]}ですが、Figma では{STATES[zone]}の区画「{place}」にあります{left(i)}')
         elif place != s['at']:
             out.append(f'{what}: 「{s["at"]}」から「{place}」へ移っています。承認した移動なら、台帳の at を直してください')
-        if state == 'retired' and zone == 'retired' and left(i):
-            out.append(f'{what}: 退役した画面です{left(i)}')
+        if state == 'retired' and zone == 'retired' and left(i, called):
+            out.append(f'{what}: 退役した画面です{left(i, called)}')
         if name != s['name']:
             out.append(f'{what}: 名前が「{name}」に変わっています{left("", [s["name"]])}')
         for old in s.get('formerNames', []):
             if left('', [old]):
                 out.append(f'{what}: 前の名前「{old}」が残っています{left("", [old])}')
-        if s.get('published') and not visible:
-            out.append(f'{what}: 公開の対象ですが、Figma では非表示です')
+        if state == 'confirmed' and zone == 'confirmed' and not visible:
+            out.append(f'{what}: 確定の区画にある（公開してよい）画面ですが、Figma では非表示です')
         if exported is not None and state == 'confirmed' and i not in exported:
             out.append(f'{what}: 確定の画面ですが、書き出しにありません')
+    strays = {}
     for i, (name, place, _) in frames.items():
-        if i not in ledger.screens and ledger.zone_of(place) == 'confirmed':
-            out.append(f'{name}（{i}）: 確定の区画「{place}」にありますが、台帳にありません')
+        if i not in ledger.screens:
+            zone = ledger.zone_of(place)
+            if zone == 'confirmed':
+                out.append(f'{name}（{i}）: 確定の区画「{place}」にありますが、台帳にありません')
+            else:
+                strays.setdefault(zone, []).append(f'{name}（{i}・{place}）')
+    for zone, them in strays.items():
+        notes.append(f'台帳に無い画面が、{STATES[zone] + "の区画" if zone else "zones のどれにも当たらない場所"}に {len(them)} 件あります'
+                     f'（残っている参照は探していません）: ' + '、'.join(them[:8]) + (' ほか' if len(them) > 8 else ''))
     for i in sorted((exported or set()) - set(ledger.screens)):
         out.append(f'{i}: 書き出しにありますが、台帳にありません')
-    for where, line, key, i in found_links:
+    for where, line, key, i, kept in found_links:
         if key != ledger.file_key:
             continue
         o = seen[i]
@@ -275,7 +304,12 @@ def judge(ledger, seen, frames, exported, refs, found_links):
         if len(said) == 1 and zone not in said:
             out.append(f'依頼 {where}: 「{STATES[said.pop()]}」と書いてありますが、{o[0]}（{i}）は'
                        f'{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にあります')
-    return out
+        elif zone == 'retired' and said != {'retired'} and not kept:
+            out.append(f'依頼 {where}: 退役した画面 {o[0]}（{i}・「{o[1]}」）を指しています。置き換え先のリンクに直してください'
+                       '（退役の画面だと分かって書いているなら、同じ行に「退役」と書きます）')
+        elif zone != 'confirmed' and not said:
+            notes.append(f'依頼 {where}: {o[0]}（{i}）は、{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にある画面です。まだ確定していません')
+    return out, notes
 
 
 # ── いまの Figma ───────────────────────────────────────────
@@ -287,7 +321,7 @@ def observe_direct(ledger, state=None, transcript=None):
         if not ledger.conf.get('screenLedger') or (ledger.freshness.parent / ledger.conf['screenLedger']).resolve() != ledger.path:
             raise LedgerError(f'{ledger.freshness.name} に "screenLedger" でこの台帳を書いてください（直接読み取りで台帳の ID も読むため）')
         case = fd.Case(ledger.freshness)
-        _, _, info = fd.evaluate(case, fd.Request.open(fd.state_dir(case, state)), transcript)
+        _, _, info = fd.evaluate(case, fd.Request.open(fd.read_dir(case, fd.state_dir(case, state), state)), transcript)
     except fd.NotSure as e:
         raise LedgerError(str(e)) from e
     seen = {i: None if v[0] is None else (v[0], '/'.join([v[1] or '', *v[2]]), v[4]) for i, v in info['placed'].items()}
@@ -361,6 +395,9 @@ def run(a):
     led = Ledger(a.config)
     if a.cmd != 'init' and not led.screens:
         raise LedgerError('台帳に画面が1つもありません（init で足せます）')
+    if a.cmd != 'init' and 'references' not in led.doc:
+        raise LedgerError('台帳に references（画面の ID や名前を書いているファイル）がありません。残っている参照を見ていないのに'
+                          '「食い違いはありません」とは言えません。探す所が無いなら "references": [] と書いてください')
     found = links(led)
     ids = ids_to_look_up(a.config)
     if os.environ.get('FIGMA_TOKEN') and not a.direct:
@@ -371,8 +408,8 @@ def run(a):
         raise LedgerError('台帳か依頼の ID の一部を読めていません')
     if a.cmd == 'init':
         return init(led, frames, a.write)
-    names = {n: i for i, s in led.screens.items() for n in [s['name'], *s.get('formerNames', [])]}
-    refs, files = references(led, set(led.screens), names)
+    names = {n for s in led.screens.values() for n in [s['name'], *s.get('formerNames', [])]}
+    refs, files, kept = references(led, set(led.screens), names)
     if not files:
         raise LedgerError('参照を探すファイルがありません（references に書いてください）')
     exported = exported_ids(led)
@@ -380,21 +417,27 @@ def run(a):
         print('| ID | 名前 | いまの置き場所 | 状態 | 公開 | 書き出し | 参照 |\n|---|---|---|---|---|---|---|')
         for i, s in led.screens.items():
             o = seen[i]
-            print(f'| {i} | {s["name"]} | {o[1] if o else "Figma に無い"} | {STATES[s["state"]]} | {"対象" if s.get("published") else "—"} | '
+            print(f'| {i} | {s["name"]} | {o[1] if o else "Figma に無い"} | {STATES[s["state"]]} | {"してよい" if o and led.zone_of(o[1]) == "confirmed" else "—"} | '
                   f'{"—" if exported is None else "ある" if i in exported else "無い"} | {"<br>".join(refs.get(i, [])) or "—"} |')
-    bad = judge(led, seen, frames, exported, refs, found)
-    other = sum(key != led.file_key for _, _, key, _ in found)
+    bad, notes = judge(led, seen, frames, exported, refs, found)
+    other = sum(key != led.file_key for _, _, key, *_ in found)
     print(f'画面の台帳: {len(led.screens)} 画面・依頼のリンク {len(found)} 件・参照を探したファイル {files} 件（{how}）')
     if other:
         print(f'  別の Figma ファイルへのリンク {other} 件は照らしていません')
-    if not led.doc.get('requests'):
-        print('  依頼の文は見ていません（requests がありません）')
+    unseen = [w for k, w in (('references', '残っている参照（references が空です。画面の書き出しだけを探しました）'),
+                             ('requests', '依頼の文（requests がありません）')) if not led.doc.get(k)]
+    for w in unseen:
+        print(f'  **見ていません**: {w}')
+    if kept:
+        print(f'  keep の宣言で残した参照: {kept} 件')
+    for n in notes:
+        print(f'  知らせ: {n}')
     if bad:
         print(f'**台帳と食い違っています（{len(bad)} 件）:**')
         for b in bad:
             print(f'  - {b}')
         return 1
-    print('食い違いはありません')
+    print('食い違いはありません' + ('（上の「見ていません」を除く）' if unseen else ''))
     return 0
 
 
@@ -404,11 +447,11 @@ def init(led, frames, write):
     if lost:
         raise LedgerError(f'zones のどれにも当たらない画面が {len(lost)} 件あります: ' + '、'.join(lost[:8]))
     for i, (n, p) in new.items():
-        s = {'name': n, 'at': p, 'state': led.zone_of(p), 'published': False}
+        s = {'name': n, 'at': p, 'state': led.zone_of(p)}
         if s['state'] == 'retired':
             s['why'] = '台帳を作ったときに、もう退役の区画にあった'
         led.doc.setdefault('screens', {})[i] = s
-    print(f'台帳に足す画面: {len(new)} 件（published は false。公開する画面は本人が決めて true にします）')
+    print(f'台帳に足す画面: {len(new)} 件')
     if write and new:
         led.path.write_text(json.dumps(led.doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
         print(f'書きました: {led.path.name}')
@@ -455,7 +498,7 @@ def self_test():
             bad.append(why)
 
     base = {'freshness': 'fresh.json', 'zones': {'confirmed': ['Design'], 'review': ['Design/確認中'], 'retired': ['Design/退役', 'Archive']},
-            'screens': {'1:1': {'name': 'ホーム', 'at': 'Design/A', 'state': 'confirmed', 'published': True},
+            'screens': {'1:1': {'name': 'ホーム', 'at': 'Design/A', 'state': 'confirmed'},
                         '1:2': {'name': '検索', 'at': 'Design/確認中', 'state': 'review'},
                         '1:3': {'name': '旧ホーム', 'at': 'Archive', 'state': 'retired', 'replacedBy': '1:1'}},
             'references': ['map.json'], 'requests': ['req.md']}
@@ -536,23 +579,33 @@ def self_test():
                 ('退役の参照が残る', {'maps': '{"x": "1:3"}'}, ['退役した画面です', 'map.json:1']),
                 ('退役の画面が書き出しに残る', {'frames': ('1:1', '1:3')}, ['退役した画面です', 'frames.json']),
                 ('消えた退役の参照が残る', {'live': {k: v for k, v in live0.items() if k != '1:3'}, 'maps': '{"x": "1:3"}'}, ['Figma からも消えた']),
-                ('未確定を公開', {'led': with_(['screens', '1:2', 'published'], True)}, ['未確定なのに、公開の対象']),
                 ('台帳に無い', {'live': live(n5_5=('新', 'Design', ['A'], True))}, ['台帳にありません']),
                 ('書き出しに無い', {'frames': ('8:8',)}, ['書き出しにありません', '8:8: 書き出しにありますが']),
                 ('置き換え先が未確定', {'led': with_(['screens', '1:3', 'replacedBy'], '1:2')}, ['置き換え先 1:2']),
                 ('前の名前が残る', {'led': with_(['screens', '1:1', 'formerNames'], ['トップ']), 'maps': '["トップ"]'}, ['前の名前「トップ」']),
                 ('書き出しのファイル名に残る', {'maps': '["screens-1-3.json"]'}, ['退役した画面です', 'map.json:1']),
                 ('依頼の ID が無い', {'req': f'{url}7-7'}, ['req.md:1', '7:7 が Figma にありません']),
+                ('退役の画面への、言葉の無いリンク', {'req': f'この画面を実装してください {url}1-3'}, ['req.md:1', '退役した画面 旧ホーム']),
+                ('名前で書いた退役の画面', {'maps': '{"screen": "旧ホーム"}'}, ['退役した画面です', 'map.json:1']),
+                ('消えた退役の画面の名前', {'live': {k: v for k, v in live0.items() if k != '1:3'}, 'maps': '["旧ホーム"]'}, ['Figma からも消えた', 'map.json:1']),
+                ('ハイフンの ID', {'maps': '["1-3"]'}, ['退役した画面です', 'map.json:1']),
+                ('部品の中の ID', {'maps': '["I5:5;1:3"]'}, ['退役した画面です', 'map.json:1']),
+                ('残す宣言の無いほうの参照', {'led': with_(['keep'], {'map.json#1:1': '別の画面'}), 'maps': '["1:3"]'}, ['map.json:1']),
                 ('依頼の状態が違う', {'req': f'確定した画面 {url}1%3A2'}, ['「確定」と書いてありますが'])):
             rc, out = go(**kw)
             ck(rc == 1 and all(w in out for w in words), f'**{why}を言わない**（{rc}）{out}')
         for why, kw in (('未確定の中の「確定」', {'req': f'未確定 {url}1-2'}), ('別のファイルのリンク', {'req': 'https://www.figma.com/design/OTHER/x?node-id=7-7'}),
                         ('似た ID', {'maps': '["11:3", "1:33", "1:3:4", "2024-1-3"]'}), ('名前の一部', {'led': with_(['screens', '1:1', 'formerNames'], ['トップ']), 'maps': '["トップページ"]'}),
-                        ('理由つきで残した参照', {'led': with_(['keep'], {'map.json': '過去の記録'}), 'maps': '["1:3"]'})):
+                        ('比率', {'maps': '{"aspectRatio": "1:3", "比率": "1:3"}'}), ('ハイフンの日付や範囲', {'maps': '["2024-1-3", 1-3, "1-3-1"]'}),
+                        ('退役だと書いてあるリンク', {'req': f'退役した画面: {url}1-3'}),
+                        ('残すと宣言した依頼', {'led': with_(['keep'], {'req.md': '過去の依頼'}), 'req': f'実装 {url}1-3'}),
+                        ('確定の画面と同じ名前の、退役の画面', {'led': with_(['screens', '1:3', 'name'], 'ホーム'), 'live': live(n1_3=('ホーム', 'Archive', [], True)), 'maps': '["ホーム"]'}),
+                        ('ID で残した参照', {'led': with_(['keep'], {'map.json#1:3': '過去の記録'}), 'maps': '["1:3"]'}), ('理由つきで残した参照', {'led': with_(['keep'], {'map.json': '過去の記録'}), 'maps': '["1:3"]'})):
             rc, out = go(**kw)
             ck(rc == 0, f'{why}で落ちた（{rc}）{out}')
         for why, kw in (('時間切れ', {'broken': True}), ('台帳が空', {'led': with_(['screens'], {})}), ('zones が無い', {'led': with_(['zones'], None)}),
                         ('確定の区画が無い', {'led': with_(['zones'], {'review': ['Design']})}), ('区画が2つの状態', {'led': with_(['zones', 'review'], ['Design'])}),
+                        ('references が無い', {'led': with_(['references'], None)}), ('published が残っている', {'led': with_(['screens', '1:1', 'published'], True)}),
                         ('参照先が無い', {'led': with_(['references'], ['none'])}), ('参照先が空のフォルダ', {'led': with_(['references'], ['empty'])}),
                         ('状態の綴り', {'led': with_(['screens', '1:1', 'state'], 'done')}), ('退役に理由が無い', {'led': with_(['screens', '1:3', 'replacedBy'], None)}),
                         ('keep に理由が無い', {'led': with_(['keep'], {'map.json': ''})}), ('書き出しが空', {'frames': ()}),
@@ -562,11 +615,22 @@ def self_test():
             (root / 'empty').mkdir(exist_ok=True)
             rc, out = go(**kw)
             ck(rc == 2, f'**{why}のに 2 でない**（{rc}）{out}')
+        # 落とさずに知らせる
+        for why, kw, word in (('参照先が空', {'led': with_(['references'], [])}, '**見ていません**: 残っている参照'),
+                              ('依頼が無い', {'led': with_(['requests'], None)}, '**見ていません**: 依頼の文'),
+                              ('未確定へのリンク', {'req': f'実装してください {url}1-2'}, 'req.md:1: 検索（1:2）は、未確定の区画'),
+                              ('どの区画にも当たらない画面', {'led': with_(['zones', 'confirmed'], ['Design/A']), 'live': live(n5_5=('新', 'Design', ['新しい区画'], True))}, 'zones のどれにも当たらない場所に 1 件'),
+                              ('台帳に無い未確定の画面', {'live': live(n5_5=('新', 'Design', ['確認中'], True))}, '未確定の区画に 1 件'),
+                              ('keep で残した', {'led': with_(['keep'], {'map.json#1:3': '過去の記録'}), 'maps': '["1:3"]'}, '残した参照: 1 件')):
+            rc, out = go(**kw)
+            ck(rc == 0 and word in out, f'**{why}ことを知らせない**（{rc}）{out}')
+        rc, out = go(req=f'確定: {url}1-1')
+        ck('知らせ' not in out and '見ていません' not in out and '残した参照' not in out, f'何も無いのに知らせた: {out}')
         rc, out = go(cmd='list', maps='["1:1"]')
-        ck('| 1:1 | ホーム | Design/A | 確定 | 対象 | ある |' in out and 'map.json:1' in out, f'一覧に所属と参照が出ない: {out}')
+        ck('| 1:1 | ホーム | Design/A | 確定 | してよい | ある |' in out and 'map.json:1' in out, f'一覧に所属と参照が出ない: {out}')
         rc, out = go(led=with_(['screens'], {}), cmd='init', more=('--write',))
         made = json.loads((root / 'ledger.json').read_text(encoding='utf-8'))['screens']
-        ck(rc == 0 and made['1:1'] == {'name': 'ホーム', 'at': 'Design/A', 'state': 'confirmed', 'published': False} and '1:3' not in made, f'init の中身が違う: {made}')
+        ck(rc == 0 and made['1:1'] == {'name': 'ホーム', 'at': 'Design/A', 'state': 'confirmed'} and '1:3' not in made, f'init の中身が違う: {made}')
         ck(main(['check', '--config', str(root / 'none.json')]) == 2, '台帳が無いのに 2 でない')
     if old_token is not None:
         os.environ['FIGMA_TOKEN'] = old_token

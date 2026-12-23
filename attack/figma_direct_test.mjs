@@ -130,6 +130,29 @@ test('増えた部品・消えた変異・スタイルの説明の違いを言�
     for (const w of ['Figma にしか無い部品: Button/Size=S', '部品が Figma から消えています: Button/Size=L', 'スタイルの説明が違います: Body/M']) assert.ok(r.out.includes(w), w + '\n' + r.out);
   } finally { b.done(); }
 });
+test('見ていない所（深すぎる子・元の部品を比べていないインスタンス）の件数を必ず言う', async () => {
+  const b = await bench();
+  try {
+    let r = await b.full();
+    assert.match(r.out, /読めなかったもの 0 件.*部品の中 0 件/);
+    const home = b.figma.nodes.get('1:1'), box = (id, children) => ({ id, type: 'FRAME', name: id, width: 1, height: 1, x: 0, y: 0, children });
+    const chain = (k, n) => box(`8:${k}`, k < n ? [chain(k + 1, n)] : []);
+    const far = chain(1, 9), use = { ...box('8:50', []), type: 'INSTANCE', getMainComponentAsync: async () => ({ name: '外の部品', width: 1, height: 1, remote: true }) };
+    for (const n of [far, use]) { home.children.push(n); (function add(x, p) { x.parent = p; b.figma.nodes.set(x.id, x); x.children.forEach(c => add(c, x)); })(n, home); }
+    await b.full();
+    r = b.cli('fetch');
+    for (let i = 0; i < 3 && r.out.includes('渡し終わったら'); i++) { await b.play(); r = b.cli('next'); }
+    r = b.cli('apply', '--write');
+    assert.equal(r.rc, 0, r.out);
+    r = await b.full();
+    assert.equal(r.rc, 0, r.out);
+    assert.match(r.out, /読めなかったもの 1 件.*部品の中 1 件/);
+    b.figma.nodes.get('8:9').width = 500;                  // 見ていない所の変更。一致と出るので、件数で分かるようにしている
+    r = await b.full();
+    assert.equal(r.rc, 0, r.out);
+    assert.match(r.out, /一致しました（上の「見ていない所」を除く）/);
+  } finally { b.done(); }
+});
 test('許可したページが改名されていたら、確かめられなかった（2）', async () => {
   const b = await bench();
   try {
@@ -143,9 +166,9 @@ test('画面の台帳を、直接読み取りの結果で確かめる（0・1・
   try {
     const put = (n, d) => writeFileSync(join(b.dir, n), JSON.stringify(d));
     const conf = JSON.parse(readFileSync(join(b.dir, 'conf.json'), 'utf8'));
-    const screen = (name, at, state, more = {}) => ({ name, at, state, published: false, ...more });
+    const screen = (name, at, state, more = {}) => ({ name, at, state, ...more });
     const led = { freshness: 'conf.json', zones: { confirmed: ['Design'], review: ['Design/確認中'], retired: ['退役'] }, references: ['map.json'], screens: {
-      '1:1': screen('ホーム', 'Design/確定', 'confirmed', { published: true }), '2:1': screen('詳細', 'Design/確定/中の区画', 'confirmed'),
+      '1:1': screen('ホーム', 'Design/確定', 'confirmed'), '2:1': screen('詳細', 'Design/確定/中の区画', 'confirmed'),
       '7:1': screen('古い画面', '退役', 'retired', { replacedBy: '1:1' }) } };
     put('ledger.json', led);
     put('map.json', { home: '1:1' });
