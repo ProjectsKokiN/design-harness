@@ -815,6 +815,82 @@ def self_test_stages():
     return ok
 
 
+#: **道具の自己検査に渡さない環境変数**（この検査自身が、段として回されているときの物）。
+#: 渡すと、自己検査の作り物の段が**本物の検査の控えに書かれます**。2026-12-23 の監査で実測:
+#: 新しい雛形で全体の検査を回すと、`stage_run.py` の自己検査の段（止まる段・空・負・回数）が
+#: 控えに 20 行入り、全部の段が通っているのに未実施 3・中断 1 で落ちた
+SELFTEST_ENV_DROP = ("HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_RUN_DIR")
+#: 道具の自己検査を並べて回す数（2026-12-23）。1本ずつ回すと、段の健全性だけで 254 秒かかっていた
+#: （監査の実測）。**回す道具も、網羅の測り方も減らしていません。**並べるだけです
+JOBS_ENV = "HARNESS_SELFTEST_JOBS"
+COVERAGE_SPLIT = 8      # 道具がこの数以上なら、網羅の計測を子に分けて並べる
+
+
+def selftest_jobs():
+    """並べて回す数。既定は、手元の CPU の半分（1〜4）。機体を占有しないため。"""
+    text = os.environ.get(JOBS_ENV, "")
+    if text.isdigit() and int(text) > 0:
+        return int(text)
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def run_selftest(path):
+    """道具の自己検査を1本、子として回す。(終わり方, かかった秒数)。時間切れなら終わり方は None。"""
+    t0 = time.time()
+    try:
+        r = subprocess.run([sys.executable, str(path), "--self-test"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=SELFTEST_TIMEOUT,
+                           env=selftest_env())
+    except subprocess.TimeoutExpired:
+        r = None
+    return r, time.time() - t0
+
+
+def selftest_reason(r, limit=12):
+    """落ちた自己検査の、落ちた理由の行。
+
+    **最後の1行だけを出すと「self-test: NG」としか出ず、何が落ちたか分かりません**（2026-12-23 の監査:
+    たまに落ちる自己検査が、理由を出さずに落ちた）。NG の行を全部と、標準エラーの終わりを出します。
+    """
+    ng = [l.strip() for l in (r.stdout + "\n" + r.stderr).splitlines()
+          if "NG" in l and l.strip() != "self-test: NG"]
+    lines = ng[:limit] + ([f"（ほか {len(ng) - limit} 行）"] if len(ng) > limit else [])
+    if not lines:
+        lines = [l.strip() for l in (r.stderr.strip() or r.stdout.strip()).splitlines()[-limit:]]
+    return [l[:300] for l in lines] or [f"出力がありません（終了コード {r.returncode}）"]
+
+
+def coverage_in_child(path):
+    """網羅を、子のプロセスで測る。測り方は self_test_coverage と同じ。測れなければ例外。"""
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--coverage-of", str(path)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise RuntimeError(f"終了コード {r.returncode}: {(r.stderr.strip().splitlines() or ['出力なし'])[-1][:200]}")
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    return tuple(got) if got is not None else None
+
+
+def in_parallel(fn, items, jobs):
+    """fn を並べて回し、**渡した順に** (結果, 例外) を返す。"""
+    def one(x):
+        try:
+            return fn(x), None
+        except Exception as e:      # 1本の失敗で、ほかの結果を捨てない。呼ぶ側が問題として出す
+            return None, e
+    if jobs <= 1 or len(items) <= 1:
+        return [one(x) for x in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(jobs) as pool:
+        return list(pool.map(one, items))
+
+
+def selftest_env(environ=None):
+    """道具の自己検査を起こすときの環境（純粋関数）。検査の控えの置き場などを外した写し。"""
+    src = os.environ if environ is None else environ
+    return {k: v for k, v in src.items() if k not in SELFTEST_ENV_DROP}
+
+
 def self_test_coverage(tool_path):
     """その道具の self-test が、本体を何行通るかを返す（2026-09-02 新設）。
 
@@ -870,6 +946,8 @@ def self_test_coverage(tool_path):
     # stage_check の網羅が 53%（実は 27% までしか測れていない）と出ていた。
     # **計測そのものが嘘をついていた形**で、この段が捕まえるはずのものだった。
     prev = sys.gettrace()
+    # この中で回す自己検査にも、検査の控えの置き場を見せない（selftest_env と同じ理由）
+    held = {k: os.environ.pop(k) for k in SELFTEST_ENV_DROP if k in os.environ}
     sys.settrace(tr)
     try:
         with _ctx.redirect_stdout(_io.StringIO()), _ctx.redirect_stderr(_io.StringIO()):
@@ -880,6 +958,7 @@ def self_test_coverage(tool_path):
         pass
     finally:
         sys.settrace(prev)
+        os.environ.update(held)
     return len(body), len(body & hit)
 
 
@@ -1953,10 +2032,14 @@ def main(argv=None):
     ap.add_argument("--prepush-template", type=Path,
                     default=HERE.parent / "ci" / "app-pre-push")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--coverage-of", type=Path, help=argparse.SUPPRESS)   # 網羅の計測を子に分けるときの入口
     args = ap.parse_args(argv)
 
     if args.self_test:
         return self_test()
+    if args.coverage_of:
+        print(json.dumps(self_test_coverage(args.coverage_of)))
+        return 0
 
     if args.matrix is not None:
         return matrix(args.template, args.matrix)
@@ -1982,7 +2065,7 @@ def main(argv=None):
     exceptions = documented_exceptions(args.readme)
     _vp0 = args.verify.resolve().parent
     proj_ok, proj_bad = project_exceptions(_vp0.parent if _vp0.name == "design" else _vp0)
-    problems, foreign, checked = [], [], []
+    problems, foreign, checked, runs = [], [], [], []
     slow, slow_note = [], []
 
     _src = args.verify.read_text(encoding="utf-8")
@@ -2072,25 +2155,30 @@ def main(argv=None):
             # 原因はこの道具ではなく**機体側**で、`git --version` 1 回に 1.4 秒
             # かかっていた（`/bin/echo` は 0.19 秒）。self-test は git を 100 回
             # 近く呼ぶので、そのまま分単位になる。
-            t0 = time.time()
-            try:
-                r = subprocess.run([sys.executable, str(path), "--self-test"],
-                                   capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=SELFTEST_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                slow.append(f"「{label}」の {name}.py の self-test が "
-                            f"{SELFTEST_TIMEOUT} 秒で終わりませんでした。"
-                            f"**落ちたのではなく、確かめられていません。**")
-                continue
-            if r.returncode != 0:
-                problems.append(f"「{label}」の {name}.py の self-test が落ちました:\n"
-                                f"      {r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()[:150]}")
-            else:
-                checked.append(name)
-                took = time.time() - t0
-                if took > SELFTEST_TIMEOUT / 3:
-                    slow_note.append(f"  {name}: {took:.0f} 秒"
-                                     f"（上限 {SELFTEST_TIMEOUT} 秒の 1/3 を超えました）")
+            runs.append((label, name, path))
+
+    # **同じ道具は、この1回の検査の中では1度だけ回し、結果を使い回します**（2026-12-23）。呼ぶ行の数だけ
+    # 回していたので、段を回す道具（約30秒）は同じ自己検査を3回くり返していました
+    paths = list(dict.fromkeys(path for _, _, path in runs))
+    done = dict(zip(paths, in_parallel(run_selftest, paths, selftest_jobs())))
+    for label, name, path in runs:
+        got, err = done[path]
+        if err is not None:
+            problems.append(f"「{label}」の {name}.py の self-test を起こせませんでした: {err}")
+            continue
+        r, took = got
+        if r is None:
+            slow.append(f"「{label}」の {name}.py の self-test が "
+                        f"{SELFTEST_TIMEOUT} 秒で終わりませんでした。"
+                        f"**落ちたのではなく、確かめられていません。**")
+        elif r.returncode != 0:
+            problems.append(f"「{label}」の {name}.py の self-test が落ちました:\n      "
+                            + "\n      ".join(selftest_reason(r)))
+        else:
+            checked.append(name)
+            if took > SELFTEST_TIMEOUT / 3:
+                slow_note.append(f"  {name}: {took:.0f} 秒"
+                                 f"（上限 {SELFTEST_TIMEOUT} 秒の 1/3 を超えました）")
 
     # 空振り検知: 中身があるのに1つも拾えていないなら、読み方が合っていない
     meaningful = [l for l in lines
@@ -2142,8 +2230,18 @@ def main(argv=None):
     # 通らない道具があった（fingerprint_parity 11%・impl_coverage_check の
     # トークン照合は 0行）
     rows = []
-    for tp in sorted(args.tools.glob("*.py")):
-        r = self_test_coverage(tp)
+    tool_files = sorted(args.tools.glob("*.py"))
+    jobs = selftest_jobs()
+    # 計測は1つのプロセスで1本しかできない（追跡係と標準出力を借りる）ので、並べるときは子に分ける。
+    # 道具が少なければ、子を起こす手間のほうが大きいので、このプロセスで順に測る
+    if jobs > 1 and len(tool_files) >= COVERAGE_SPLIT:
+        measured = in_parallel(coverage_in_child, tool_files, jobs)
+    else:
+        measured = [(self_test_coverage(tp), None) for tp in tool_files]
+    for tp, (r, err) in zip(tool_files, measured):
+        if err is not None:
+            problems.append(f"{tp.name} の self-test の網羅を測れませんでした: {err}")
+            continue
         if r is None:
             continue
         body, hit = r
@@ -2273,6 +2371,104 @@ def self_test():
             print(f"self-test NG: **時間切れを 2 で返していません**（返り値 {rc_slow}）"); ok = False
         if rc_mix != 1:
             print(f"self-test NG: **違反が混ざっているのに 1 を返していません**（{rc_mix}）"); ok = False
+
+        # ── **道具の自己検査に、検査の控えの置き場を渡さない**（2026-12-23 の監査）──
+        # 渡すと、`stage_run.py` の自己検査の作り物の段が本物の控えに書かれ、
+        # 全部の段が通っている検査が落ちる。子として起こす道と、網羅を測る道の両方で見る
+        env_tools = base / "tools_env"; env_tools.mkdir()
+        (env_tools / "stage_check.py").write_text((tools / "stage_check.py").read_text(encoding="utf-8"),
+                                                  encoding="utf-8")
+        seen = base / "seen.txt"
+        (env_tools / "envtool.py").write_text(
+            "import os, sys\ndef self_test():\n"
+            f"    with open({str(seen)!r}, 'a', encoding='utf-8') as f:\n"
+            f"        f.write(','.join(k for k in {SELFTEST_ENV_DROP!r} if k in os.environ) + '\\n')\n"
+            "    return 0\n"
+            "if __name__ == '__main__':\n    sys.exit(self_test())\n", encoding="utf-8")
+        env_v = base / "verify_env.sh"
+        env_v.write_text('step "環境を見る段" "$PY" "$HARNESS/tools/envtool.py"\n'
+                         'step "同じ道具の段" "$PY" "$HARNESS/tools/envtool.py" --x\n' + _STAGES_LINE,
+                         encoding="utf-8")
+        outer = str(base / "outer")
+        held_env = {k: os.environ.get(k) for k in SELFTEST_ENV_DROP}
+        for k in SELFTEST_ENV_DROP:
+            os.environ[k] = outer
+        try:
+            rc_env = main(["--verify", str(env_v), "--tools", str(env_tools), "--readme", str(readme)])
+            kept = all(os.environ.get(k) == outer for k in SELFTEST_ENV_DROP)
+        finally:
+            for k, val in held_env.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+        saw = seen.read_text(encoding="utf-8").splitlines() if seen.exists() else []
+        if rc_env != 0 or len(saw) != 2:
+            print(f"self-test NG: 環境を見る道具の自己検査が、2つの道で1回ずつ回っていない"
+                  f"（rc={rc_env}・{len(saw)} 回）"); ok = False
+        if any(saw):
+            print(f"self-test NG: **道具の自己検査に、検査の控えの置き場が渡った**: {saw}"); ok = False
+        if not kept:
+            print("self-test NG: 自己検査を回したあと、呼び出し元の環境変数を戻していない"); ok = False
+        if selftest_env({"A": "1", "HARNESS_RESULT_FILE": "x", "HARNESS_STAGE_REPORT": "y",
+                         "HARNESS_RUN_DIR": "z"}) != {"A": "1"}:
+            print("self-test NG: 自己検査に渡す環境から、控えの置き場を外していない"); ok = False
+
+        # ── **並べて回しても、順に回したときと同じ結果になる**（2026-12-23）─────────
+        many = base / "tools_many"; many.mkdir()
+        (many / "stage_check.py").write_text((tools / "stage_check.py").read_text(encoding="utf-8"),
+                                             encoding="utf-8")
+        for i in range(COVERAGE_SPLIT):
+            body = "    return 1 if x else 2\n" if i % 2 else "    if x:\n        return 1\n    return 2\n"
+            (many / f"tool_{'abcdefgh'[i]}.py").write_text(
+                f"import sys, time\ndef work(x):\n{body}"
+                f"def self_test():\n    time.sleep({0.2 if i == 0 else 0})\n    work(1)\n"
+                + (f"    print('self-test NG: 理由の行 {i}')\n    print('self-test: NG')\n    return 1\n"
+                   if i in (3, 5) else "    print('self-test: OK')\n    return 0\n")
+                + "if __name__ == '__main__':\n    sys.exit(self_test())\n", encoding="utf-8")
+        many_v = base / "verify_many.sh"
+        many_v.write_text("".join(f'step "段{i}" "$PY" "$HARNESS/tools/tool_{'abcdefgh'[i]}.py"\n'
+                                  for i in range(COVERAGE_SPLIT)) + _STAGES_LINE, encoding="utf-8")
+        import contextlib as _ctxm, io as _iom
+        said = {}
+        held_jobs = os.environ.get(JOBS_ENV)
+        try:
+            for jobs in ("1", "4"):
+                os.environ[JOBS_ENV] = jobs
+                o, e = _iom.StringIO(), _iom.StringIO()
+                with _ctxm.redirect_stdout(o), _ctxm.redirect_stderr(e):
+                    rc_many = main(["--verify", str(many_v), "--tools", str(many), "--readme", str(readme)])
+                said[jobs] = (rc_many, o.getvalue(), e.getvalue())
+            os.environ[JOBS_ENV] = "0"
+            floor = selftest_jobs()
+        finally:
+            os.environ.pop(JOBS_ENV, None)
+            if held_jobs is not None:
+                os.environ[JOBS_ENV] = held_jobs
+        if said["1"] != said["4"]:
+            print(f"self-test NG: **並べて回すと、順に回したときと結果が違う**\n  {said}"); ok = False
+        rc_many, o, e = said["4"]
+        if rc_many != 1 or e.count("self-test が落ちました") != 2:
+            print(f"self-test NG: 並べて回した中の、落ちた2本を出していない（rc={rc_many}）: {e[:300]}"); ok = False
+        if "理由の行 3" not in e or "理由の行 5" not in e:
+            print(f"self-test NG: **落ちた自己検査の理由を出していない**: {e[:300]}"); ok = False
+        if f"道具 {COVERAGE_SPLIT + 1}本" not in o or len(re.findall(r"  tool_[bdfh] +1/5 ", o)) != 4:
+            print(f"self-test NG: 並べて測った網羅の数が違う: {o[:300]}"); ok = False
+        if not 1 <= floor <= 4:
+            print(f"self-test NG: 並べる数の既定が範囲の外: {floor}"); ok = False
+        # 子が測れないときは、黙って飛ばさない
+        try:
+            coverage_in_child(base / "無い道具.py")
+            print("self-test NG: 網羅を測れなかったのに、測れたことにした"); ok = False
+        except RuntimeError:
+            pass
+        got = in_parallel(lambda x: 1 // x, [1, 0, 1], 2)
+        if [g[0] for g in got] != [1, None, 1] or not isinstance(got[1][1], ZeroDivisionError):
+            print(f"self-test NG: 1本の失敗で、ほかの結果を落とした: {got}"); ok = False
+        _r = subprocess.CompletedProcess([], 1, "self-test: NG\n", "Traceback\nKeyError: 'x'\n")
+        if "KeyError: 'x'" not in selftest_reason(_r) \
+                or selftest_reason(subprocess.CompletedProcess([], 9, "", "")) != ["出力がありません（終了コード 9）"]:
+            print(f"self-test NG: 例外で落ちた自己検査の理由を出していない: {selftest_reason(_r)}"); ok = False
 
         # ── **案件の道具も self-test を要求する**（#136・2026-09-24）─────
         # それまで `$HARNESS/tools/` しか拾わず、案件の道具は全部「外部の道具」に
