@@ -27,10 +27,16 @@
 案件ごとに違って当たり前で、見直しても答えが変わらない物は、期限の代わりに次の2つを書きます。
 
     {"name": "gen_colors.py", "why": "…", "permanent": true,
-     "decidedBy": "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"}
+     "decidedBy": "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）",
+     "files": ["aub-familywalk/design/gen/gen_colors.py", "FlashEnglish/design/gen/gen_colors.py"]}
 
 - `decidedBy` は**誰がいつ決めたか**（日付が要る）。AI が自分の判断で期限を外さないため
 - `permanent` も `reviewBy` も無ければ、**書き忘れとして落とします**（期限なしとは読まない）。両方あっても落とします
+- `files` は**違うと確かめたファイル**（`案件/パス`）。ここに無い同名のファイルが増えたら、許しは効かず候補に戻ります。
+  書いたファイルが無くなっても落とします
+- `imports` を書くと、**どのファイルもその部品を import しているときだけ**許します。共通の土台は揃える約束で、残りだけが
+  違ってよい物に使います（`export_io.py` の土台は `gen_io`）。揃うまでは候補に出続けます
+- 知らない欄は落とします（`import` のような書き間違いで、条件が黙って外れるのを止めるため）
 - 名前が当たらなくなった宣言（改名・削除・中身が揃った）は、期限なしでも落とします
 
 ## この検査が捕まえないもの
@@ -93,6 +99,35 @@ def permanent_problem(e):
     return None
 
 
+#: 宣言に書いてよい欄。**知らない欄は落とす**（書き間違えた条件は、黙って効かない）
+KEYS = {"name", "why", "reviewBy", "permanent", "decidedBy", "issue", "files", "imports"}
+
+
+def scope_problems(e):
+    """`files`・`imports` の書き方の問題。期限なしの許しには `files` が要る。"""
+    out = [f"知らない欄です: {k}" for k in sorted(set(e) - KEYS)]
+    files = e.get("files")
+    if "files" in e or "permanent" in e:
+        if (not isinstance(files, list) or len(files) < 2 or len(set(map(str, files))) != len(files)
+                or not all(isinstance(f, str) and f.endswith("/" + str(e.get("name"))) for f in files)):
+            out.append("files が要ります（違うと確かめたファイルを「案件/パス」で2つ以上。名前は name と同じ）")
+    if "imports" in e and not (isinstance(e["imports"], str) and e["imports"].isidentifier()):
+        out.append("imports は部品の名前を1つだけ書いてください")
+    return out
+
+
+def outside(e, hits, texts):
+    """許しが効かない理由の一覧（空なら効く）。hits は同名のファイルの全部。"""
+    out = []
+    if "files" in e:
+        out += [f"許しの files に無いファイルです: {p}/{rel}" for p, _, _, rel in hits if f"{p}/{rel}" not in e["files"]]
+    if "imports" in e:
+        rx = re.compile(rf"^\s*(?:import|from)\s+{re.escape(e['imports'])}\b", re.M)
+        out += [f"共通の土台（{e['imports']}）を読んでいません: {p}/{rel}" for p, _, _, rel in hits
+                if not rx.search(texts[f"{p}/{rel}"])]
+    return out
+
+
 def scan(roots, scope, suffixes, exclude):
     """name → [(案件, 大きさ, ハッシュ)] を返す。"""
     seen = {}
@@ -143,7 +178,7 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
-    allow, problems, used = {}, [], set()
+    allow, problems, used, blocked = {}, [], set(), {}
     for i, e in enumerate(conf.get("allow", [])):
         where = f"allow[{i}]"
         why, review = e.get("why"), e.get("reviewBy")
@@ -152,6 +187,12 @@ def main(argv=None):
             continue
         if not why or len(str(why)) < 8:
             problems.append(f"{where}: why が要ります（なぜ案件ごとに違ってよいのか。8文字以上）")
+        if e["name"] in allow:
+            problems.append(f"{where}: {e['name']} の宣言が2つあります。1つにまとめてください")
+        bad_scope = scope_problems(e)
+        problems += [f"{where}: {b}（{e['name']}）" for b in bad_scope]
+        if bad_scope:
+            blocked[e["name"]] = bad_scope
         if "permanent" in e:
             bad = permanent_problem(e)
             if bad:
@@ -174,15 +215,28 @@ def main(argv=None):
         return 2
 
     candidates = []
+    by_name = {Path(r).expanduser().name: Path(r).expanduser() for r in roots}
     for name, hits in sorted(seen.items()):
         if len(hits) < 2:
             continue
         if len({h for _, _, h, _ in hits}) == 1:
             continue                      # 同名・同内容は複製だが乖離していない
+        why_not = []
         if name in allow:
             used.add(name)
-            continue
-        candidates.append((name, hits))
+            texts = {f"{p}/{rel}": path.read_text(encoding="utf-8", errors="replace")
+                     for (p, _, _, rel), path in ((h, by_name[h[0]] / h[3]) for h in hits)}
+            why_not = blocked.get(name) or outside(allow[name], hits, texts)
+            # 案件ごと手元に無いときは言わない（機体によって、置いてある案件が違う）
+            away = {n for n, d in by_name.items() if not d.exists()}
+            gone = [f for f in allow[name].get("files") or [] if f not in texts and f.split("/")[0] not in away] \
+                if name not in blocked else []
+            if gone:
+                problems.append(f"{name}: 許しの files に書いたファイルがありません: {'、'.join(gone)}。"
+                                "消すか、いまの場所に直してください")
+            if not why_not:
+                continue
+        candidates.append((name, hits, why_not))
 
     n_files = sum(len(v) for v in seen.values())
     print(f"案件をまたぐ複製: {len(roots)}案件 / {n_files}ファイルを走査 / "
@@ -202,13 +256,15 @@ def main(argv=None):
     if candidates:
         print(f"\n**同名で中身が違うファイルが {len(candidates)} 種あります。**"
               f" 回収の候補です:")
-        for name, hits in candidates:
+        for name, hits, why_not in candidates:
             spread = max(s for _, s, _, _ in hits) / max(
                 min(s for _, s, _, _ in hits), 1)
             mark = "  ← **大きさが{:.0f}倍違います**".format(spread) if spread >= 2 else ""
             print(f"  - {name}{mark}")
             for proj, size, _, rel in hits:
                 print(f"      {proj:<18} {size:>7}B  {rel}")
+            for w in why_not:
+                print(f"      許しの宣言はありますが、効きません: {w}")
         print("\n  共有すべきものは design-harness へ回収してください。"
               "案件ごとに違ってよいものは allow に why と reviewBy を書いてください"
               "（**宣言できないものが回収の候補です**）。")
@@ -274,7 +330,8 @@ def self_test():
         # **期限なしの許し**（2026-12-23）。書き忘れ・半端な書き方は、期限なしとして通さない
         base_e = {"name": "same.py", "why": "案件ごとに違ってよい理由"}
         by = "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"
-        good = {**base_e, "permanent": True, "decidedBy": by}
+        both = ["projA/design/same.py", "projB/design/same.py"]
+        good = {**base_e, "permanent": True, "decidedBy": by, "files": both}
         check(main(cfg(allow=[good])) == 0, "正しい期限なしの宣言で落ちた")
         check(main([*cfg(allow=[good])[:2], "--today", "2099-01-01"]) == 0, "期限なしの宣言が、日がたつと落ちた")
         for label, e in (
@@ -285,9 +342,38 @@ def self_test():
                 ("日付だけの decidedBy", {**good, "decidedBy": "2026-12-23"}),
                 ("文字の true", {**good, "permanent": "true"}), ("数の 1", {**good, "permanent": 1}),
                 ("false", {**good, "permanent": False}), ("null", {**good, "permanent": None}),
+                ("ファイルの無い期限なし", {k: v for k, v in good.items() if k != "files"}),
+                ("1つだけの files", {**good, "files": both[:1]}), ("文字の files", {**good, "files": "projA/design/same.py"}),
+                ("別の名前の files", {**good, "files": [both[0], "projB/design/other.py"]}),
+                ("書き間違えた欄", {**good, "import": "base"}), ("空の imports", {**good, "imports": ""}),
                 ("期限と両方", {**good, "reviewBy": "2099-12-31"}), ("理由の無い期限なし", {**good, "why": ""})):
             check(main(cfg(allow=[e])) == 1, f"**{label}を期限なしとして通した**")
-        check(main(cfg(allow=[good, {**good, "name": "gone.py"}])) == 1, "当たらなくなった期限なしの宣言を通した")
+        check(main(cfg(allow=[good, {**good, "name": "gone.py", "files": ["projA/gone.py", "projB/gone.py"]}])) == 1,
+              "当たらなくなった期限なしの宣言を通した")
+        check(main(cfg(allow=[{**good, "files": [*both, "projZ/design/same.py"]}],
+                       roots=[*(str(base / n) for n in ("projA", "projB", "projZ"))])) == 0, "手元に無い案件のことで落ちた")
+        check(main(cfg(allow=[good, good])) == 1, "同じ名前の宣言が2つあるのに通した")
+        check(main(cfg(allow=[{**good, "files": [*both, "projC/design/same.py"]}])) == 1, "無いファイルを書いた許しを通した")
+
+        # **許しは、書いたファイルだけに効く。**別の案件・別の場所に同名の違いが増えたら候補に戻る
+        (base / "projC" / "design").mkdir(parents=True)
+        three = [str(base / n) for n in ("projA", "projB", "projC")]
+        for where in ("projC/design", "projB/design/sub"):
+            (base / where).mkdir(exist_ok=True)
+            f = base / where / "same.py"
+            f.write_text("Z", encoding="utf-8")
+            check(main(cfg(allow=[good], roots=three)) == 1, f"**確かめていない {where} の同名の違いまで通した**")
+            f.unlink()
+        check(main(cfg(allow=[good], roots=three)) == 0, "同名が増えていないのに落ちた")
+
+        # `imports`: 土台を読むまでは許さない（コメントに名前があるだけでは、読んだことにしない）
+        based = {**good, "imports": "base_io"}
+        a, b = (base / f for f in both)
+        a.write_text("import base_io\nA = 1\n", encoding="utf-8")
+        for text, want in (("B = 1\n", 1), ("# import base_io はまだ\nB = 1\n", 1), ("import base_io2\n", 1),
+                           ("from base_io import load\nB = 1\n", 0)):
+            b.write_text(text, encoding="utf-8")
+            check(main(cfg(allow=[based])) == want, f"土台の条件の判定が違う: {text!r}")
 
         # 走査が空振り → 落ちる
         check(main(cfg(scope=["no_such_dir"])) == 2, "空振りなのに通した")

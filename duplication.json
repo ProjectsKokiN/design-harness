@@ -3,11 +3,11 @@
     "これは何": "案件をまたぐ複製の宣言。同名で中身が違うファイルは、回収すべき共通の道具か、案件ごとに違って当然のもののどちらか。**後者は宣言する。宣言できないものが回収の候補。**",
     "回し方": "python3 tools/duplication_check.py --config duplication.json",
     "なぜ要るか": "このハーネスの改良は毎回『どれかの案件が既に解いていたもの』の回収だった。候補を見つけるのが手作業だったので機械にした（2026-09-02）",
-    "いま残っている候補（2026-09-02）": {
-      "figma_freshness.py": "**回収済み**（2026-09-02）。aub だけが持っていた4つの改良（許可リスト方式・スタイルの鮮度・0枚で止める・単体 component を書き出し側に数える）を共有層へ。FlashEnglish はまだ自前（そちらのセッションの作業）",
-      "export_io.py": "**回収済み**（2026-09-02）。基盤5関数を gen_io.py へ。FlashEnglish はまだ自前",
-      "figma_names.py / verify.py": "**回収済み**（2026-09-02）。aub は薄い入口。FlashEnglish はまだ自前",
-      "残る作業": "FlashEnglish の4ファイルを薄い入口にする（そちらのセッション）。それまで duplication_check は候補として挙げ続ける（**それが正しい**）"
+    "いま残っている候補（2026-12-23）": {
+      "export_io.py": "土台は gen_io.py に回収済み（2026-09-02）。FlashEnglish はまだ自前なので、読むようにするまで候補に出る",
+      "verify.py": "共有層の gen_verify.py に回収済み（2026-09-02）。FlashEnglish はまだ自前",
+      "machine_tasks_check.py": "共有層の tools/machine_tasks_check.py に回収済み（2026-12-23）。aub・planttalk はまだ自前の写し",
+      "残る作業": "案件に新しい版を入れるときに揃える。それまで duplication_check は候補として挙げ続ける（**それが正しい**）"
     }
   },
   "roots": [
@@ -36,6 +36,11 @@
       "why": "デザインシステムごとに書き出しの形と出し方が違う（aub は Primitive と Semantic の2クラスを1ファイルに、FlashEnglish は Primitive と明暗2つのテーマの2ファイルに出す。planttalk は design-systems の生成器を呼ぶだけ）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
+      "files": [
+        "aub-familywalk/design/gen/gen_colors.py",
+        "FlashEnglish/design/gen/gen_colors.py",
+        "planttalk/design/gen/gen_colors.py"
+      ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/196"
     },
     {
@@ -43,6 +48,11 @@
       "why": "出す物が違う（aub は書体の枠つきの Dart、FlashEnglish は Dart の定数との対応表の JSON、planttalk は design-systems の生成器を呼ぶだけ）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
+      "files": [
+        "aub-familywalk/design/gen/gen_typography.py",
+        "FlashEnglish/design/gen/gen_typography.py",
+        "planttalk/design/gen/gen_typography.py"
+      ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/197"
     },
     {
@@ -50,6 +60,10 @@
       "why": "部品の書き出しの形と、面の畳み方が違う（aub は畳み済みの surfaces を読む。FlashEnglish は変異ごとの行を読み、State を4つの塗りに畳む）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
+      "files": [
+        "aub-familywalk/design/gen/gen_surfaces.py",
+        "FlashEnglish/design/gen/gen_surfaces.py"
+      ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/198"
     },
     {
@@ -57,6 +71,10 @@
       "why": "読む書き出しと、出す型が違う（aub は寸法・制約・折り返しなど10本ほど、FlashEnglish は変異ごとの行など3本から作る）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
+      "files": [
+        "aub-familywalk/design/gen/gen_component_specs.py",
+        "FlashEnglish/design/gen/gen_component_specs.py"
+      ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/199"
     },
     {
@@ -70,7 +88,43 @@
       "why": "統合検査の入口。共通の必須段は ci/verify.sh.template から配るが、案件固有の段（同梱DB・ゴールデンの出所・カタログ）は案件が足す",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
+      "files": [
+        "aub-familywalk/design/verify.sh",
+        "FlashEnglish/design/verify.sh",
+        "planttalk/design/verify.sh"
+      ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/201"
+    },
+    {
+      "name": "figma_names.py",
+      "why": "名前の規則はどちらも共有層の tools/figma_names.py を読む。違うのは案件の側だけ（FlashEnglish には面の名前の付け方が足してある）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "files": [
+        "aub-familywalk/design/gen/figma_names.py",
+        "FlashEnglish/design/gen/figma_names.py"
+      ]
+    },
+    {
+      "name": "gen_components.py",
+      "why": "名前が同じだけで別の仕事（FlashEnglish は変異ごとの行を畳んだ表を作る。planttalk は design-systems の生成器を呼ぶだけ）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "files": [
+        "FlashEnglish/design/gen/gen_components.py",
+        "planttalk/design/gen/gen_components.py"
+      ]
+    },
+    {
+      "name": "export_io.py",
+      "why": "違ってよいのは土台（読む・数える・書く）以外。aub は別名の解決と部品の参照、FlashEnglish は --check・断り書き・レジストリとの振り分けを持つ。土台は揃えるので、どちらも gen_io を読むまでは許さない",
+      "permanent": true,
+      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "files": [
+        "aub-familywalk/design/gen/export_io.py",
+        "FlashEnglish/design/gen/export_io.py"
+      ],
+      "imports": "gen_io"
     }
   ]
 }
