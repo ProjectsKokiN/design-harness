@@ -19,6 +19,7 @@ figma-fullexport.md が「Figma を触る作業の前に必ず回す」と書い
     source ~/.claude/.env            # FIGMA_TOKEN を読む
     python3 design/harness/tools/figma_freshness.py --config design/figma-freshness.json  # 変わったセットを名指しする
     python3 design/harness/tools/figma_freshness.py --config design/figma-freshness.json --update  # 書き出しを取り直した後にハッシュを更新
+    python3 design/harness/tools/figma_freshness.py --config design/figma-freshness.json --direct  # 鍵を使わない案件（tools/figma_direct.py の読み取りで確かめる・#205）
 
 ## 仕組み
 
@@ -137,7 +138,8 @@ def get(url: str) -> dict:
         print('FIGMA_TOKEN がありません。`source ~/.claude/.env` を先に実行してください。\n'
               '  入ったかどうかは `--has-token` で確かめます。\n'
               '  **値を出力しないでください**（シェルで確かめようとして、'
-              'トークンがセッションの記録に残った事故があります・2026-09-03）。',
+              'トークンがセッションの記録に残った事故があります・2026-09-03）。\n'
+              '  鍵を使わない案件は、figma_direct.py start で直接読み取り、--direct で確かめます（#205）。',
               file=sys.stderr)
         raise SystemExit(2)
     # **待ち時間の上限を必ず付ける。**（2026-09-20）
@@ -1810,6 +1812,23 @@ def self_test() -> int:
         srv.shutdown()
         srv.server_close()
 
+    # **--direct は、直接読み取りの結果で決まる**（#205）。依頼が無い・設定が無いのに合格にしない
+    import figma_direct
+    keep6, keep_argv = figma_direct.main, sys.argv
+    try:
+        for want in (0, 1, 2):
+            asked = []
+            figma_direct.main = lambda argv, w=want: asked.append(argv) or w
+            sys.argv = ['x', '--config', 'conf.json', '--direct']
+            cases.append((f'--direct の終了コードをそのまま返す（{want}）',
+                          _check() == want and asked == [['check', '--config', 'conf.json']]))
+        for argv in (['x', '--direct'], ['x', '--direct', '--config']):
+            sys.argv = argv
+            with contextlib.redirect_stderr(io.StringIO()):
+                cases.append(('--direct に --config が無ければ 2', _check() == 2))
+    finally:
+        figma_direct.main, sys.argv = keep6, keep_argv
+
     ng = [name for name, ok in cases if not ok]
     print(f'[figma_freshness] selftest {len(cases) - len(ng)}/{len(cases)} 件パス')
     for name in ng:
@@ -2187,6 +2206,13 @@ def _check() -> int:
         return vocab_check()
     if '--has-token' in sys.argv:
         return has_token()
+    if '--direct' in sys.argv:
+        # **鍵を使わない読み取りの結果で確かめる**（#205・2026-12-23）。版の番号は保証しない
+        import figma_direct
+        if '--config' not in sys.argv[:-1]:
+            print('--direct には --config が要ります', file=sys.stderr)
+            return 2
+        return figma_direct.main(['check', '--config', sys.argv[sys.argv.index('--config') + 1]])
     if '--config' in sys.argv:
         load_config(sys.argv[sys.argv.index('--config') + 1])
     update = '--update' in sys.argv

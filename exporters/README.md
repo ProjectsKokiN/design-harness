@@ -24,6 +24,7 @@ return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result 
 |---|---|
 | `export_frames.js` | **画面のノード木**（1行 = 深さ\|名前\|型\|w\|h\|x\|y\|k=v…）。行形式なのは JSON がキーの繰り返しで嵩み、20KB で切られるため |
 | `export_components.js` | **部品の各変異の中身**（行の形は `export_frames.js` と同じ）。深さ 0 の行が変異の寸法。頭に `_preamble.js` を貼って回す（#145・2026-09-25） |
+| `direct_read.js` | **手で貼りません。**`tools/figma_direct.py` が `export_frames.js` の後ろにつないで、鍵の要らない読み取りのスクリプトを作る（#205）。`export_frames.js` は変えないので、書き出しの取り直しは要りません |
 
 `export_frames.js` の決まり:
 

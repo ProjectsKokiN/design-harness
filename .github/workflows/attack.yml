@@ -27,6 +27,7 @@ jobs:
           python3 attack/improvement_test.py
           python3 attack/web_setup_test.py
           node --test attack/exporter_improvement_test.mjs
+          node --test attack/figma_direct_test.mjs
           python3 tools/seed_check.py --seeds seeds/web --rules rules/web.json
           python3 tools/rules_selftest.py rules/web.json
       - name: WebKitとChromiumの操作・描画の試験
