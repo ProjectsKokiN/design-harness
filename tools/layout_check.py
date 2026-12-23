@@ -32,6 +32,10 @@
 **出た絵の実際の寸法は見ません。** SwiftUI がレイアウトを確定させるまで寸法は
 存在せず、それには Xcode が要ります（司令塔の MacBook Air には入っていません）。
 
+**書き出しにあるのに `rows` に1行も無い画面は、名前を出して落とします**（#234・2026-12-24）。
+それまでは宣言の行だけを見ていて、載せ忘れた画面を黙って通していました。照らさない画面は
+`"照らさない画面": {"<画面の ID>": "理由"}` に書きます。
+
 **ここで見るのは「書いた値が書き出しと合っているか」までです。**
 「出た絵が合っているか」は、Mac mini で走らせる実測のテストが要ります（別の段）。
 
@@ -171,6 +175,17 @@ def check(conf_path: Path, root: Path) -> int:
         print(f"画面の書き出しを読めません: {frames_path}（{type(e).__name__}: {e}）",
               file=sys.stderr)
         return 2
+    if not isinstance(frames, dict) or not frames:
+        print(f"画面の書き出しに画面がありません（0 件）: {frames_path}", file=sys.stderr)
+        return 2
+    if not isinstance(conf.get("rows"), dict) or not conf["rows"]:
+        print(f"宣言に `rows`（照らす行）がありません: {conf_path}\n"
+              "  **0 件を合格にしません。**", file=sys.stderr)
+        return 2
+    apart = conf.get("照らさない画面", {})
+    if not isinstance(apart, dict) or any(not isinstance(v, str) or not v.strip() for v in apart.values()):
+        print("宣言の `照らさない画面` は、{画面の ID: 理由} の形で書いてください", file=sys.stderr)
+        return 2
     # **案件の置き場を既定にしません**（design-harness #133・2026-09-24）。
     # 共有層へ上げるときに `Sources/PlantTalk/Theme/Metrics.swift` が既定のまま
     # 残っていると、**他の案件では黙って 0 件の表で走ります。**
@@ -189,6 +204,17 @@ def check(conf_path: Path, root: Path) -> int:
     errs: list[str] = []
     checked = 0
     skipped = 0
+    listed = {key.rsplit("#", 1)[0] for key in conf["rows"]}
+    for fid, f in frames.items():
+        name = f.get("name", "") if isinstance(f, dict) else ""
+        if fid not in listed and fid not in apart:
+            errs.append(f"  {fid}（{name}）: **書き出しにある画面が、宣言に1行も載っていません**。"
+                        "照らさないなら `照らさない画面` に理由を書いてください")
+    for fid in apart:
+        if fid not in frames:
+            errs.append(f"  {fid}: `照らさない画面` に書かれていますが、書き出しにありません（宣言が古い）")
+        elif fid in listed:
+            errs.append(f"  {fid}: 照らしているのに、`照らさない画面` にも書かれています")
     for key, e in conf["rows"].items():
         frame_id, idx = key.rsplit("#", 1)
         rows = frames.get(frame_id, {}).get("rows")
@@ -241,6 +267,9 @@ def check(conf_path: Path, root: Path) -> int:
         return 1
     print(f"画面の骨格: 行 {len(conf['rows'])} 件・値 {checked} 件が書き出しと合っています"
           f"（写さないと宣言 {skipped} 件）")
+    print(f"  画面: 書き出しに {len(frames)} 件・照らした {len(listed)} 件・照らさないと宣言 {len(apart)} 件")
+    for fid, why in apart.items():
+        print(f"    - {fid}: {why}")
     print("  **出た絵の実際の寸法は見ていません。**それには Xcode が要ります（別の段）")
     return 0
 
@@ -266,6 +295,26 @@ def self_test() -> int:
         if check(cp, r) != 0:
             print("self-test: **合っているのに落ちました**", file=sys.stderr)
             return 1
+        # **書き出しにある画面が宣言に無ければ、名前を出して落ちること**（#234）
+        import contextlib
+        import io
+        fr = json.loads((r / "frames.json").read_text(encoding="utf-8"))
+        fr["frames"]["G"] = {"name": "載せ忘れた画面", "rows": ["0|G|FRAME|1|1|0|0"]}
+        (r / "two.json").write_text(json.dumps(fr), encoding="utf-8")
+        for label, extra, want, part in (
+                ("載せ忘れ", {}, 1, "載せ忘れた画面"), ("理由つきで外す", {"照らさない画面": {"G": "旧版"}}, 0, "G: 旧版"),
+                ("理由が無い", {"照らさない画面": {"G": " "}}, 2, "理由"),
+                ("古い宣言", {"照らさない画面": {"G": "旧版", "H": "x"}}, 1, "H: "),
+                ("両方に書いた", {"照らさない画面": {"G": "旧版", "F": "x"}}, 1, "F: 照らしている"),
+                ("行の宣言が無い", {"rows": {}}, 2, "rows")):
+            cp.write_text(json.dumps({**conf, "frames": "two.json", **extra}), encoding="utf-8")
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                rc = check(cp, r)
+            if rc != want or part not in said.getvalue():
+                print(f"self-test: **{label}: {want} でない**（{rc}）\n{said.getvalue()}", file=sys.stderr)
+                return 1
+        cp.write_text(json.dumps(conf), encoding="utf-8")
         # 値を1つ崩すと落ちること
         (r / "ui.swift").write_text(
             "// layout-anchor: F#0\nVStack { }.padding(.top, 7)\n", encoding="utf-8")
