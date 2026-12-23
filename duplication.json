@@ -33,26 +33,30 @@
   "allow": [
     {
       "name": "gen_colors.py",
-      "why": "デザインシステムごとに色の階層が違う（414 は Prim/Sem の2層、aub は ColorSemantic のみ）",
-      "reviewBy": "2026-12-31",
+      "why": "デザインシステムごとに書き出しの形と出し方が違う（aub は Primitive と Semantic の2クラスを1ファイルに、FlashEnglish は Primitive と明暗2つのテーマの2ファイルに出す。planttalk は design-systems の生成器を呼ぶだけ）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/196"
     },
     {
       "name": "gen_typography.py",
-      "why": "書体の枠と Text Styles の構造がデザインシステムごとに違う",
-      "reviewBy": "2026-12-31",
+      "why": "出す物が違う（aub は書体の枠つきの Dart、FlashEnglish は Dart の定数との対応表の JSON、planttalk は design-systems の生成器を呼ぶだけ）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/197"
     },
     {
       "name": "gen_surfaces.py",
-      "why": "面の作り方が component set の構造に依存する",
-      "reviewBy": "2026-12-31",
+      "why": "部品の書き出しの形と、面の畳み方が違う（aub は畳み済みの surfaces を読む。FlashEnglish は変異ごとの行を読み、State を4つの塗りに畳む）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/198"
     },
     {
       "name": "gen_component_specs.py",
-      "why": "変異表の畳み方が軸の構成に依存する",
-      "reviewBy": "2026-12-31",
+      "why": "読む書き出しと、出す型が違う（aub は寸法・制約・折り返しなど10本ほど、FlashEnglish は変異ごとの行など3本から作る）",
+      "permanent": true,
+      "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/199"
     },
     {
@@ -64,7 +68,8 @@
     {
       "name": "verify.sh",
       "why": "統合検査の入口。共通の必須段は ci/verify.sh.template から配るが、案件固有の段（同梱DB・ゴールデンの出所・カタログ）は案件が足す",
-      "reviewBy": "2026-12-31",
+      "permanent": true,
+      "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/201"
     }
   ]

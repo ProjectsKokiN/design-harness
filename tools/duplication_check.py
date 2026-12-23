@@ -22,6 +22,17 @@
 1 と 2 を機械では区別できないので、**2 は宣言してもらいます**（`allow` に
 `why` と `reviewBy`）。宣言できないものが 1 の候補です。
 
+## 期限なしの許し（2026-12-23）
+
+案件ごとに違って当たり前で、見直しても答えが変わらない物は、期限の代わりに次の2つを書きます。
+
+    {"name": "gen_colors.py", "why": "…", "permanent": true,
+     "decidedBy": "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"}
+
+- `decidedBy` は**誰がいつ決めたか**（日付が要る）。AI が自分の判断で期限を外さないため
+- `permanent` も `reviewBy` も無ければ、**書き忘れとして落とします**（期限なしとは読まない）。両方あっても落とします
+- 名前が当たらなくなった宣言（改名・削除・中身が揃った）は、期限なしでも落とします
+
 ## この検査が捕まえないもの
 
 - **名前が違う同じ実装**（`verify.py` と `check_gen.py` が同じ中身、など）。
@@ -50,12 +61,36 @@ import hashlib
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 
 DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def is_date(s) -> bool:
+    """暦に在る YYYY-MM-DD か（2026-02-31 は違う）。"""
+    if not DATE_RX.match(str(s)):
+        return False
+    try:
+        date.fromisoformat(str(s))
+    except ValueError:
+        return False
+    return True
+
+
+def permanent_problem(e):
+    """期限なしの許しとして読めるか。None = 読める / 文 = 読めない理由。`issue_sync.py` も同じ判定を使う。"""
+    if e.get("permanent") is not True:
+        return "permanent は true だけです（期限なしにしないなら欄ごと消し、reviewBy を書いてください）"
+    if any(e.get(k) for k in ("reviewBy", "expires")):
+        return "permanent と期限の両方があります。どちらか片方にしてください"
+    by = e.get("decidedBy")
+    if not isinstance(by, str) or len(by) < 16 or not any(is_date(d) for d in re.findall(r"\d{4}-\d{2}-\d{2}", by)):
+        return "permanent には decidedBy が要ります（いつ・誰が期限なしと決めたか。日付 YYYY-MM-DD を含める）"
+    return None
 
 
 def scan(roots, scope, suffixes, exclude):
@@ -117,8 +152,13 @@ def main(argv=None):
             continue
         if not why or len(str(why)) < 8:
             problems.append(f"{where}: why が要ります（なぜ案件ごとに違ってよいのか。8文字以上）")
-        if not review or not DATE_RX.match(str(review)):
-            problems.append(f"{where}: reviewBy が要ります（YYYY-MM-DD）")
+        if "permanent" in e:
+            bad = permanent_problem(e)
+            if bad:
+                problems.append(f"{where}: {bad}（{e['name']}）")
+        elif not review or not is_date(review):
+            problems.append(f"{where}: reviewBy が要ります（YYYY-MM-DD）。**書き忘れを期限なしとは読みません**。"
+                            f"期限なしにするなら permanent と decidedBy を書いてください（{e['name']}）")
         elif str(review) < today:
             problems.append(f"{where}: reviewBy {review} を過ぎています（{e['name']}）。"
                             f"まだ案件ごとに違ってよいか、見直してください")
@@ -147,7 +187,7 @@ def main(argv=None):
     n_files = sum(len(v) for v in seen.values())
     print(f"案件をまたぐ複製: {len(roots)}案件 / {n_files}ファイルを走査 / "
           f"同名{len([k for k,v in seen.items() if len(v)>1])}種 / "
-          f"宣言{len(allow)}件")
+          f"宣言{len(allow)}件（うち期限なし {sum('permanent' in e for e in allow.values())}件）")
 
     # **当たらなかった宣言**（2026-09-06・#81）。鍵が実体を指さなくなっても
     # 逆向き（宣言だけ残る）は無音で、赤くならずに残る
@@ -230,6 +270,24 @@ def self_test():
         check(main(cfg(allow=[{"name": "same.py", "why": "案件ごとに違ってよい理由",
                                "reviewBy": "2020-01-01"}])) == 1,
               "期限切れの宣言を通した")
+
+        # **期限なしの許し**（2026-12-23）。書き忘れ・半端な書き方は、期限なしとして通さない
+        base_e = {"name": "same.py", "why": "案件ごとに違ってよい理由"}
+        by = "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"
+        good = {**base_e, "permanent": True, "decidedBy": by}
+        check(main(cfg(allow=[good])) == 0, "正しい期限なしの宣言で落ちた")
+        check(main([*cfg(allow=[good])[:2], "--today", "2099-01-01"]) == 0, "期限なしの宣言が、日がたつと落ちた")
+        for label, e in (
+                ("期限の書き忘れ", base_e), ("空の期限", {**base_e, "reviewBy": ""}), ("null の期限", {**base_e, "reviewBy": None}),
+                ("暦に無い期限", {**base_e, "reviewBy": "2099-02-31"}), ("決めた人だけ", {**base_e, "decidedBy": by}),
+                ("決めた人の無い期限なし", {**base_e, "permanent": True}),
+                ("日付の無い decidedBy", {**good, "decidedBy": "ユーザーが会話の中で確定しました"}),
+                ("日付だけの decidedBy", {**good, "decidedBy": "2026-12-23"}),
+                ("文字の true", {**good, "permanent": "true"}), ("数の 1", {**good, "permanent": 1}),
+                ("false", {**good, "permanent": False}), ("null", {**good, "permanent": None}),
+                ("期限と両方", {**good, "reviewBy": "2099-12-31"}), ("理由の無い期限なし", {**good, "why": ""})):
+            check(main(cfg(allow=[e])) == 1, f"**{label}を期限なしとして通した**")
+        check(main(cfg(allow=[good, {**good, "name": "gone.py"}])) == 1, "当たらなくなった期限なしの宣言を通した")
 
         # 走査が空振り → 落ちる
         check(main(cfg(scope=["no_such_dir"])) == 2, "空振りなのに通した")

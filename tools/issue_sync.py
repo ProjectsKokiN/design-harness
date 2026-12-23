@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 from _gitenv import other_repo
 from _submodules import is_inside, submodule_paths
+from duplication_check import permanent_problem
 
 MARK = "harness-finding"
 MARK_RX = re.compile(rf"<!--\s*{MARK}:\s*(.+?)\s*-->")
@@ -151,6 +152,8 @@ def findings(root: Path, extra_globs=()):
                     # 直す場所が共有層なら、Issue は共有層に立てる
                     "blockedBy": e.get("blockedBy"),
                     "issue": e.get("issue"),
+                    # 期限なしと決めた宣言。書き方が半端なら期限なしとは読まない（duplication_check と同じ判定）
+                    "permanent": "permanent" in e and permanent_problem(e) is None,
                     "_path": None, "_list": key, "_idx": v.index(e)})
     return out
 
@@ -163,6 +166,8 @@ def is_open(fi, due_within):
     """
     if fi["kind"] == "$warn_only":
         return True                     # 関門が外れている状態そのもの
+    if fi.get("permanent"):
+        return False                    # 期限なしと決めた記録（決めた人と日付つき）。直す作業が無い
     due = fi.get("due")
     if not due:
         return True                     # いつ見直すか決まっていない＝いま決める
@@ -515,6 +520,19 @@ def self_test():
         check(is_open({"kind": "$warn_only", "due": far, "why": "x"}, 30),
               "$warn_only は期限が遠くても課題のはず")
         check(is_open(mk(far), 9999), "--due-within を大きくしても出ない")
+
+        # 期限なしの許し（2026-12-23）。**半端な書き方は課題のまま**
+        by = "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"
+        for label, extra, want in (("正しい期限なし", {"permanent": True, "decidedBy": by}, False),
+                                   ("決めた人が無い", {"permanent": True}, True),
+                                   ("文字の true", {"permanent": "true", "decidedBy": by}, True),
+                                   ("期限の書き忘れ", {}, True)):
+            pdir = root / "perm"
+            pdir.mkdir(exist_ok=True)
+            (pdir / "p.json").write_text(json.dumps({"allow": [{"name": "p", "why": "案件ごとに違ってよい", **extra}]}),
+                                         encoding="utf-8")
+            check(is_open(findings(pdir)[0], 30) is want, f"{label}: 課題かどうかの判定が違う")
+        (pdir / "p.json").unlink()
 
         # 走査が空でも落ちない（0件は0件と言う）
         check(findings(root / "no_such") == [], "無いディレクトリで例外")
