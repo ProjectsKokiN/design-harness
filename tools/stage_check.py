@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import _exclusions
 from _gitenv import other_repo, without_git
 
 HERE = Path(__file__).resolve().parent
@@ -341,6 +342,127 @@ def self_test_template_sync():
         check(rc == 0, f"版を書き換えたのに落ちる: {rc}")
 
     return ok
+
+
+def self_test_exclusions():
+    """検査から除外した物に、代わりの検査があるか（#238）。**代わりが無い・回っていない・落ちないなら落ちること。**"""
+    import subprocess as _sp
+    import tempfile
+    bad = []
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        ci = root / ".github/workflows"
+
+        def put(rel, body):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False),
+                                    encoding="utf-8", newline="\n")
+        rules = {"project_root": "..", "file_extensions": [".css", ".tsx"], "exclude_paths": ["web", "node_modules", "out"],
+                 "exclude_files": ["gen.css"], "rules": [{"id": "no-raw-hex", "pattern": "#[0-9a-f]{6}"}]}
+        put("design/rules.json", rules)
+        for f in ("web/a.tsx", "web/b.css", "site/gen.css", "site/c.css", "design/web/raw.mjs", "web/note.txt", "design/other/raw.mjs"):
+            put(f, "x\n")
+        put(".gitignore", "out/\n")
+        put("out/x.css", "x\n")            # git に入っていない物は、除外していても宣言は要らない
+        _sp.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+        _sp.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+
+        def ask(decls, sh="", yml=None):
+            put("design/verify.sh", sh)
+            put(".github/workflows/ci.yml", yml or "jobs: {}\n")
+            return _exclusions.check(root / "design/rules.json", root / "design/verify.sh", ci, decls, "stages.json",
+                                     logical_lines, _norm_label)
+
+        def want(name, n, word, decls, sh="", yml=None):
+            errs, said = ask(decls, sh, yml)
+            if len(errs) != n or (word and word not in "\n".join(errs + said)):
+                bad.append(f"{name}: 落とす文 {len(errs)} 件（期待 {n}）・「{word}」: {errs} {said}")
+        ok = {"why": "別の仕組み", "reviewBy": "2099-01-01"}
+        gen = {"gen.css": {**ok, "かわりが要らない理由": "生成物"}}
+        tool = {"web": {**ok, "かわりの道具": "design/web/raw.mjs"}, **gen}
+        step = {"web": {**ok, "かわりの段": "web の直値"}, **gen}
+        sh = 'step "web の直値" node design/web/raw.mjs --self\n'
+        want("宣言が無い", 2, "代わりの検査の宣言がありません", {})
+        want("道具", 0, "→ design/web/raw.mjs", tool, sh)
+        want("段", 0, "→ 段「web の直値」", step, sh)
+        want("案件の自前の段の書き方", 0, "", tool, '  stage raw "直値が無いか" node design/web/raw.mjs --self\n')
+        want("移ってから呼ぶ", 0, "", tool, 'step "x" bash -c "cd design/web && node raw.mjs"\n(cd design/web && node raw.mjs)\n')
+        want("行をまたぐ", 0, "", tool, 'step "x" \\\n  node design/web/raw.mjs\n')
+        for name, line in (("回していない", "true\n"), ("コメント", "# node design/web/raw.mjs\n"),
+                           ("報せの段", 'note "x" node design/web/raw.mjs\n'), ("文に出すだけ", "echo design/web/raw.mjs\n"),
+                           ("在るかを見るだけ", "[ -f design/web/raw.mjs ] && true\n"),
+                           ("終了コードを消す", "node design/web/raw.mjs || true\n"),
+                           ("0 で抜ける", "node design/web/raw.mjs || exit 0\n"),
+                           ("同じ名前の別の道具", "node design/other/raw.mjs\n")):
+            want(name, 1, "回していません", tool, line)
+        want("無い道具", 1, "ありません", {**tool, "web": {**ok, "かわりの道具": "design/web/none.mjs"}}, sh)
+        want("無い段", 1, "ありません", step, "true\n")
+        want("報せの段を代わりにする", 1, "落ちても検査が落ちません", step, sh.replace("step", "note"))
+        want("終了コードを消した段", 1, "落ちても検査が落ちません", step, sh.replace("--self", "|| true"))
+        want("除外している検査そのもの", 1, "そのもの", step, 'step "web の直値" python3 design/design_check.py --all\n')
+        want("別のルールで回す段", 0, "", step, 'step "web の直値" python3 design/design_check.py --rules web/rules.json --all\n')
+        want("除外している道具そのもの", 1, "そのもの", {**tool, "web": {**ok, "かわりの道具": "design/design_check.py"}}, sh)
+        job = "jobs:\n  a:\n    steps:\n      - name: web の直値\n        run: node design/web/raw.mjs\n"
+        want("CI の道具", 0, "", tool, "", job)
+        want("CI の段", 0, "", step, "", job)
+        soft = job + "        continue-on-error: true\n"
+        want("CI の、落ちても続ける段", 1, "落ちても検査が落ちません", step, "", soft)
+        want("CI の、落ちても続ける道具", 1, "回していません", tool, "", soft)
+        for name, d, word in (("理由なし", {"reviewBy": "2099-01-01"}, "why"), ("期限なし", {"why": "x"}, "reviewBy"),
+                              ("代わりなし", ok, "かわりの段"), ("期限切れ", {**ok, "reviewBy": "2020-01-01", "かわりの段": "x"}, "過ぎています"),
+                              ("日付でない", {**ok, "reviewBy": "いつか", "かわりの段": "x"}, "日付ではありません"),
+                              ("代わりが2つ", {**ok, "かわりの段": "x", "かわりが要らない理由": "y"}, "2つ以上")):
+            want(name, 1, word, {"web": d, **gen}, sh)
+        want("古い宣言", 1, "もう何も隠していません", {**tool, "old": dict(ok)}, sh)
+        want("書き方が違う", 1, "辞書で", [], sh)
+        # ファイル全体の除外（ignore_for_file）も、同じ扱い
+        put("site/c.css", "/* ignore_for_file: no-raw-hex */\n")
+        want("ファイル全体の除外", 1, "site/c.css", tool, sh)
+        want("ファイル全体の除外の宣言", 0, "site/c.css", {**tool, "site/c.css": {**ok, "かわりが要らない理由": "外部の写し"}}, sh)
+        put("site/c.css", "/* ignore_for_file: no-such */\n")
+        want("無いルールの名前", 0, "", tool, sh)
+        # 入口（--stages）まで届くこと。終了コードは、代わりが無ければ 1・確かめられなければ 2
+        import contextlib
+        import io
+        put("t.sh", sh)
+        put("g.json", {"生きている条件": {}})
+
+        def stages(decls, body=sh):
+            put("design/verify.sh", body)
+            put("design/stages.json", {_exclusions.KEY: decls})
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = check_stages(root / "t.sh", root / "design/verify.sh", None, root / "design/stages.json", root / "g.json")
+            return rc, buf.getvalue()
+        for name, decls, code, word in (("揃っている", tool, 0, "→ design/web/raw.mjs"), ("宣言なし", {}, 1, "代わりの検査が無い物")):
+            rc, out = stages(decls)
+            if rc != code or word not in out:
+                bad.append(f"入口・{name}: {rc}（期待 {code}）: {out}")
+        put("design/rules.json", "{")
+        rc, out = stages(tool)
+        if rc != 2 or "確かめられません" not in out:
+            bad.append(f"入口・壊れたルール: {rc}（期待 2）: {out}")
+        put("design/rules.json", rules)
+        # 確かめられないときは、合格にも違反にもしない
+        for name, body in (("壊れたルール", "{"), ("解けない extends", {**rules, "extends": ["none.json"]})):
+            put("design/rules.json", body)
+            try:
+                ask(tool, sh)
+                bad.append(f"{name}: 確かめられないのに答えた")
+            except _exclusions.CannotTell:
+                pass
+        (root / "design/rules.json").unlink()
+        want("ルールの無い案件", 0, "", {})
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "r.json").write_text('{"project_root": ".", "file_extensions": [".css"], "rules": []}', encoding="utf-8")
+        try:
+            _exclusions.hidden(Path(td) / "r.json")
+            bad.append("リポジトリでない所: 確かめられないのに答えた")
+        except _exclusions.CannotTell:
+            pass
+    for m in bad:
+        print(f"self-test NG: 除外の代わり: {m}")
+    return not bad
 
 
 def self_test_stages():
@@ -1965,10 +2087,32 @@ def check_stages(template, verify, ci_dir, waivers_path, gate_path, prepush=None
                             f"ありません（**代わりに何が守るかは必須**。"
                             f"無いなら「穴のまま」と書いてください）。")
 
+    # **検査から除外した物に、代わりの検査があるか**（#238・2026-12-23）
+    replaced = []
+    try:
+        decls = json.loads(waivers_path.read_text(encoding="utf-8")).get(
+            _exclusions.KEY, {}) if waivers_path and waivers_path.exists() else {}
+        bare, replaced = _exclusions.check(
+            verify.parent / "rules.json", verify, ci_dir, decls,
+            waivers_path.name if waivers_path else "stages.json", logical_lines, _norm_label)
+    except (_exclusions.CannotTell, OSError, ValueError) as e:
+        print(f"検査から除外した物を確かめられません: {e}", file=sys.stderr)
+        if errs:
+            print("\n".join(errs), file=sys.stderr)
+        return 1 if errs else 2
+
     if errs:
         print("元ファイルの段が、この案件から落ちています:", file=sys.stderr)
         print("\n".join(errs), file=sys.stderr)
+    if bare:
+        print("**検査から除外したまま、代わりの検査が無い物があります**（#238）:", file=sys.stderr)
+        print("\n".join(bare), file=sys.stderr)
+    if errs or bare:
         return 1
+    if replaced:
+        print(f"検査から除外した物（{len(replaced)} 件）の代わり:")
+        for r in replaced:
+            print(f"  - {r}")
     _na_live = sorted(c for c in na if c in live)
     for c, d in sorted(na.items()):
         if c in live:
@@ -2625,6 +2769,7 @@ def self_test():
 
     ok = self_test_stages() and ok
     ok = self_test_template_sync() and ok
+    ok = self_test_exclusions() and ok
     ok = self_test_prepush_resolve() and ok
 
     # ─── --matrix（#76）: 行列を導出する ──────────────────────────

@@ -54,7 +54,9 @@ python3 design/harness/tools/seed_check.py --rules design/rules.json --seeds des
 
 TSX/JSXでは、色・余白・角丸を構文から読みます。解析できた数は合格件数ではありません。動的値、別の.tsへの参照、未知のスプレッド、構文エラーがあれば、場所・理由・未解析件数を出して停止します。
 
-`*.module.css` を指す className（条件・配列・テンプレート・clsx などで組み立てた物も）と、部品が受けた props の className・style・スプレッドは、未解析にしません。クラスの中の値は CSS の側で、渡す値は渡す側の属性で検査するためです。CSS Modules のファイルが検査の対象に入っていないとき（`file_extensions`・`exclude_paths`・`exclude_files`・git が無視）と、そこに色・余白・角丸の直値を書いても error で止まらないときは通しません（#238）。**CSS に当たるルールが1つあるだけでは足りません。**直値の見本を当てて確かめます。
+`*.module.css` を指す className（条件・配列・テンプレート・clsx などで組み立てた物も）と、部品が受けた props の className・style・スプレッドは、未解析にしません。クラスの中の値は CSS の側で、渡す値は渡す側の属性で検査するためです。CSS Modules のファイルが検査の対象に入っていないとき（`file_extensions`・`exclude_paths`・`exclude_files`・git が無視）と、そこに色・余白・角丸の直値を書いても error で止まらないときは通しません（#238）。**CSS に当たるルールが1つあるだけでは足りません。**直値の見本を当てて確かめます。CSS の中の `ignore_for_file` でそのルールを切っているときと、**理由の無い** `harness-ignore` で直値を外しているときも通しません。理由を書いた行の除外は、TSX に直接書いた値の除外と同じ扱いで通します。
+
+`exclude_paths`・`exclude_files` で外した物には、代わりの検査の宣言が要ります（README「検査から除外したら、代わりの検査を宣言する」）。
 
 受けた props を通すのは、部品の中で書き換えていないと分かるときだけです。別の名前に取る・`style` の中身を取り出す・関数に渡すなど、読むだけと言い切れない使い方が1つでもあれば未解析にします。渡す側は、JSX の属性のほかに `createElement`・`cloneElement`・部品を関数で呼ぶ形・`defaultProps` も見ます。**見ていないのは、別のファイルで、部品を別の名前や計算した名前で扱って渡す値です**（「未検証範囲」に出ます）。
 
