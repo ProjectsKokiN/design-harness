@@ -1017,6 +1017,12 @@ def self_test():
             ck(main(["--compare-hashes", str(he), str(target)]) == 2, f"**{name}を一致と言った**")
         (Path(td) / "e.json").write_text(js({"frames": {}}), encoding="utf-8")
         ck(main(["--compare", str(Path(td) / "e.json"), str(Path(td) / "e.json")]) == 2, "**両方とも空の書き出しを一致と言った**")
+        for name, doc in (("リスト", []), ("frames がリスト", {"frames": [{"rows": ["x"]}]}), ("文字", "x"),
+                          ("行が文字でない", {"frames": {"1": {"rows": [1]}}})):
+            (Path(td) / "le.json").write_text(js(doc), encoding="utf-8")
+            for pair in (("le.json", a), (a, "le.json")):
+                ck(main(["--compare", *(str(x if isinstance(x, Path) else Path(td) / x) for x in pair)]) == 2,
+                   f"**--compare に形の違う物（{name}）を渡して 2 でない**")
         two = Path(td) / "two.json"
         two.write_text(js({"frames": {"1": {"rows": ["0|A|FRAME|1|1|0|0|fill=X"]}, "2": {"rows": ["0|B|FRAME|1|1|0|0"]}}}), encoding="utf-8")
         err = io.StringIO()
@@ -1369,7 +1375,7 @@ def main(argv=None):
     if a.compare:
         try:
             diffs, total = compare(*a.compare)
-        except (OSError, KeyError, json.JSONDecodeError) as e:
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as e:
             print(f"比べられません: {e}", file=sys.stderr)
             return 2
         if diffs:
