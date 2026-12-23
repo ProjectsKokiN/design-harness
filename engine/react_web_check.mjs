@@ -639,27 +639,74 @@ export function analyze(source, filename = 'input.tsx') {
   // --- 部品の使われ方 ---------------------------------------------------------------------------
   // **渡す書き方を並べて探さない。渡す側を見られると分かる使い方だけを認める**（2026-12-23 の監査）。`createElement` の別名・
   // `jsx()`・部品の別名・オブジェクトに入れて呼ぶ・`defineProperty` など、並べた形の外から13通りが通っていた。
+  // このファイルで宣言した名前（どこの宣言でも。import は除く）と、文字か数しか入れていない項目の名前
+  const declared = new Set(), scalar = new Set(), other = new Set();
+  const plainArg = a => ts.isStringLiteralLike(a) || ts.isNumericLiteral(a);
+  (function look(n) {
+    if ((ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionLike(n) || ts.isClassLike(n)) &&
+        n.name && ts.isIdentifier(n.name)) declared.add(n.name.text);
+    if (ts.isPropertyAssignment(n) && !ts.isComputedPropertyName(n.name)) (plainArg(n.initializer) ? scalar : other).add(n.name.text);
+    if (ts.isShorthandPropertyAssignment(n)) other.add(n.name.text);
+    if (ts.isBinaryExpression(n) && ts.isPropertyAccessExpression(n.left)) other.add(n.left.name.text);
+    ts.forEachChild(n, look);
+  })(sf);
+  const plainKey = key => scalar.has(key) && !other.has(key);
+  const local = id => !ts.isIdentifier(id) || declared.has(id.text);
   const wrapper = /^(?:(?:React\.)?(?:memo|forwardRef)|Object\.assign)$/;
   function strayUses(fn) {
-    const stray = new Set(), seen = new Set();
-    // 部品を指す名前の使い方を全部見る。どの宣言か決められない同じ名前も、この部品とみなす
-    const names = (text, node) => {
-      if (seen.has(node)) return;
-      seen.add(node);
+    const stray = new Set(), seen = new Set(), seenHeld = new Set();
+    // 部品を指す名前の使い方を全部見る。どの宣言か決められない同じ名前も、この部品とみなす。
+    // held は、部品を中に持つ物（`{ Root, Item }`・`Card.Header = …` の Card）。取り出した物も、同じ決まりで見る
+    const names = (text, node, held = false) => {
+      const done = held ? seenHeld : seen;
+      if (done.has(node)) return;
+      done.add(node);
       for (const id of references.get(text) ?? []) {
         const p = id.parent, d = resolve(id);
         if ((p.name === id && !ts.isExportSpecifier(p) && !ts.isShorthandPropertyAssignment(p)) || ts.isImportSpecifier(p)) continue;
-        if (!d || d.node === node) use(id);
+        if (!d || d.node === node) use(id, held);
       }
     };
-    const use = n => {
+    // 受け取る名前。`const M = …` と、残りをまとめない `const { Root, Item } = M`
+    const bind = (name, node, held) => {
+      if (ts.isIdentifier(name)) return names(name.text, node, held);
+      if (held && ts.isObjectBindingPattern(name) && name.elements.every(e => !e.dotDotDotToken && !e.initializer && ts.isIdentifier(e.name)))
+        return name.elements.forEach(e => { if (!plainKey((e.propertyName ?? e.name).text)) names(e.name.text, e, held); });
+      stray.add(name);
+    };
+    const root = n => { while (ts.isPropertyAccessExpression(n) || ts.isCallExpression(n)) n = n.expression; return n; };
+    // 部品を入れた表。props を一緒に入れている表は、誰がそれを部品へ渡すか追えない
+    const hold = (literal, v) => {
+      const carries = ts.isObjectLiteralExpression(literal) && literal.properties.some(q => !q.name || ts.isComputedPropertyName(q.name) ||
+        /^(?:style|className|args|props|defaultProps)$/.test(q.name.text));
+      carries ? stray.add(v) : use(literal, true);
+    };
+    const use = (n, held = false) => {
       const v = outlet(n);
       if (!v) return;
       const p = v.parent;
       if (ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p) ||
           ts.isExportAssignment(p) || ts.isExportSpecifier(p) || ts.isExpressionStatement(p) || inHookDeps(v)) return;
-      if (ts.isVariableDeclaration(p) && p.initializer === v && ts.isIdentifier(p.name) && p.parent.flags & ts.NodeFlags.Const)
-        return names(p.name.text, p);
+      if (ts.isVariableDeclaration(p) && p.initializer === v && p.parent.flags & ts.NodeFlags.Const) return bind(p.name, p, held);
+      if ((ts.isPropertyAssignment(p) && p.initializer === v && !ts.isComputedPropertyName(p.name)) || ts.isShorthandPropertyAssignment(p))
+        return hold(p.parent, v);
+      if (ts.isArrayLiteralExpression(p)) return hold(p, v);
+      // 別のファイルの部品へ渡す（`<Box as={A}/>`）。このファイルの部品なら、受け取った名前で呼べるので認めない
+      if (ts.isJsxExpression(p) && ts.isJsxAttribute(p.parent) && !local(root(p.parent.parent.parent.tagName))) return;
+      if (ts.isBinaryExpression(p) && p.right === v && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(p.left)) {
+        const to = p.left.expression, key = p.left.name.text;
+        if (/^(?:module\.)?exports(?:\.\w+)?$/.test(p.left.getText(sf))) return;
+        if (key !== 'defaultProps' && ts.isIdentifier(to)) return names(to.text, resolve(to)?.node ?? to, true);   // Card.Header = CardHeader
+      }
+      if (held && (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v) {
+        const key = ts.isPropertyAccessExpression(p) ? p.name.text : string(p.argumentExpression);
+        if (plainKey(key)) return;                      // 表の id や見出し
+        const written = ts.isBinaryExpression(p.parent) && p.parent.left === p, c = p.parent;
+        if (!(ts.isCallExpression(c) && c.expression === p)) return key === 'defaultProps' || written ? undefined : use(p, true);
+        const each = ['map', 'forEach'].includes(key) && c.arguments.length === 1 && unwrap(c.arguments[0]);
+        if (each && ts.isFunctionLike(each) && each.parameters.length === 1 && !each.parameters[0].initializer)
+          return bind(each.parameters[0].name, each.parameters[0], true);
+      }
       if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v) {
         const key = ts.isPropertyAccessExpression(p) ? p.name.text : string(p.argumentExpression);
         let top = p;
@@ -671,7 +718,14 @@ export function analyze(source, filename = 'input.tsx') {
         const f = unwrap(p.expression), text = f.getText(sf), first = p.arguments[0] === v;
         if (p.expression === v && namesComponent(v)) return;                                // A({ style: … })
         if (first && creator.test(text)) return;
-        if (first && wrapper.test(text)) return use(p);                                     // 包んだ物も、同じ部品
+        if (first && wrapper.test(text)) return use(p, held);                               // 包んだ物も、同じ部品
+        if (text === 'Object.assign' && ts.isIdentifier(p.arguments[0]) && ts.isObjectLiteralExpression(v)) {
+          names(p.arguments[0].text, resolve(p.arguments[0])?.node ?? p.arguments[0], true);
+          return use(p, true);
+        }
+        // 別のファイルの関数で包む・登録する（`observer(A)`）。ほかの引数で props を渡せる形は認めない
+        if (!held && !local(root(f)) && ts.isIdentifier(root(f)) && !['call', 'apply', 'bind'].includes(f.name?.text) &&
+            p.arguments.every(a => a === v || plainArg(a))) return use(p);
         if (ts.isPropertyAccessExpression(f) && ['map', 'flatMap', 'from'].includes(f.name.text) && namesComponent(v)) return;
       }
       stray.add(v);
