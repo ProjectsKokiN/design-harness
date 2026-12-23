@@ -350,8 +350,8 @@ def main():
 
     # 無視している CSS Modules を TSX が読んでいたら、誰も中身を見ない（#238 の抜けを作らない）。
     # TSX の解析には node が要るので、判定の関数を直に呼ぶ
-    css_conf = {"file_extensions": [".tsx", ".css"], "rules": [
-        {"id": "css", "severity": "error", "pattern": "#[0-9a-f]{6}", "extensions": [".css"]}]}
+    web = engine.load_rules(ENGINE.parent.parent / "rules" / "web.json")
+    css_conf = {**web, "file_extensions": [".tsx", ".css"]}
     for ignore, want in (("", 0), ("*.module.css\n", 1)):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -365,6 +365,30 @@ def main():
                 PASSED.append(name)
             else:
                 FAILED.append((name, [f"{len(got)} 件（期待 {want}）"], str(got)))
+
+    # CSS に当たるルールが**1つあるだけ**では、検査されているとみなさない（2026-12-23 の監査。前は止まっていた違反が通った）
+    own = {"id": "own", "severity": "error", "extensions": [".css"]}
+    italic = {**own, "pattern": r"font-style:\s*italic"}
+    everything = {**own, "pattern": r"#[0-9a-f]{3,8}|rgb\(|\d(?:px|rem)"}
+    for label, conf, want in (
+            ("共通ルールで .css も対象", css_conf, None),
+            ("file_extensions が .tsx だけ", {**web, "file_extensions": [".tsx"]}, "余白・角丸"),
+            ("file_extensions が無い", {**web, "file_extensions": []}, None),      # 空は「全部」（ルールの側の読み方と同じ）
+            ("余白に関係の無いルールだけ", {"file_extensions": [".tsx", ".css"], "rules": [italic]}, "色・余白・角丸"),
+            ("自分のルールで全部止まる", {"file_extensions": [".tsx"], "rules": [everything]}, None),
+            ("注意にとどまるルールだけ", {"file_extensions": [".tsx"], "rules": [{**everything, "severity": "warn"}]}, "色・余白・角丸"),
+            ("別の場所だけのルール", {"file_extensions": [".tsx"], "rules": [{**everything, "paths": ["other/"]}]}, "色・余白・角丸"),
+            ("角丸だけ抜けたルール", {"file_extensions": [".tsx"], "rules": [
+                {**everything, "pattern": r"^(?!.*radius).*(?:#[0-9a-f]{3,8}|rgb\(|\d(?:px|rem))"}]}, "角丸")):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "v.module.css").write_text(".a { padding: 16px; }\n", encoding="utf-8")
+            got = engine.css_module_gaps([{"from": "./v.module.css", "line": 1}], root / "v.tsx", "v.tsx", conf, root)
+            name = f"CSS Modules の中身を見ているか: {label}"
+            if (not got) if want is None else (len(got) == 1 and f"に{want}の直値を書いても止まりません" in got[0]):
+                PASSED.append(name)
+            else:
+                FAILED.append((name, [f"期待: {want}"], str(got)))
 
     # --- 発火ログ -----------------------------------------------------------
     # HARNESS_SOURCE=test では書かない（QnD: ログの77%がテストで埋まった）

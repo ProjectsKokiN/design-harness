@@ -849,6 +849,26 @@ def project_files(config, project_root):
     return files, ignored
 
 
+#: CSS Modules の側で止まるべき直値の見本。**TSX の側が見る物（色・余白・角丸）と同じ範囲**
+CSS_SAMPLES = {
+    "色": ("color: #ff0000;", "background-color: rgb(255, 0, 0);"),
+    "余白": ("padding: 16px;", "margin-top: 1rem;", "gap: 8px;"),
+    "角丸": ("border-radius: 8px;",),
+}
+
+
+def unseen_in_css(css, config, project_root) -> list:
+    """この CSS に直値を書いても止まらない種類（`CSS_SAMPLES` の名前）。
+
+    **ルールの有無ではなく、見本を当てて止まるかで決める**（2026-12-23 の監査）。CSS に当たるルールが1つでもあれば
+    よいとしていたので、`file_extensions` に `.css` が無くても、拡張子を自分で名指しする別のルールがあるだけで
+    「検査される」とみなし、余白と角丸の直値が誰にも見られないまま合格していた。
+    """
+    conf = {**config, "rules": [r for r in config.get("rules", []) if r.get("type") != "react-web"]}
+    return [kind for kind, samples in CSS_SAMPLES.items()
+            if not all(scan(".harness-sample {\n  " + s + "\n}\n", conf, css, project_root)[0] for s in samples)]
+
+
 def css_module_gaps(modules, path, where, config, project_root) -> list:
     """className が指す CSS Modules のファイルが、**この検査の対象に入っているか**（#238・2026-12-23）。
 
@@ -869,18 +889,19 @@ def css_module_gaps(modules, path, where, config, project_root) -> list:
             out.append(line + "が見つかりません。中身を検査できているか確かめられません")
             continue
         css = found[0].resolve()
-        ruled = any(r.get("type") != "react-web" and r.get("pattern")
-                    and css.suffix in (r.get("extensions") or config.get("file_extensions") or [])
-                    and (not r.get("paths") or any(s in css.as_posix() for s in r["paths"]))
-                    for r in config.get("rules", []))
         ig = ignored_by_git(project_root)
         if css.is_relative_to(project_root.resolve()) and _gitenv.in_paths(
                 css.relative_to(project_root.resolve()).as_posix(), ig):
             out.append(line + "は git が無視しているので、全体の検査で見ていません。"
                        "クラスの中の直値を誰も見ていないので、git に入れてください")
-        elif not ruled or not is_target(css, config, project_root):
+        elif not is_target(css, config, project_root):
             out.append(line + "が検査の対象に入っていません。クラスの中の直値を誰も見ていないので、"
-                       "file_extensions・exclude_paths・CSS に当たるルールを直してください")
+                       "file_extensions・exclude_paths・exclude_files を直してください")
+        else:
+            unseen = unseen_in_css(css, config, project_root)
+            if unseen:
+                out.append(line + f"に{'・'.join(unseen)}の直値を書いても止まりません。クラスの中を誰も見ていないので、"
+                           f"file_extensions に {css.suffix} を足すか、それを止める（error の）ルールを足してください")
     return out
 
 

@@ -114,6 +114,12 @@ class Improvements(unittest.TestCase):
                 r = run(**over)
                 self.assertEqual(r.returncode, 2, (over, r.stdout))
                 self.assertIn('検査の対象に入っていません', r.stderr)
+            # `.css` を対象に書いていなければ、CSS を名指しするルールがほかにあっても通さない（余白と角丸を誰も見ない）
+            css.write_text('.card { padding: 16px; border-radius: 8px; }\n', encoding='utf-8')
+            for argv in ([], ['--all']):
+                r = run(argv=argv, file_extensions=['.tsx'])
+                self.assertEqual(r.returncode, 2, (argv, r.stdout))
+                self.assertIn('余白・角丸の直値を書いても止まりません', r.stderr)
             r = run('./b.module.css')
             self.assertEqual(r.returncode, 2)
             self.assertIn('が見つかりません', r.stderr)

@@ -54,7 +54,7 @@ python3 design/harness/tools/seed_check.py --rules design/rules.json --seeds des
 
 TSX/JSXでは、色・余白・角丸を構文から読みます。解析できた数は合格件数ではありません。動的値、別の.tsへの参照、未知のスプレッド、構文エラーがあれば、場所・理由・未解析件数を出して停止します。
 
-`*.module.css` を指す className（条件・配列・テンプレート・clsx などで組み立てた物も）と、部品が受けた props の className・style・スプレッドは、未解析にしません。クラスの中の値は CSS の側で、渡す値は渡す側の属性で検査するためです。CSS Modules のファイルが検査の対象に入っていないとき（`file_extensions`・`exclude_paths`・`exclude_files`）は通しません（#238）。
+`*.module.css` を指す className（条件・配列・テンプレート・clsx などで組み立てた物も）と、部品が受けた props の className・style・スプレッドは、未解析にしません。クラスの中の値は CSS の側で、渡す値は渡す側の属性で検査するためです。CSS Modules のファイルが検査の対象に入っていないとき（`file_extensions`・`exclude_paths`・`exclude_files`・git が無視）と、そこに色・余白・角丸の直値を書いても error で止まらないときは通しません（#238）。**CSS に当たるルールが1つあるだけでは足りません。**直値の見本を当てて確かめます。
 
 意味付きTailwindクラスとトークンの対応、CSS変数の存在・用途・Figmaとの対応は、この検査では照合していません。対応表と数値照合で別に検証してください。React Native、字体・線幅など色・余白・角丸以外のReact属性は対応済みと扱いません。
 
