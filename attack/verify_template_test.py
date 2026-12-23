@@ -93,6 +93,19 @@ for part in os.environ.get("STUB_RC", "").split(";"):
             with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
                 f.write(d + "\\n")
             sys.exit(0 if d and Path(d).is_dir() else 3)
+        if v == "diskgone":                    # 違反（1）を返す。終わったとき、宣言のパスの空きは 0（空きの無い所を指す）
+            os.symlink(os.environ["STUB_EMPTY"], os.environ["STUB_LINK"])
+            sys.exit(1)
+        if v.startswith("stopserver"):         # 検査用のサーバーが途中で落ちた（コードの不具合の形）。後ろの数字を返す
+            import socket, time
+            open(os.environ["STUB_FLAG"], "w").close()
+            while True:
+                try:
+                    socket.create_connection(("127.0.0.1", int(os.environ["HARNESS_PORT"])), timeout=1).close()
+                    time.sleep(0.02)
+                except OSError:
+                    break
+            sys.exit(int(v[len("stopserver"):]))
         sys.exit(int(v))
 sys.exit(0)
 '''
@@ -170,7 +183,8 @@ def run_env(home: Path, stub="", expected=None, extra=None):
     env = {k: v for k, v in os.environ.items()
            if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
                         "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_TMP",
-                        "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG")}
+                        "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG",
+                        "HARNESS_STAGE_DEPTH")}
     # **一時フォルダの置き場は、この試験だけの物にする**（#247）。検査は始めに、置き場に残った
     # 持ち主の居ない作業フォルダを回収する。本物の置き場で回すと、並べて回したほかの試験の物や、
     # この機体に残っている本物の作業フォルダまで回収してしまう
@@ -218,7 +232,7 @@ def answers(port) -> bool:
         return False
 
 
-def wait_words(path: Path, n: int, seconds=60):
+def wait_words(path: Path, n: int, seconds=90):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         try:
@@ -231,13 +245,54 @@ def wait_words(path: Path, n: int, seconds=60):
     return []
 
 
-def wait_gone(pids, seconds=20) -> bool:
+def until(cond, seconds=30) -> bool:
+    """そうなるまで、上限つきで待つ。**待たずに見ると、機体が混んだときだけ落ちる試験になる。**"""
     end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if not any(pid_alive(p) for p in pids):
-            return True
-        time.sleep(0.1)
-    return False
+    while not cond():
+        if time.monotonic() >= end:
+            return bool(cond())
+        time.sleep(0.05)
+    return True
+
+
+def wait_gone(pids, seconds=30) -> bool:
+    return until(lambda: not any(pid_alive(p) for p in pids), seconds)
+
+
+def empty_place():
+    """空きが 0 と出る所（macOS の /dev・Linux の /proc など）。無ければ None。"""
+    for p in ("/dev", "/proc", "/sys"):
+        try:
+            if os.path.isdir(p) and shutil.disk_usage(p).free == 0:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+class Background(list):
+    """裏で始めたプロセスの一覧。**試験が途中で例外になっても**、止めてから終わる。"""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for p in self:
+            if p.poll() is None:
+                p.terminate()                  # 段を回す道具は、合図を受けると段と一時フォルダを片付けて終わる
+                try:
+                    p.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+
+
+#: 印のファイルができたら終わるサーバー（段の途中で落ちるサーバーの役）
+DYING = '''import http.server, os, sys, threading, time
+s = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler)
+threading.Thread(target=s.serve_forever, daemon=True).start()
+while not os.path.exists(sys.argv[2]):
+    time.sleep(0.02)
+'''
 
 
 #: 段の役（#248・#247）。孫を起こし、自分・孫の PID、作業フォルダ、段ごとの一時フォルダ、ポートを
@@ -323,17 +378,19 @@ def main(argv=None):
 
     ok = True
     n_checks = 0
+    ng = []
 
     def ck(cond, msg, out=""):
         nonlocal ok, n_checks
         n_checks += 1
         if not cond:
             ok = False
+            ng.append(msg)
             print(f"  NG: {msg}", file=sys.stderr)
             if out:
-                print("    " + "\n    ".join(out.strip().splitlines()[-12:]), file=sys.stderr)
+                print("    " + "\n    ".join(out.strip().splitlines()[-30:]), file=sys.stderr)
 
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, Background() as background:
         base = Path(td)
         home = base / "home"
         home.mkdir()
@@ -645,17 +702,27 @@ def main(argv=None):
         env = {k: val for k, val in os.environ.items()
                if k not in ("HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR", "HARNESS_STAGE_REPORT")}
         env.update(HARNESS_RESULT_FILE=str(outer), PYTHONDONTWRITEBYTECODE="1")
-        p = subprocess.run(
-            [sys.executable, str(HERE.parent / "tools" / "stage_run.py"), "--name", "段の健全性", "--",
-             sys.executable, str(HERE.parent / "tools" / "stage_check.py"),
-             "--verify", str(tiny), "--tools", str(real_tools)],
-            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
-        out = p.stdout + p.stderr
-        got = results(outer) if outer.is_file() else {}
-        ck(p.returncode == 0 and "stage_run" in out,
-           f"本物の stage_check.py が、段を回す道具の自己検査を通していない（rc={p.returncode}）", out)
-        ck(list(got) == ["段の健全性"] and got["段の健全性"]["status"] == "pass",
-           f"**道具の自己検査の作り物の段が、本物の控えに書かれた**: {sorted(got)}")
+        with open(base / "outer.log", "wb") as f:
+            health = subprocess.Popen(
+                [sys.executable, str(HERE.parent / "tools" / "stage_run.py"), "--name", "段の健全性", "--",
+                 sys.executable, str(HERE.parent / "tools" / "stage_check.py"),
+                 "--verify", str(tiny), "--tools", str(real_tools)], env=env, stdout=f, stderr=subprocess.STDOUT)
+        # 1分以上かかるので、下の場面と並べて回し、結果は最後に見る（使うファイルは重なっていない）
+
+        background.append(health)
+
+        def see_health():
+            try:
+                health.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                health.terminate()
+                health.wait(timeout=60)
+            out = (base / "outer.log").read_text(encoding="utf-8", errors="replace")
+            got = results(outer) if outer.is_file() else {}
+            ck(health.returncode == 0 and "stage_run" in out,
+               f"本物の stage_check.py が、段を回す道具の自己検査を通していない（rc={health.returncode}）", out)
+            ck(list(got) == ["段の健全性"] and got["段の健全性"]["status"] == "pass",
+               f"**道具の自己検査の作り物の段が、本物の控えに書かれた**: {sorted(got)}")
 
         # ══ 検査を回す環境（ポート・後始末・作業フォルダ・空き容量。#248・#247・2026-12-23）══
         py = sys.executable
@@ -703,7 +770,7 @@ def main(argv=None):
                     ports.append(r["server"]["port"])
                 run_dirs += wait_words(base / f"同時-{who}.dir", 1, seconds=1)
             ck(len(ports) == 3 and len(set(ports)) == 3, f"同時に回した検査のポートが重なった: {ports}")
-            ck(not any(answers(port) for port in ports), "同時に回したあと、検査用のサーバーが残っている")
+            ck(until(lambda: not any(answers(port) for port in ports)), "同時に回したあと、検査用のサーバーが残っている")
             ck(len(set(run_dirs)) == 3 and not any(Path(d).exists() for d in run_dirs),
                f"同時に回した検査の作業フォルダが、同じか、残っている: {run_dirs}")
 
@@ -755,9 +822,7 @@ def main(argv=None):
                 ck(gone, f"**{label}: 止めたあとに、段か、段が起こした子のプロセスが残っている**")
                 # 検査の入口だけが止められたときは、段を回す道具が入口より後まで生きて後始末をする。
                 # **後始末が終わるまで待ってから見る**（待たずに見ると、機体が重いときだけ落ちる試験になる）
-                end = time.monotonic() + 20
-                while time.monotonic() < end and (answers(port) or Path(stage_tmp).exists()):
-                    time.sleep(0.1)
+                until(lambda: not answers(port) and not Path(stage_tmp).exists())
                 ck(not answers(port), f"**{label}: 止めたあとに、検査用のサーバーが残っている**")
                 ck(not Path(stage_tmp).exists(), f"{label}: 止めたあとに、段ごとの一時フォルダが残っている")
                 text = log.read_text(encoding="utf-8", errors="replace")
@@ -766,6 +831,8 @@ def main(argv=None):
                     # 強制終了は後始末を走らせられない。**作業フォルダは残る**（次の検査が回収する）
                     ck(Path(run_dir).is_dir(), "強制終了のあと、作業フォルダが消えている（試験の前提が違う）")
                     left_run_dir = Path(run_dir)
+                    # 控えは、段を回す道具が後始末のあとに書く。入口はもう居ないので、書かれるまで待つ
+                    until(lambda: rf.exists() and results(rf).get("止められる段"))
                     r = results(rf).get("止められる段", {}) if rf.exists() else {}
                     ck(r.get("status") == "aborted" and r.get("reason") == "interrupted"
                        and r.get("signal") == "parent_gone",
@@ -803,6 +870,71 @@ def main(argv=None):
             ck(rc == 0 and "回収しました" not in out, "回収する物が無いのに、回収したと言った", out)
             shutil.rmtree(project_own)
             shutil.rmtree(in_use)
+
+            # 30b) **入口と段を回す道具の両方が強制終了され、段だけが動いているとき**、次の検査は
+            #      その作業フォルダを消さない。段が終われば回収する。書き込めないフォルダがあっても消しきる
+            out_file, log = base / "pids-both.txt", base / "止める-both.log"
+            with Variant(prj, QUICK_STAGE, f'step "動き続ける段" "$PY" "{kid}"\n'):
+                p = spawn(prj, home, log, target="quick", extra=dict(tmp_env, STUB_OUT=str(out_file)))
+                got = wait_words(out_file, 5)
+            if len(got) == 5:
+                stage_pid, grand_pid, run_dir, stage_tmp, _ = got
+                mark = json.loads((Path(stage_tmp).parent / ".harness-owner.json").read_text(encoding="utf-8"))
+                runner = mark["pid"]
+                try:
+                    # 段を回す道具を先に止める（入口が先だと、道具が気づいて段を止めてしまう）
+                    ck(runner != p.pid and [w["pid"] for w in mark.get("workers", [])] == [int(stage_pid)],
+                       f"段ごとの印に、段を回す道具と段の PID が無い: {mark}")
+                    os.kill(p.pid, signal.SIGSTOP)
+                    os.kill(runner, signal.SIGKILL)
+                    os.kill(p.pid, signal.SIGKILL)
+                    p.wait(timeout=60)
+                    ck(until(lambda: not pid_alive(runner)) and pid_alive(stage_pid),
+                       "段だけが動いている形を作れない（試験の前提が違う）")
+                    rc, out = run(prj, home, target="quick", extra=tmp_env)
+                    ck(rc == 0 and Path(stage_tmp, "big.bin").is_file(),
+                       f"**段がまだ使っている作業フォルダを、次の検査が消した**（rc={rc}）", out)
+                finally:
+                    for x in (stage_pid, grand_pid):
+                        if pid_alive(x):
+                            os.kill(int(x), signal.SIGKILL)
+                wait_gone([stage_pid, grand_pid])
+                locked = Path(run_dir) / "書き込めない"
+                locked.mkdir(parents=True, exist_ok=True)     # 上で消されていても、理由を出して先へ進む
+                (locked / "x").write_text("x", encoding="utf-8")
+                locked.chmod(0o500)
+                rc, out = run(prj, home, target="quick", extra=tmp_env)
+                ck(rc == 0 and "回収しました" in out and not Path(run_dir).exists(),
+                   f"段が終わったのに、作業フォルダを回収しないか、消しきれない（rc={rc}）", out)
+            else:
+                p.kill()
+                ck(False, "段だけが残る形: 段が始まらない", log.read_text(encoding="utf-8", errors="replace"))
+
+            # 30c) 検査が普通に終わるとき、段が書き込めないフォルダを残しても、作業フォルダを消しきる
+            lock_stage = ('step "書き込めない物を残す段" bash -c \'mkdir -p "$HARNESS_RUN_DIR/out/in" '
+                          '&& touch "$HARNESS_RUN_DIR/out/in/x" && chmod 500 "$HARNESS_RUN_DIR/out/in"\'\n')
+            with Variant(prj, QUICK_STAGE, lock_stage):
+                rc, out = run(prj, home, target="quick", extra=tmp_env)
+            ck(rc == 0 and list(tmpdir.iterdir()) == [],
+               f"書き込めないフォルダのある作業フォルダが残った（rc={rc}）: {list(tmpdir.iterdir())}", out)
+
+            # 30d) **どうしても消せない物が残っても、検査の結果は変わらない。**注意を出し、印を残し、
+            #      消せるようになったら次の検査が回収する（消せない物は、macOS の変更禁止の旗で作る）
+            if shutil.which("chflags"):
+                stuck = ('step "消せない物を残す段" bash -c \'touch "$HARNESS_RUN_DIR/stuck" '
+                         '&& chflags uchg "$HARNESS_RUN_DIR/stuck"\'\n')
+                try:
+                    with Variant(prj, QUICK_STAGE, stuck):
+                        rc, out = run(prj, home, target="quick", extra=tmp_env)
+                    left = [d for d in tmpdir.iterdir() if (d / ".harness-owner.json").is_file()]
+                    ck(rc == 0, f"**作業フォルダを消せなかっただけで、通った検査の終了コードが変わった**（rc={rc}）", out)
+                    ck("消しきれませんでした" in out and len(left) == 1,
+                       f"消しきれなかったのに、注意を出さないか、持ち主の印が残っていない: {list(tmpdir.iterdir())}", out)
+                finally:
+                    subprocess.run(["chflags", "-R", "nouchg", str(tmpdir)], check=False)
+                rc, out = run(prj, home, target="quick", extra=tmp_env)
+                ck(rc == 0 and "回収しました" in out and list(tmpdir.iterdir()) == [],
+                   f"前に消しきれなかった作業フォルダを、次の検査が回収しない（rc={rc}）", out)
         else:
             ck(False, "強制終了の場合が回らなかったので、回収を確かめられない")
 
@@ -833,6 +965,53 @@ def main(argv=None):
         ck("=== 空き容量 ===" not in out and "空き容量" in out and rc == 2,
            f"準備だけ見る入口が、段ごとの不足を並べずに止まった（rc={rc}）", out)
 
+        # 31b) **本当の違反は、環境に何があっても違反のまま**（2026-12-23 の監査）。中核の段（条件7）を
+        #      期限つきで宣言し、本物の not_yet_check.py で関門まで通す。違反（1）が中断（2）に変わると、
+        #      宣言が「確かめられなかった」と読んで、全体が 0 になる
+        core = re.search(r'step "(実装網羅（条件7[^"]*)"', TEMPLATE.read_text(encoding="utf-8")).group(1)
+        nyc = prj / "design" / "harness" / "tools" / "not_yet_check.py"
+        nyc_stub = nyc.read_text(encoding="utf-8")
+        v = prj / "design" / "verify.sh"
+        orig = v.read_text(encoding="utf-8")
+        pin = orig.index('if [ -e design/harness/.git ]; then')
+        pin_end = orig.index('# 報せ。**走らせるが落とさない**')
+        conf_file = prj / "design" / "stages.json"
+        flag, link, dying = base / "server.flag", base / "空きの宣言の先", base / "dying.py"
+        dying.write_text(DYING, encoding="utf-8")
+        server_line = f'with_server "\\"$PY\\" \\"{dying}\\" @PORT@ \\"{flag}\\""\n'
+        try:
+            shutil.copy(HERE.parent / "tools" / "not_yet_check.py", nyc)
+            v.write_text(orig[:pin] + orig[pin_end:], encoding="utf-8")   # ピンの段は別の試験が見る
+            conf_file.write_text(json.dumps({"まだ測れない": {core: {
+                "why": "部品の実装がまだ0件です（試験の宣言）", "reviewBy": "2999-12-31"}}}, ensure_ascii=False),
+                encoding="utf-8")
+            empty = empty_place()
+            cases = [("違反（環境は普通）", "", "1", 1, "fail"),
+                     ("確かめられなかった（環境は普通）", "", "2", 0, "not_run"),
+                     ("違反・サーバーが途中で落ちた", server_line, "stopserver1", 1, "fail"),
+                     ("確かめられなかった・サーバーが途中で落ちた", server_line, "stopserver2", 0, "aborted"),
+                     ("段は 0・サーバーが途中で落ちた", server_line, "stopserver0", 0, "aborted")]
+            if empty:
+                cases.append(("違反・空きが宣言を下回った", f'min_free "1@{link}"\n', "diskgone", 1, "fail"))
+            else:
+                print("  （空きが 0 と出る所が無い機体なので、空きの場合は stage_run.py の自己検査だけで見ます）")
+            for label, line, code, want, status in cases:
+                flag.unlink(missing_ok=True)
+                link.unlink(missing_ok=True)
+                with Variant(prj, core, line):
+                    rc, out = run(prj, home, stub=f"impl_coverage_check={code}",
+                                  extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res), STUB_FLAG=str(flag),
+                                             STUB_LINK=str(link), STUB_EMPTY=str(empty)))
+                r = results(res).get(core, {})
+                ck(rc == want and r.get("status") == status,
+                   f"**{label}: 宣言のある中核の段の扱いが違う**（全体 {rc}・{want} のはず / {r}）", out)
+                if status == "fail" and line:
+                    ck(r.get("env_notes") and "添え書き" in out, f"{label}: 環境の話を添え書きにしていない: {r}", out)
+        finally:
+            nyc.write_text(nyc_stub, encoding="utf-8")
+            v.write_text(orig, encoding="utf-8")
+            conf_file.unlink(missing_ok=True)
+
         # 32) 環境を見る道具が無い（submodule が古い）のに空きを宣言していたら、確かめられないので通さない
         tool = prj / "design" / "harness" / "tools" / "stage_env.py"
         moved = base / "stage_env.py.bak"
@@ -862,8 +1041,13 @@ def main(argv=None):
            f"作業フォルダを作れないのに、段を回したか、環境の問題として止まらない（rc={rc}）", out)
         ck(list(tmpdir.iterdir()) == [],
            f"試験のあと、一時フォルダに物が残っている: {[x.name for x in tmpdir.iterdir()]}")
+        see_health()
 
-    print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else "NG")
+    print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else f"NG（{n_checks} 件中 {len(ng)} 件）")
+    # **落ちた理由は、最後の行のあとにもう一度出す**（2026-12-23）。標準エラーを捨てて回す呼び方だと、
+    # 「NG」としか残らず、たまに落ちたときに何が落ちたか分からなかった
+    for msg in ng:
+        print(f"  NG: {msg}")
     return 0 if ok else 1
 
 

@@ -150,7 +150,7 @@ def why_of(d):
                              f'{sr.stage_env.fmt_size(f["need"])}（{f.get("path")}）')
             else:
                 items.append(f'空きを測れません（{f.get("path")}）')
-        head = '回していません。' if reason == 'disk_low' else '落ちたあとに測りました。'
+        head = '回していません。' if reason == 'disk_low' else '段が終わったあとに測りました。'
         return head + ' / '.join(items) if items else sr.REASON_JA[reason]
     if reason == 'env_reported':
         return ' / '.join(d.get('aborts') or []) or '理由が書かれていません'
@@ -159,9 +159,10 @@ def why_of(d):
         return ('回していません。ほかの検査が同じポートを使っています'
                 + (f'（{tries} 回試しました）' if tries else ''))
     if reason == 'server_died':
-        return '落ちたとき、検査用のサーバーが止まっていました（不合格には数えません）'
+        return sr.LOST_JA.get(d.get('server_lost'), '検査用のサーバーが途中で止まりました') + '（段の結果は当てになりません）'
     if reason == 'violation':
-        return f'終了コード {d.get("exit_code")}'
+        notes = d.get('env_notes') or []
+        return f'終了コード {d.get("exit_code")}' + (f'（環境の添え書き: {" / ".join(notes)}）' if notes else '')
     if d.get('detail'):
         return str(d['detail'])
     return sr.REASON_JA.get(reason, str(reason))
@@ -349,7 +350,7 @@ def self_test() -> int:
                 free=[{'path': '/tmp/x', 'need': 2 * 1024 ** 3, 'free': 117 * 1024 ** 2}]),
             rec('書き出し', 'aborted', 'disk_full', 2, free=[{'path': '/tmp/y', 'need': 5, 'free': None}]),
             rec('表示の点検', 'aborted', 'port_conflict', 2, server={'tries': 3}),
-            rec('操作の点検', 'aborted', 'server_died', 2),
+            rec('操作の点検', 'aborted', 'server_died', 2, server_lost='replaced'),
             rec('大きな書き出し', 'aborted', 'env_reported', 2, aborts=['容量が尽きた']),
             rec('知らない中断', 'aborted', '知らない理由', 2),
             rec('動きの点検', 'not_run', 'server_failed', 2),
@@ -363,7 +364,7 @@ def self_test() -> int:
                      '中断（環境不足（空き容量が足りない））: 1 件', '空き 117.0MB / 必要 2.0GB（/tmp/x）',
                      '中断（環境不足（空き容量が尽きた））: 1 件', '空きを測れません（/tmp/y）',
                      '中断（環境の衝突（ポート））: 1 件', '3 回試しました',
-                     '中断（環境の衝突（検査用のサーバーが途中で止まった））: 1 件',
+                     '中断（環境の衝突（検査用のサーバーが途中で止まった））: 1 件', 'ほかの誰かが答えていました',
                      '中断（段が環境の理由で止めたと書いた）: 1 件', '容量が尽きた',
                      '中断（理由の控えなし）: 1 件', '未実施（検査用のサーバーが起きない）: 1 件',
                      '未実施（検査用のサーバーが答えない）: 1 件', '未実施（理由の控えなし）: 1 件'):
@@ -376,6 +377,11 @@ def self_test() -> int:
         put(ok_rec, miss, fail_rec)
         rc, out = run(['--summary'])
         check(rc == 1 and '不合格（確かめて違反）: 1 件' in out, f'不合格があるのに 1 でない: {rc}')
+        check('添え書き' not in out, '環境の話が無い不合格に、添え書きを出した')
+        put(ok_rec, dict(fail_rec, env_notes=['検査用のサーバーが止まっていました']))
+        rc, out = run(['--summary'])
+        check(rc == 1 and '不合格 1' in out and '環境の添え書き: 検査用のサーバーが止まっていました' in out,
+              f'不合格の、環境の添え書きを出していないか、不合格に数えていない: {rc}\n' + out)
 
         # 申告の書き間違い（読めない行）は未実施。何と書いてあったかを出す
         put(ok_rec, badrep)
