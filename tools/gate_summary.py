@@ -93,17 +93,21 @@ def read_gate(path: Path):
 
 
 def declared(conf_path: Path | None):
-    """「まだ測れない」の宣言。**読めなければ None**（0 件と区別する）。
+    """(「まだ測れない」の宣言, 読めなかった理由)。**読めなければ宣言は None**（0 件と区別する）。
 
     `conf_path` が None なら宣言ファイルを持たない案件なので、空の辞書を返す。
     関門と同じ読み方なので、宣言の形が違う（辞書でない）ときも「読めない」になる。
     """
     if conf_path is None:
-        return {}
+        return {}, ""
     try:
-        return _ny.load(conf_path)
-    except (OSError, ValueError, AttributeError):
-        return None
+        return _ny.load(conf_path), ""
+    except json.JSONDecodeError as e:
+        return None, f"JSON として壊れています: {e}"
+    except OSError as e:
+        return None, f"ファイルが無いか、開けません: {e.strerror or e}"
+    except ValueError as e:                     # 形が違う。どこが違うかは load が言う
+        return None, str(e)
 
 
 def read_details(path: Path | None):
@@ -180,9 +184,9 @@ def main(argv=None, today=None, root=None) -> int:
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
-    decl = declared(a.config)
+    decl, why = declared(a.config)
     if decl is None:
-        print(f"宣言ファイルを読めません: {a.config}（無いか、JSON として壊れています）\n"
+        print(f"宣言ファイルを読めません: {a.config} — {why}\n"
               f"  「まだ測れない」の宣言を読めないので、どの段が宣言で覆われているかを言えません。"
               f"**0 件として読むと、言うことが間違います**", file=sys.stderr)
         return 2
@@ -323,9 +327,33 @@ def _test_same_as_gate(tmp: Path) -> bool:
     tail = both(f"{impl}\t2\n部品（条件7: もう1つの段）\t1")[2].split("保証していないもの")[-1]
     if "確かめられなかった" not in tail or "確かめて違反" not in tail.split("**「")[0]:
         ng.append("同じ条件の2つ目の段が落ちたことを、まとめに出さない")
-    conf.write_text(json.dumps({KEY: [impl]}, ensure_ascii=False), encoding="utf-8")
-    if both(impl + "\t2")[:2] != (2, 2):
-        ng.append("宣言の形が違う（辞書でない）とき、関門は止まるのに要約は読めたことにした")
+    # **段と判定の組がずれないか。**通過した段を間に挟み、宣言の有無も変えて、1段ずつ名指しで見る
+    conf.write_text(json.dumps({KEY: {impl: good}}, ensure_ascii=False), encoding="utf-8")
+    out = both("\n".join([f"{fresh}\t1", "禁止パターン（全量・条件1）\t0", "アプリアイコン\t1", f"{impl}\t2",
+                          f"{repro}\t127", "見本と検査（条件8・条件9）\t2"]))[2]
+    for cond, want in (("4", "確かめて違反**（宣言では覆えない）"), ("1", "測って合格"), ("7", "確かめられなかった（宣言あり）"),
+                       ("5", "異常な終わり方（終了コード 127）**（宣言では覆えない）"), ("8", "確かめられなかった（**宣言なし**）"),
+                       ("9", "確かめられなかった（**宣言なし**）")):     # 8 と 9 は1つの段。両方に出す
+        lines = [x for x in out.splitlines() if x.startswith(f"  条件{cond} ")]
+        if len(lines) != 1 or want not in lines[0]:
+            ng.append(f"**落ちた段が並ぶと、条件{cond} に違う段の結果を言う**（{want} のはず）: {lines}")
+    conf.write_text(json.dumps({KEY: {impl: {**good, "why": 5}}}, ensure_ascii=False), encoding="utf-8")
+    gate, rc, out = both(f"{impl}\t2\n{fresh}\t0")
+    if gate == 0 or rc != 0 or "効いていない: why が文ではない" not in out or "測って合格" not in out:
+        ng.append(f"why が数だと、要約が出ない（要約 {rc}・関門 {gate}）")
+
+    # 読めない理由を取り違えない（無い・壊れている・形が違う）
+    for label, text, want in (("宣言の欄が辞書でない", json.dumps({KEY: [impl]}, ensure_ascii=False), "辞書で書いて"),
+                              ("一番外側が辞書でない", "[]", "一番外側は辞書で"),
+                              ("壊れた JSON", "{こわれた", "JSON として壊れています"), ("無い", None, "無いか")):
+        conf.unlink(missing_ok=True) if text is None else conf.write_text(text, encoding="utf-8")
+        if both(impl + "\t2")[:2] != (2, 2):
+            ng.append(f"{label}とき、関門は止まるのに要約は読めたことにした")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            main(["--gate-file", str(lst), "--config", str(conf)], today, repo)
+        if want not in err.getvalue() or ("JSON として" in err.getvalue()) != (label == "壊れた JSON"):
+            ng.append(f"{label}ときの案内が合っていない: {err.getvalue().splitlines()[:1]}")
     for x in ng[:12]:
         print(f"self-test NG: {x}")
     if len(ng) > 12:

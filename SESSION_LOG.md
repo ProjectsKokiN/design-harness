@@ -8,6 +8,30 @@
 
 ---
 
+## 2026-12-23（MacBook Air）自己試験が、案件の本物のリポジトリを変える問題の直し
+
+### 作業概要
+
+git は worktree からの push で、フックに `GIT_DIR` などを渡します。自己試験の git がそれに従い、一時フォルダではなく案件の本物のリポジトリに commit・設定・push を入れていました（下の項目の 999d259 の監査で見つかりました。枝に余計な commit が増え、`core.bare` が true になります）。
+
+- `tools/_gitenv.py` を足し、git を使う自己試験の始めで、リポジトリの場所を変える `GIT_` の変数をプロセスごと外すようにしました。**本番の動きでは外しません**
+- 数え直した結果: 外のリポジトリを変えた道具は、今回足した `gate_summary` のほかに 14 本（`artifact_provenance`・`ci_path_check`・`figma_freshness`・`handoff_check`・`hook_check`・`inbox_tool`・`machine_scope`・`not_yet_check`・`pin_check`・`privacy_check`・`session_scope_check`・`shared_check`・`situations_check`・`stage_check`）。`deploy_check` は変えませんが、自己試験が落ちました。16 本とも直しました。`attack/` の試験のうち git を使う2本にも入れました
+- `stage_check.py` が自己試験を起こすときも外します。ここだけでは、道具を直接呼んだときに守れません。案件が自分で書いた道具のために、両方に入れました
+- `attack/selftest_git_env_test.py` を足し、CI に入れました。変数を2通りで渡して、自己試験を持つ全部の道具（76 本）を回し、捨てのリポジトリの全部のファイルが変わらないこと・通ること・時間内に終わることを見ます。守りの無い見本を毎回混ぜて、この試験の空振りも見ます
+- 監査の小さい指摘: 宣言の why が数などのとき、例外で止まらず「why が文ではない」と言い、要約も出します（関門が止めるのは前と同じで、終了コードは 2 から 1 になります）。宣言ファイルを読めない理由を、無い・壊れている・形が違うに分けて言います。落ちた段が並んだときに段と判定の組がずれないか、などの試験を足しました
+
+### 戻したもの
+
+無し。
+
+### 途中・引き継ぎ
+
+GitHub への push・PR・Issue の更新はしていません。Windows では確かめていません。
+
+**残っている所（本番の側・前からある）**: 雛形の「ハーネスの中身」の段は `git -C design/harness rev-parse HEAD` を呼びます。`GIT_DIR` があると、submodule ではなく案件の HEAD が返ります（捨てのリポジトリで確かめました）。worktree からの push では、中身が合っていてもこの段が落ちる見込みです。submodule の中を見る道具（`pin_check` など）も同じ形です。
+
+---
+
 ## 2026-12-23（MacBook Air）関門の要約の文を、実際の判定に合わせる（#135・#134 の続き）
 
 ### 作業概要

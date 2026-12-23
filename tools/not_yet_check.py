@@ -153,6 +153,8 @@ def parse_failed(lines):
 
 def load(conf_path: Path):
     data = json.loads(conf_path.read_text(encoding="utf-8", errors="replace"))
+    if not isinstance(data, dict):
+        raise ValueError(f"ファイルの一番外側は辞書で書いてください（いまは {type(data).__name__}）")
     decl = data.get(KEY)
     if decl is None:
         return {}
@@ -301,6 +303,9 @@ def judge(failed, decl, conf_path: Path | None, today: dt.date, root=None) -> li
         if missing:
             invalid(f"{'と'.join(missing)} が無い", f"  **{'と'.join(missing)} がありません**: {key}")
             continue
+        if not isinstance(v["why"], (str, list)):      # 数などは、理由を読む所で例外になり、要約まで消えていた
+            invalid("why が文ではない", f"  why が文ではありません（理由を文で書いてください）: {key} → {v['why']!r}")
+            continue
         try:
             due = dt.date.fromisoformat(str(v["reviewBy"]).strip())
         except ValueError:
@@ -428,6 +433,13 @@ def self_test() -> int:
                 bad.append(f"中核が {label} のとき、異常な終わり方だと言っていない（違反と言い切っている）")
             if "違反を 1 以外の番号で知らせる" not in out:
                 bad.append(f"中核が {label} のとき、違反を 1 以外で知らせる道具かもしれないと言っていない")
+        out = go([core, "鮮度（条件4: 本体）\t2"], {core: good, "鮮度（条件4: 本体）": good})[1]
+        if "1 件は終了コードが控えられていません" not in out:
+            bad.append("終了コードの控えが無い段があるのに、件数を言っていない")
+        for label, why in (("数", 5), ("真偽", True), ("空の値", None), ("辞書", {"a": 1})):
+            rc, out = go([core + "\t2"], {core: {**good, "why": why}})
+            case(f"why が{label}なら通さない（例外で止まらずに、理由を言う）",
+                 (rc, "why が文ではありません" in out), (1, True))
         case("中核でない段は 3 でも宣言で覆える（1 と同じ扱い）",
              go(["アプリアイコン\t3"], {"アプリアイコン": good})[0], 0)
         case("中核でない段は 1 でも宣言で覆える",
@@ -451,6 +463,8 @@ def self_test() -> int:
         case("1つでも覆えなければ通さない",
              go(["実装網羅", "別の段"], {"実装網羅": good})[0], 1)
         case("落ちた段が無ければ 2", go([], {})[0], 2)
+        cf.write_text("[]", encoding="utf-8")
+        case("宣言ファイルの一番外側が辞書でなければ 2", run(sf, cf, today), 2)
 
         # ── **Figma の作り直し中は、無関係な push だけ条件4・7 を通す**（#147）──────
         import subprocess as _sp
