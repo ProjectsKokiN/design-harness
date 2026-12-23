@@ -89,6 +89,13 @@ for part in os.environ.get("STUB_RC", "").split(";"):
             with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
                 f.write(src)
             sys.exit(0)
+        if v == "through":                     # `--` の後ろのコマンドを本当に回す（machine_scope の --owns の形）
+            import subprocess
+            sys.exit(subprocess.run(sys.argv[sys.argv.index("--") + 1:]).returncode if "--" in sys.argv else 0)
+        if v.startswith("args"):               # 渡された引数を書き残す（後ろの数字を返す）
+            with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
+                f.write(" ".join([Path(sys.argv[0]).stem, *sys.argv[1:]]) + "\\n")
+            sys.exit(int(v[4:]))
         if v == "rundir":                      # 作業フォルダを書き残す段（#175）
             d = os.environ.get("HARNESS_RUN_DIR", "")
             with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
@@ -1118,6 +1125,39 @@ def main(argv=None):
             ck(rc == want and "無効:" in out and "made.txt" in out
                and "どの版の結果とも言えません" in out.strip().splitlines()[-1],
                f"途中で対象が変わったのに言わないか、終了コードが変わった（rc={rc}・期待 {want}）", out)
+
+        # 34b) **鍵が無ければ、直接読み取りの結果で決まる**（#205）。台帳は、宣言があるときだけ回す（#206）
+        fresh_stage = "鮮度（条件4: Figma 本体 → 書き出し。design/ の担当機のみ）"
+        ledger_stage = "画面の台帳（確定・退役の区画と、残っている参照）"
+        said = base / "args.txt"
+        for token, code, want in (("", 2, "aborted|not_run|blocked"), ("", 1, "fail"), ("", 0, "pass")):
+            said.write_text("", encoding="utf-8")
+            res = base / "direct.jsonl"
+            res.unlink(missing_ok=True)
+            rc, out = run(prj, home, stub=f"machine_scope=through;figma_freshness=args{code}",
+                          extra=dict(tmp_env, FIGMA_TOKEN=token, STUB_OUT=str(said), HARNESS_RESULT_FILE=str(res)))
+            st = results(res).get(fresh_stage, {}).get("status")
+            ck("figma_freshness --config design/figma-freshness.json --direct" in said.read_text(encoding="utf-8")
+               and (st == want or (code == 2 and st not in ("pass", "fail", None))) and (rc == 0) == (code == 0),
+               f"鍵が無いとき、直接読み取りの結果（{code}）が段に届かない（rc={rc}・{st}）", out)
+            ck("画面の台帳 ===\n**見ていません**" in out, "台帳が無いのに、見ていないと言わない", out)
+        (prj / "design" / "figma-freshness.json").write_text("{}", encoding="utf-8")
+        plain = v.read_text(encoding="utf-8")
+        on = re.sub(r'^# (step "画面の台帳.*\\\n)# (.*\\\n)# (.*\n)', r"\1\2\3", plain, flags=re.M)
+        ck(on != plain, "雛形に、# を外せば動く台帳の段が無い")
+        v.write_text(on, encoding="utf-8")
+        said.write_text("", encoding="utf-8")
+        res.unlink(missing_ok=True)
+        rc, out = run(prj, home, stub="machine_scope=through;screen_ledger=args1;figma_direct=args2",
+                      extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said), HARNESS_RESULT_FILE=str(res)))
+        lines = said.read_text(encoding="utf-8")
+        ck(rc == 1 and results(res).get(ledger_stage, {}).get("status") == "fail"
+           and "screen_ledger check --config design/screen-ledger.json" in lines, f"台帳の食い違いで落ちない（rc={rc}）", out)
+        ck("figma_direct status --config design/figma-freshness.json" in lines and "写しの状態を読めませんでした" in out
+           and lines.index("figma_direct status") < lines.index("screen_ledger check"), "写しが古いかもしれないことを、先に言わない", out)
+        ck("**見ていません**（台帳の段" not in out, "台帳の段が有効なのに、見ていないと言った", out)
+        (prj / "design" / "figma-freshness.json").unlink()
+        v.write_text(plain, encoding="utf-8")
 
         # 35) **写しで回す**（#225・#248）。走っている間に元を書き換えても組み直しても、結果は単独と同じ。
         #     比べるため、作業ツリーでじかに回した物も並べる（こちらは途中の書き換えを読む）

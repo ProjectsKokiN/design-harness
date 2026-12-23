@@ -280,6 +280,16 @@ elif [ -n "${HARNESS_MIN_FREE:-}" ]; then
   exit 2
 fi
 
+# --- Figma の写しが古いかもしれないことを、落ちる前に言う（#205・2026-12-23）------
+# 鍵を使わない案件では、写しが古いことに、いちばん後ろの段が落ちて初めて気づいていました（同じ止まり方が5回）。
+# **Figma は読まず、最後に確かめた日だけを言います。**合否は「鮮度」の段が決めます。
+FRESHNESS_CONFIG="${HARNESS_FRESHNESS_CONFIG:-design/figma-freshness.json}"   # 置き場が違う案件は、ここを書き換える
+if [ -z "${FIGMA_TOKEN:-}" ] && [ -f "$FRESHNESS_CONFIG" ] && [ -f "$HARNESS/tools/figma_direct.py" ]; then
+  "$PY" "$HARNESS/tools/figma_direct.py" status --config "$FRESHNESS_CONFIG" \
+    || echo "注意: Figma の写しの状態を読めませんでした。合否は「鮮度」の段で確かめます。" >&2
+  echo
+fi
+
 # --- 検査の対象を控える（#244・2026-12-23）-----------------------------------
 # **始めに commit と未コミットの分のハッシュを控え、最後に同じかを見ます。**途中で誰かが直すか
 # 組み直すと、段ごとに違う版を測ることになり、どの版の結果とも言えなくなるためです。
@@ -701,13 +711,26 @@ step "鮮度（条件4: Figma 本体 → 書き出し。design/ の担当機の�
   "$PY" "$HARNESS/tools/machine_scope.py" --config design/machine-scope.json \
     --owns design/ -- bash -c '
       if [ -z "${FIGMA_TOKEN:-}" ]; then
-        echo "FIGMA_TOKEN がありません。鮮度を確認せずに通すことはしません。" >&2
-        echo "  source ~/.claude/.env を実行してから再実行してください。" >&2
-        # 鮮度を「確かめられなかった」ので 2。1 は「確かめたうえで違反」に取っておく
-        # （規約22 の実装の目安。道具側 tools/figma_freshness.py:103-108 は既に 2）
-        exit 2
+        # **鍵が無ければ、直接読み取り（use_figma）の結果で確かめます**（#205・2026-12-23）。
+        # 読み取りが無い・足りない・古いなら 2（確かめられなかった）。鮮度を見ずに通すことはしません。
+        # 1 は「確かめたうえで違反」に取っておきます
+        echo "FIGMA_TOKEN がありません。直接読み取り（figma_direct.py）の結果で確かめます。" >&2
+        echo "  鍵を使う案件なら、source ~/.claude/.env を実行してから再実行してください。" >&2
+        exec '"$PY"' '"$HARNESS/tools/figma_freshness.py"' --config '"$FRESHNESS_CONFIG"' --direct
       fi
       '"$PY"' design/figma_freshness.py'
+
+# **画面の台帳**（#206・2026-12-23）。画面の ID ごとの所属（確定・未確定・退役の区画）と、残っている参照を照らす。
+# **台帳（design/screen-ledger.json）を作ったら、次の3行の頭の # を外します。**`if` で囲むと、台帳の無い案件で
+# 「この回に呼ばれなかった段」になって落ちるので、外す形にしています。
+# step "画面の台帳（確定・退役の区画と、残っている参照）" \
+#   "$PY" "$HARNESS/tools/machine_scope.py" --config design/machine-scope.json --owns design/ -- \
+#   "$PY" "$HARNESS/tools/screen_ledger.py" check --config design/screen-ledger.json
+if ! grep -q '^step "画面の台帳' "$HARNESS_VERIFY_SELF"; then
+  echo "=== 画面の台帳 ==="
+  echo "**見ていません**（台帳の段を有効にしていません）。画面の移動・退役に、設定や依頼が追いついているかは分かりません。"
+  echo
+fi
 
 # 上で飛ばした穴を塞ぐ対の検査。担当外と宣言した機体が担当外のパスを
 # 変えていたら落とす（Windows が design/ を触っていたら、ここで止まる）
