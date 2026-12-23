@@ -52,12 +52,15 @@ export HARNESS_RUN_DIR
 # 読めます）。入れていなければ、検査の作業フォルダに作り、終わったら消します。
 if [ -z "${HARNESS_RESULT_FILE:-}" ] || ! : > "$HARNESS_RESULT_FILE" 2>/dev/null; then
   if [ -n "${HARNESS_RESULT_FILE:-}" ]; then
-    echo "注意: 段の結果の控え（$HARNESS_RESULT_FILE）に書けません。作業フォルダに控えます。" >&2
+    echo "注意: 段の結果の控え（${HARNESS_RESULT_FILE}）に書けません。作業フォルダに控えます。" >&2
   fi
   HARNESS_RESULT_FILE="$HARNESS_RUN_DIR/stage-results.jsonl"
   : > "$HARNESS_RESULT_FILE"
 fi
 export HARNESS_RESULT_FILE
+# **変数名のすぐ後ろに全角の字を書かない（`${名前}` と書く）**。macOS の bash 3.2 は、UTF-8 の
+# locale だと全角の閉じかっこまでを変数名と読み、`set -u` で「unbound variable」と止まります
+# （2026-12-23 の監査で実測。上の「書けません」の行と、検査エンジンが無いときの案内の2か所）
 trap 'rm -f "$FAILED_LIST" "$EXPECTED_LIST" "$EXPECTED_OK_LIST" "$GATE_LIST"; rm -rf "$HARNESS_RUN_DIR"' EXIT
 
 # **段は時間切れつきで回す**（#174・2026-11-03）。止まった段は「確かめられなかった（2）」。
@@ -77,6 +80,8 @@ trap 'rm -f "$FAILED_LIST" "$EXPECTED_LIST" "$EXPECTED_OK_LIST" "$GATE_LIST"; rm
 # **段の中で `[ -d ... ] || { echo 飛ばします; exit 0; }` と書かないでください。**
 # 通った段と見分けがつかなくなります（#240）。段の一部だけ確かめられないときは、段の中から
 # `printf 'not_run\t理由\n' >> "$HARNESS_STAGE_REPORT"` と書けば、終了コード 0 でも未実施になります。
+# **形は `not_run<タブ>理由` だけです。**echo で `\t` と書いた行・空白で区切った行・大文字・理由だけの行は
+# 読めない行として未実施にし、何と書いてあったかを出します（黙って通過にしません）。
 _STAGE_OPTS=()
 needs() {  # needs <種類> <値> [直し方]
   _STAGE_OPTS+=(--needs "$1:$2${3:+::$3}")
@@ -408,7 +413,7 @@ if ! command -v "$PY" >/dev/null 2>&1; then
   exit 1
 fi
 if [ ! -f "$HARNESS/engine/design_check.py" ]; then
-  echo "検査エンジンがありません（$HARNESS）。" >&2
+  echo "検査エンジンがありません（${HARNESS}）。" >&2
   echo "  **準備不足です（検査の失敗ではありません）。**次を打ってから回してください:" >&2
   echo "  git submodule update --init --recursive" >&2
   exit 1

@@ -65,6 +65,10 @@ for part in os.environ.get("STUB_RC", "").split(";"):
             with open(os.environ["HARNESS_STAGE_REPORT"], "a", encoding="utf-8") as f:
                 f.write("not_run\\t原本の PDF がありません\\n")
             sys.exit(0)
+        if v == "badreport":                   # 申告を書き間違える段（大文字。読める形は not_run<タブ>理由 だけ）
+            with open(os.environ["HARNESS_STAGE_REPORT"], "a", encoding="utf-8") as f:
+                f.write("NOT_RUN\\t原本の PDF がありません\\n")
+            sys.exit(0)
         if v == "dumpfailed":                  # 渡された「落ちた段の一覧」を書き残す（not_yet_check の作り物）
             a = sys.argv
             src = Path(a[a.index("--stages-file") + 1]).read_text(encoding="utf-8")
@@ -78,6 +82,26 @@ for part in os.environ.get("STUB_RC", "").split(";"):
             sys.exit(0 if d and Path(d).is_dir() else 3)
         sys.exit(int(v))
 sys.exit(0)
+'''
+
+#: 段の結果をまとめる道具の前に置く作り物。`STUB_RESULT_FAIL` に書いた入口（mark-uncalled・
+#: failed-list）だけを 2 で落とし、ほかは本物に渡す（まとめる道具が落ちたときの出口を試す）
+RESULT_WRAPPER = '''import os, runpy, sys
+from pathlib import Path
+fail = os.environ.get("STUB_RESULT_FAIL")
+if fail and ("--" + fail) in sys.argv:
+    sys.exit(2)
+sys.argv[0] = str(Path(__file__).with_name("stage_result_real.py"))
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+
+#: 本物の stage_check.py に見せる、身代わりの stage_check.py（自己検査を持つだけ）
+CHECK_STANDIN = '''import sys
+def self_test():
+    print("self-test: OK")
+    return 0
+if __name__ == "__main__":
+    sys.exit(self_test())
 '''
 
 QUICK_STAGE = "設定の書式（鍵と型。走査対象が0件でも回る）"   # quick の出口より前の段
@@ -437,6 +461,87 @@ def main(argv=None):
            f"まとめる道具が無いのに通した（rc={rc}）", out)
         v.write_text(orig, encoding="utf-8")
         tool.write_text(saved, encoding="utf-8")
+
+        # ══ 監査（2026-12-23）で見つかった抜け ═══════════════════════════════════
+        # 24) **申告の書き間違いを、黙って通過にしない**（大文字で書いた段）
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=badreport", extra=keep)
+        r = results(res)
+        ck(rc == 1 and r[QUICK_STAGE]["status"] == "not_run" and r[QUICK_STAGE]["reason"] == "bad_report",
+           f"**申告を書き間違えた段を、終了コード 0 のまま通した**（rc={rc}）: {r[QUICK_STAGE]}", out)
+        ck("読めない行が 1 行" in out and "NOT_RUN" in out
+           and "未実施（段の申告に読めない行がある）: 1 件" in out,
+           "申告のどこが読めないかを出さない", out)
+
+        # 25) **bash 3.2 と UTF-8 の locale で、「unbound variable」で止まらない**。
+        #     変数名のすぐ後ろが全角の字だと、macOS の bash 3.2 はそこまでを変数名と読む
+        src = TEMPLATE.read_text(encoding="utf-8")
+        glued = [f"{i} 行目: {l.strip()[:70]}" for i, l in enumerate(src.splitlines(), 1)
+                 if re.search(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", l)]
+        ck(not glued, "元ファイルに、変数名のすぐ後ろが全角の字の行がある（${名前} と書く）:\n    "
+           + "\n    ".join(glued))
+        utf8 = {"LANG": "ja_JP.UTF-8", "LC_ALL": "ja_JP.UTF-8"}
+        not_a_file = base / "控えの置き場がフォルダ"
+        not_a_file.mkdir()
+        rc, out = run(prj, home, target="quick", extra=dict(utf8, HARNESS_RESULT_FILE=str(not_a_file)))
+        ck(rc == 0 and "作業フォルダに控えます" in out and "unbound variable" not in out,
+           f"控えに書けないとき、UTF-8 の locale で止まった（rc={rc}）", out)
+        engine = prj / "design" / "harness" / "engine" / "design_check.py"
+        engine_src = engine.read_text(encoding="utf-8")
+        engine.unlink()
+        rc, out = run(prj, home, target="quick", extra=utf8)
+        engine.write_text(engine_src, encoding="utf-8")
+        ck(rc == 1 and "準備不足です" in out and "git submodule update" in out
+           and "unbound variable" not in out,
+           f"検査エンジンが無いとき、UTF-8 の locale で案内が出る前に止まった（rc={rc}）", out)
+
+        # 26) **段の結果をまとめる道具が落ちたら、確かめられないので通さない**（2つの入口）。
+        #     道具の前に作り物を置き、入口を1つずつ落とす。ほかの段は全部通っている
+        real = tool.with_name("stage_result_real.py")
+        real.write_text(saved, encoding="utf-8")
+        tool.write_text(RESULT_WRAPPER, encoding="utf-8")
+        v.write_text(orig[:pin] + orig[pin_end:], encoding="utf-8")   # ピンの段は別の試験が見る
+        rc, out = run(prj, home)
+        ck(rc == 0 and "すべての検証を通過しました" in out,
+           f"作り物を前に置いただけで落ちた（下の2つの試験の前提が崩れています・rc={rc}）", out)
+        rc, out = run(prj, home, extra={"STUB_RESULT_FAIL": "mark-uncalled"})
+        ck(rc == 1 and "呼ばれなかった段を数えられませんでした" in out,
+           f"**呼ばれなかった段を数える道具が落ちたのに通した**（rc={rc}）", out)
+        rc, out = run(prj, home, extra={"STUB_RESULT_FAIL": "failed-list"})
+        ck(rc == 1 and "段の結果の控えを読めませんでした" in out,
+           f"**段の結果の控えを読めないのに通した**（rc={rc}）", out)
+        v.write_text(orig, encoding="utf-8")
+        tool.write_text(saved, encoding="utf-8")
+        real.unlink()
+
+        # 27) **本物の stage_check.py を、控えの置き場つきで回す**。道具の自己検査の作り物の段が
+        #     本物の控えに書かれると、全部の段が通っている検査が落ちる（監査の実測: 控えに 20 行）。
+        #     見る道具は本物の stage_run.py と stage_result.py（stage_check.py だけ身代わり）
+        real_tools = base / "real_tools"
+        real_tools.mkdir()
+        for name in ("stage_run.py", "stage_result.py", "_utf8.py"):
+            shutil.copy(HERE.parent / "tools" / name, real_tools / name)
+        (real_tools / "stage_check.py").write_text(CHECK_STANDIN, encoding="utf-8")
+        tiny = base / "tiny_verify.sh"
+        tiny.write_text(
+            'step "段を回す道具" "$PY" "$HARNESS/tools/stage_run.py" --name x -- true\n'
+            'step "段の結果のまとめ" "$PY" "$HARNESS/tools/stage_result.py" --summary\n'
+            'step "段の数" "$PY" "$HARNESS/tools/stage_check.py" --stages --verify design/verify.sh\n',
+            encoding="utf-8")
+        outer = base / "outer-results.jsonl"
+        env = {k: val for k, val in os.environ.items()
+               if k not in ("HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR", "HARNESS_STAGE_REPORT")}
+        env.update(HARNESS_RESULT_FILE=str(outer), PYTHONDONTWRITEBYTECODE="1")
+        p = subprocess.run(
+            [sys.executable, str(HERE.parent / "tools" / "stage_run.py"), "--name", "段の健全性", "--",
+             sys.executable, str(HERE.parent / "tools" / "stage_check.py"),
+             "--verify", str(tiny), "--tools", str(real_tools)],
+            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        out = p.stdout + p.stderr
+        got = results(outer) if outer.is_file() else {}
+        ck(p.returncode == 0 and "stage_run" in out,
+           f"本物の stage_check.py が、段を回す道具の自己検査を通していない（rc={p.returncode}）", out)
+        ck(list(got) == ["段の健全性"] and got["段の健全性"]["status"] == "pass",
+           f"**道具の自己検査の作り物の段が、本物の控えに書かれた**: {sorted(got)}")
 
     print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else "NG")
     return 0 if ok else 1

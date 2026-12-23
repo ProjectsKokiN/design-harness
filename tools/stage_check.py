@@ -815,6 +815,19 @@ def self_test_stages():
     return ok
 
 
+#: **道具の自己検査に渡さない環境変数**（この検査自身が、段として回されているときの物）。
+#: 渡すと、自己検査の作り物の段が**本物の検査の控えに書かれます**。2026-12-23 の監査で実測:
+#: 新しい雛形で全体の検査を回すと、`stage_run.py` の自己検査の段（止まる段・空・負・回数）が
+#: 控えに 20 行入り、全部の段が通っているのに未実施 3・中断 1 で落ちた
+SELFTEST_ENV_DROP = ("HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_RUN_DIR")
+
+
+def selftest_env(environ=None):
+    """道具の自己検査を起こすときの環境（純粋関数）。検査の控えの置き場などを外した写し。"""
+    src = os.environ if environ is None else environ
+    return {k: v for k, v in src.items() if k not in SELFTEST_ENV_DROP}
+
+
 def self_test_coverage(tool_path):
     """その道具の self-test が、本体を何行通るかを返す（2026-09-02 新設）。
 
@@ -870,6 +883,8 @@ def self_test_coverage(tool_path):
     # stage_check の網羅が 53%（実は 27% までしか測れていない）と出ていた。
     # **計測そのものが嘘をついていた形**で、この段が捕まえるはずのものだった。
     prev = sys.gettrace()
+    # この中で回す自己検査にも、検査の控えの置き場を見せない（selftest_env と同じ理由）
+    held = {k: os.environ.pop(k) for k in SELFTEST_ENV_DROP if k in os.environ}
     sys.settrace(tr)
     try:
         with _ctx.redirect_stdout(_io.StringIO()), _ctx.redirect_stderr(_io.StringIO()):
@@ -880,6 +895,7 @@ def self_test_coverage(tool_path):
         pass
     finally:
         sys.settrace(prev)
+        os.environ.update(held)
     return len(body), len(body & hit)
 
 
@@ -2076,7 +2092,8 @@ def main(argv=None):
             try:
                 r = subprocess.run([sys.executable, str(path), "--self-test"],
                                    capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=SELFTEST_TIMEOUT)
+                                   errors="replace", timeout=SELFTEST_TIMEOUT,
+                                   env=selftest_env())
             except subprocess.TimeoutExpired:
                 slow.append(f"「{label}」の {name}.py の self-test が "
                             f"{SELFTEST_TIMEOUT} 秒で終わりませんでした。"
@@ -2273,6 +2290,47 @@ def self_test():
             print(f"self-test NG: **時間切れを 2 で返していません**（返り値 {rc_slow}）"); ok = False
         if rc_mix != 1:
             print(f"self-test NG: **違反が混ざっているのに 1 を返していません**（{rc_mix}）"); ok = False
+
+        # ── **道具の自己検査に、検査の控えの置き場を渡さない**（2026-12-23 の監査）──
+        # 渡すと、`stage_run.py` の自己検査の作り物の段が本物の控えに書かれ、
+        # 全部の段が通っている検査が落ちる。子として起こす道と、網羅を測る道の両方で見る
+        env_tools = base / "tools_env"; env_tools.mkdir()
+        (env_tools / "stage_check.py").write_text((tools / "stage_check.py").read_text(encoding="utf-8"),
+                                                  encoding="utf-8")
+        seen = base / "seen.txt"
+        (env_tools / "envtool.py").write_text(
+            "import os, sys\ndef self_test():\n"
+            f"    with open({str(seen)!r}, 'a', encoding='utf-8') as f:\n"
+            f"        f.write(','.join(k for k in {SELFTEST_ENV_DROP!r} if k in os.environ) + '\\n')\n"
+            "    return 0\n"
+            "if __name__ == '__main__':\n    sys.exit(self_test())\n", encoding="utf-8")
+        env_v = base / "verify_env.sh"
+        env_v.write_text('step "環境を見る段" "$PY" "$HARNESS/tools/envtool.py"\n' + _STAGES_LINE,
+                         encoding="utf-8")
+        outer = str(base / "outer")
+        held_env = {k: os.environ.get(k) for k in SELFTEST_ENV_DROP}
+        for k in SELFTEST_ENV_DROP:
+            os.environ[k] = outer
+        try:
+            rc_env = main(["--verify", str(env_v), "--tools", str(env_tools), "--readme", str(readme)])
+            kept = all(os.environ.get(k) == outer for k in SELFTEST_ENV_DROP)
+        finally:
+            for k, val in held_env.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+        saw = seen.read_text(encoding="utf-8").splitlines() if seen.exists() else []
+        if rc_env != 0 or len(saw) != 2:
+            print(f"self-test NG: 環境を見る道具の自己検査が、2つの道で1回ずつ回っていない"
+                  f"（rc={rc_env}・{len(saw)} 回）"); ok = False
+        if any(saw):
+            print(f"self-test NG: **道具の自己検査に、検査の控えの置き場が渡った**: {saw}"); ok = False
+        if not kept:
+            print("self-test NG: 自己検査を回したあと、呼び出し元の環境変数を戻していない"); ok = False
+        if selftest_env({"A": "1", "HARNESS_RESULT_FILE": "x", "HARNESS_STAGE_REPORT": "y",
+                         "HARNESS_RUN_DIR": "z"}) != {"A": "1"}:
+            print("self-test NG: 自己検査に渡す環境から、控えの置き場を外していない"); ok = False
 
         # ── **案件の道具も self-test を要求する**（#136・2026-09-24）─────
         # それまで `$HARNESS/tools/` しか拾わず、案件の道具は全部「外部の道具」に

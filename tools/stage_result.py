@@ -41,6 +41,18 @@ verify.sh は段ごとに OK / NG を出しますが、**「確かめていな�
     --mark-uncalled      0 = 見られた（呼ばれなかった段があれば、未実施として控えに足す）
     --preflight-summary  0 = 準備が全部揃っている / 2 = 足りない物がある
     どれも、控えや verify.sh が無い・読めないときは 2（**0 件として読みません**）
+
+## 呼ばれなかった段の読み方（`--mark-uncalled`）と、読めない形
+
+verify.sh の**行頭の `step "名前"`・`note "名前"`** だけを段として読みます（`stage_check.py` と同じ読み方）。
+
+- **1 つも読めないときは 2 で止まります。**案件が自分で書いた verify.sh（`stage 名前 …` の形など）は
+  この読み方では 0 段になり、黙って「呼ばれなかった段は無い」と言ってしまうためです
+  （2026-12-23 の監査で実測: 文科省とポートフォリオの verify.sh は 0 段と数え、何も言わずに 0 を返した）
+- 数えない形（飛ばしても気づけません）: 1 行で書いた `if … ; then step … ; fi`・`&&` のあとの段・
+  `case` の枝の段・一重引用符の名前・別のファイルに書いて source した段・名前に変数（`$`）のある段
+- 誤って「呼ばれなかった」と数える形（通っていても落ちます）: ヒアドキュメントの中の `step "…"` の行・
+  呼ばない関数の中の段・名前に `\\"` がある段・**`settle_results`（最後の要約の直前）より後ろに書いた段**
 """
 from __future__ import annotations
 
@@ -118,6 +130,9 @@ def why_of(d):
         return '前提の段 ' + '・'.join(items) if items else '前提の段が通っていない'
     if reason == 'self_reported':
         return ' / '.join(d.get('reports') or []) or '理由が書かれていません'
+    if reason == 'bad_report':
+        rows = ' / '.join(repr(r) for r in d.get('bad_reports') or [])
+        return f'申告の形が違います（読める形は not_run<タブ>理由）: {rows}' if rows else '申告の形が違います'
     if reason == 'timeout':
         t = d.get('timeout')
         return f'{t:g} 秒で終わらず止めました' if isinstance(t, (int, float)) else '時間切れで止めました'
@@ -157,7 +172,7 @@ def summary(result_file, out=None) -> int:
             print(f'    {d.get("name")}{mark} — {why_of(d)}', file=out)
 
     all_rows = list(runs.values())
-    for reason in ('missing', 'blocked', 'uncalled', 'self_reported', 'stage_said',
+    for reason in ('missing', 'blocked', 'uncalled', 'self_reported', 'bad_report', 'stage_said',
                    'cannot_start', 'bad_args'):
         block(f'未実施（{sr.REASON_JA[reason]}）',
               [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') == reason])
@@ -277,6 +292,7 @@ def self_test() -> int:
                   blocked_by=[{'name': '組み立て', 'status': 'not_run'}])
         tmo = rec('止まる段', 'aborted', 'timeout', 2, timeout=600)
         said = rec('原本の照合', 'not_run', 'self_reported', 2, reports=['原本の PDF がありません'])
+        badrep = rec('書き間違えた申告', 'not_run', 'bad_report', 2, bad_reports=['NOT_RUN\t原本がありません'])
         note = rec('Figma の直値', 'not_run', 'stage_said', 2, note=True)
 
         # 全部通過
@@ -301,6 +317,13 @@ def self_test() -> int:
         put(ok_rec, miss, fail_rec)
         rc, out = run(['--summary'])
         check(rc == 1 and '不合格（確かめて違反）: 1 件' in out, f'不合格があるのに 1 でない: {rc}')
+
+        # 申告の書き間違い（読めない行）は未実施。何と書いてあったかを出す
+        put(ok_rec, badrep)
+        rc, out = run(['--summary'])
+        check(rc == 2 and '未実施（段の申告に読めない行がある）: 1 件' in out and 'NOT_RUN' in out
+              and '読める形は not_run<タブ>理由' in out,
+              f'申告の書き間違いを、未実施として理由つきで出していない: {rc}\n{out}')
 
         # 報せの段だけが未実施なら、必須の段は通過
         put(ok_rec, note)
@@ -348,6 +371,14 @@ def self_test() -> int:
         check(run(['--mark-uncalled', '--verify', str(t / '無い.sh')])[0] == 2,
               'verify.sh が無いのに 2 で止まらない')
         check(run(['--mark-uncalled'])[0] == 2, '--verify が無いのに 2 で止まらない')
+        # **案件が自分で書いた形（stage 名前 …）は読めない。0 段として黙って通さない**
+        own = t / 'own.sh'
+        own.write_text('stage 組み立て npm run build\nstage 原本との照合 node check.mjs\n',
+                       encoding='utf-8', newline='\n')
+        before = res.read_text(encoding='utf-8')
+        rc, out = run(['--mark-uncalled', '--verify', str(own)])
+        check(rc == 2 and '段を 1 つも読めませんでした' in out and res.read_text(encoding='utf-8') == before,
+              f'**段を 1 つも読めない verify.sh を、呼ばれなかった段が無いものとして通した**: rc={rc} {out}')
 
         # 準備の確かめのまとめ
         pre_ok = {'schema': 1, 'name': 'A', 'preflight': True, 'ready': True, 'declared': 1,
@@ -435,6 +466,11 @@ def main(argv=None) -> int:
         if a.mark_uncalled:
             if a.verify is None or not a.verify.is_file():
                 print(f'verify.sh がありません: {a.verify}。**呼ばれなかった段を見られません。**')
+                return 2
+            if not declared_stages(a.verify):
+                print(f'{a.verify} から、段を 1 つも読めませんでした（読めるのは行頭の step "名前"・'
+                      f'note "名前" の形だけです）。**呼ばれなかった段を数えられません。**'
+                      f'0 段として読むと、飛ばした段が黙って通ります。')
                 return 2
             for kind, name in mark_uncalled(a.verify, a.result_file):
                 tag = '報せの段' if kind == 'note' else '段'

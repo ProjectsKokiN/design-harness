@@ -43,6 +43,7 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
     blocked        前提の段（`--after`）が通っていない。**コマンドは回しません**
     stage_said     段が自分で「確かめられなかった（2）」を返した
     self_reported  段が終了コード 0 で終わったが、一部を確かめていないと自分で書いた（下）
+    bad_report     段が終了コード 0 で終わったが、申告のファイルに読めない行があった（下）
     cannot_start   コマンドを始められなかった（入っていない・実行できない）
     bad_args       この道具の呼び方が違う（回すコマンドが無い など）
 
@@ -91,6 +92,7 @@ REASON_JA = {
     'blocked': '前提の段が通っていない',
     'stage_said': '段が確かめられなかったと返した',
     'self_reported': '段が一部を確かめていないと書いた',
+    'bad_report': '段の申告に読めない行がある',
     'cannot_start': 'コマンドを始められない',
     'bad_args': '呼び方が違う',
     'timeout': '時間切れ',
@@ -100,6 +102,12 @@ NEED_JA = {'path': 'ファイルかフォルダ', 'dir': '中身のあるフォ�
            'env': '環境変数', 'envpath': '環境変数が指すパス', 'cmd': 'コマンド'}
 RESULT_ENV = 'HARNESS_RESULT_FILE'
 REPORT_ENV = 'HARNESS_STAGE_REPORT'
+#: 段の申告の1行の先頭に書ける語（このどちらかだけ。大文字や別の語は読めない行として扱う）
+REPORT_KINDS = ('not_run', '未実施')
+#: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
+#: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
+#: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR')
 
 
 def exit_code_of(status, rc):
@@ -306,20 +314,29 @@ def run_repeat(name, cmd, timeout, times, env=None):
 
 
 def read_report(path):
-    """段が自分で書いた「確かめていない」の理由の一覧。"""
+    """段が自分で書いた申告を読む。`(「確かめていない」の理由の一覧, 読めない行の一覧)`。
+
+    読める形は `not_run<タブ>理由`（`未実施<タブ>理由` も可）だけです。**形の違う行は捨てずに
+    返します。**捨てると、書き間違い1つで「確かめていない」が通過に紛れます（2026-12-23 の監査で
+    実測: echo で書いた `\\t`・空白区切り・大文字・理由だけ・skipped の5通りが、どれも通過になった）。
+    """
     try:
         lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError:
-        return []
-    out = []
+        return [], []
+    out, bad = [], []
     for line in lines:
-        kind, sep, why = line.partition('\t')
-        if kind.strip() in ('not_run', '未実施'):
+        if not line.strip():
+            continue
+        kind, _, why = line.partition('\t')
+        if kind.strip() in REPORT_KINDS:
             out.append(why.strip() or '（理由が書かれていません）')
-    return out
+        else:
+            bad.append(line.strip()[:200])
+    return out, bad
 
 
-def classify(rc, timed_out, started, reports):
+def classify(rc, timed_out, started, reports, bad_reports=()):
     """段の終わり方から (状態, 理由) を決める。"""
     if timed_out:
         return 'aborted', 'timeout'
@@ -328,6 +345,8 @@ def classify(rc, timed_out, started, reports):
     if rc == 0:
         if reports:
             return 'not_run', 'self_reported'
+        if bad_reports:
+            return 'not_run', 'bad_report'
         return 'pass', 'passed'
     if rc == 2:
         return 'not_run', 'stage_said'
@@ -374,13 +393,13 @@ def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None
             timed_out = (rc == 2)
         else:
             rc, timed_out, started = _run(name, cmd, timeout, env)
-        reports = read_report(report)
+        reports, bad_reports = read_report(report)
     finally:
         try:
             os.unlink(report)
         except OSError:
             pass
-    status, reason = classify(rc, timed_out, started, reports)
+    status, reason = classify(rc, timed_out, started, reports, bad_reports)
     code = exit_code_of(status, rc)
     rec.update(status=status, reason=reason, exit_code=code,
                seconds=round(time.monotonic() - start, 2), timeout=timeout)
@@ -394,11 +413,62 @@ def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None
         if status == 'not_run':
             print('  **終了コードは 0 でしたが、確かめていない所があるので通過に数えません。**',
                   file=sys.stderr)
+    if bad_reports:
+        rec['bad_reports'] = bad_reports
+        print(f'段「{name}」の申告（${REPORT_ENV}）に、読めない行が {len(bad_reports)} 行あります:',
+              file=sys.stderr)
+        for r in bad_reports:
+            print(f'  - {r!r}', file=sys.stderr)
+        print("  読める形は「not_run<タブ>理由」だけです（bash なら printf 'not_run\\t理由\\n'）。"
+              'echo は \\t をタブにしません。空白で区切った行・大文字・理由だけの行も読めません。',
+              file=sys.stderr)
+        if status == 'not_run':
+            print('  **読めない行を捨てると、確かめていない所が通過に紛れます。通過に数えません。**',
+                  file=sys.stderr)
     write_result(result_file, rec)
     return code
 
 
 def self_test():
+    """自己検査。**呼び出し元の検査の環境変数を外して回します**（SELFTEST_ENV_DROP の説明）。
+
+    外したことを確かめるために、先に「本物の検査の中から呼ばれた形」（控えの置き場が環境変数に
+    入っている形）を作り、終わったあとでその控えに1行も書かれていないことを見ます。
+    """
+    saved = {k: os.environ.get(k) for k in SELFTEST_ENV_DROP}
+    with tempfile.TemporaryDirectory() as probe:
+        outer = Path(probe) / 'outer-results.jsonl'
+        os.environ[RESULT_ENV] = str(outer)
+        os.environ['HARNESS_RUN_DIR'] = probe
+        try:
+            ok = _self_test_isolated()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        leaked = outer.read_text(encoding='utf-8', errors='replace') if outer.exists() else ''
+        left = sorted(x.name for x in Path(probe).iterdir() if x != outer)
+    if leaked.strip():
+        print('self-test NG: **自己検査の作り物の段が、呼び出し元の控えに書かれた**'
+              f'（{len(leaked.splitlines())} 行）。全部通っている検査が落ちます')
+        ok = False
+    if left:
+        print(f'self-test NG: 自己検査が、呼び出し元の作業フォルダに物を残した: {left}')
+        ok = False
+    print('self-test: ' + ('OK' if ok else 'NG'))
+    return 0 if ok else 1
+
+
+def _self_test_isolated():
+    """呼び出し元の検査の環境変数を外してから、自己検査の本体を回す。通ったかどうかを返す。"""
+    for k in SELFTEST_ENV_DROP:
+        os.environ.pop(k, None)
+    return _self_test_body()
+
+
+def _self_test_body():
     ok = True
 
     def check(cond, msg):
@@ -551,6 +621,31 @@ def self_test():
               '違反した段が「一部を確かめていない」と書いたら、違反が消えた')
         check(not list(t.glob('harness_stage_report.*')), '段の申告のファイルを消していない')
 
+        # **申告の書き間違いを、黙って通過にしない**（監査で通過になった5通りと、空の行）
+        def report_cmd(text):
+            return ('-c', 'import os\n'
+                          f'open(os.environ[{REPORT_ENV!r}], "a", encoding="utf-8").write({text!r})\n')
+        for label, text in (('echo の \\t', 'not_run\\t原本がありません\n'),
+                            ('空白で区切る', 'not_run 原本がありません\n'),
+                            ('大文字', 'NOT_RUN\t原本がありません\n'),
+                            ('理由だけ', '原本がありません\n'),
+                            ('別の語', 'skipped\t原本がありません\n')):
+            rc = go(f'書き間違い（{label}）', cmd=report_cmd(text))
+            d = last(f'書き間違い（{label}）')
+            check(rc == 2 and d.get('status') == 'not_run' and d.get('reason') == 'bad_report'
+                  and d.get('bad_reports') == [text.strip()],
+                  f'**申告の書き間違い（{label}）を、黙って通過にした**: rc={rc} {d}')
+        rc = go('正しい行と読めない行', cmd=report_cmd('not_run\t原本がありません\nたぶん大丈夫\n'))
+        d = last('正しい行と読めない行')
+        check(rc == 2 and d.get('reason') == 'self_reported' and d.get('reports') == ['原本がありません']
+              and d.get('bad_reports') == ['たぶん大丈夫'],
+              f'正しい行と読めない行が混ざった申告の控えが違う: rc={rc} {d}')
+        check(go('空の行だけ', cmd=report_cmd('\n  \n')) == 0 and last('空の行だけ').get('status') == 'pass',
+              '空の行だけの申告を、読めない行として落とした')
+        check(go('読めない行と違反', cmd=('-c', report_cmd('謎\n')[1] + 'raise SystemExit(1)\n')) == 1
+              and last('読めない行と違反').get('status') == 'fail',
+              '違反した段の申告に読めない行があったら、違反が消えた')
+
         # 報せの段（note）と、続けて回す段
         check(go('報せ', '--note') == 0 and last('報せ').get('note') is True, '報せの段の印を控えていない')
         check(go('続けて回す', '--repeat', '3') == 0 and last('続けて回す').get('repeat') == 3,
@@ -593,6 +688,9 @@ def self_test():
     check(classify(0, False, True, []) == ('pass', 'passed')
           and classify(1, False, True, ['x']) == ('fail', 'violation')
           and classify(0, False, True, ['x']) == ('not_run', 'self_reported')
+          and classify(0, False, True, [], ['謎']) == ('not_run', 'bad_report')
+          and classify(0, False, True, ['x'], ['謎']) == ('not_run', 'self_reported')
+          and classify(1, False, True, [], ['謎']) == ('fail', 'violation')
           and classify(2, True, True, []) == ('aborted', 'timeout'), '終わり方の分け方が変わった')
     check(parse_need('dir:a/b::npm ci') == ('dir', 'a/b', 'npm ci')
           and parse_need('path:C:/x') == ('path', 'C:/x', '')
@@ -604,9 +702,7 @@ def self_test():
           '時間切れが 0 秒以下なのに通した')
     check(main(['--name', '回数', '--repeat', '0', '--', py, '-c', 'pass']) == 2,
           '回数が 0 なのに通した（空振り）')
-
-    print('self-test: ' + ('OK' if ok else 'NG'))
-    return 0 if ok else 1
+    return ok
 
 
 def main(argv=None):
