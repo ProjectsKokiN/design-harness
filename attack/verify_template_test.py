@@ -1105,10 +1105,11 @@ def main(argv=None):
         rc, out = run(prj, home, target="quick", extra=dict(tmp_env, HARNESS_RESULT_FILE=str(log)))
         head = git_out(git, prj, "rev-parse", "HEAD")
         rows = results(log)
-        kept = json.loads(Path(f"{log}.target.json").read_text(encoding="utf-8"))
+        side = Path(f"{log}.target.json")
+        kept = json.loads(side.read_text(encoding="utf-8")) if side.is_file() else {}
         ck(rc == 0 and f"検査の対象: {head[:12]}+" in out and "有効:" in out and "言えません" not in out
            and rows and all(d.get("target", "").startswith(head[:12]) for d in rows.values())
-           and kept["valid"] is True and kept["start"]["state"]["commit"] == head,
+           and kept.get("valid") is True and kept["start"]["state"]["commit"] == head,
            f"検査の対象を控えていない（rc={rc}）", out)
         for stub, want in (("config_schema_check=rundir", 0), ("config_schema_check=rundir;privacy_check=1", 1)):
             moved = prj / "made.txt"
