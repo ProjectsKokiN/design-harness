@@ -65,7 +65,7 @@
 | **`seeds/<stack>/`** | 種のひな形（わざと違反させたコード）。案件の `design/seeds/` へコピーする |
 | **`tools/gen_io.py`** | **生成器の入出力の基盤**（書き出しを読む・件数を照合・生成物を LF で書く・色の変換） |
 | **`tools/issue_sync.py`** | **直せていない課題を GitHub の Issue に写す**（`--check` は網なし・`--inbox` は全リポジトリ一覧） |
-| **`tools/duplication_check.py`** | **案件をまたぐ複製を見つける**（回収の候補を機械で出す）。設定は `duplication.json`。違ってよい物は `reviewBy` か、期限なし（`permanent` と `decidedBy`）で宣言する |
+| **`tools/duplication_check.py`** | **案件をまたぐ複製を見つける**（回収の候補を機械で出す）。設定は `duplication.json`。違ってよい物は `reviewBy` か、期限なし（`permanent`・`decidedBy`・`files`）で宣言する。許しは `files` に書いたファイルだけに効く |
 | **`tools/gen_verify.py`** | **生成し直して差分が出たら落ちる**（台帳 `generators.json` が唯一の正）。案件ごとの複製を 2026-09-02 に共有化 |
 | **`exporters/_preamble.js`** | 書き出し器のひな形（許可リスト・器が数える・同名で止まる） |
 | **`tools/figma_names.py`** | **Figma 名 → 識別子の規則の正本**（2026-09-02 に aub から回収）。生成器も検査もここを import する |
@@ -106,6 +106,7 @@
 | **`tools/spacing_owner_check.py`** | **余白・寸法のトークンを持つ実装要素が、対応表の Figma ノードに対応しているか**（#108。値は全部正しいのに積み上がりが 60px ずれた形。座標では解かず、**対応の無い要素が余白トークンを持っていたら赤**。追加クラスは別の要素・部品の中は部品の責任。2026-11-03 から、`componentCss` を書いた案件では**部品の中・部品の内側の余白を部品の CSS 以外から変えたら赤**（候補4・部品の余白は部品が持つ）） |
 | `tools/handoff_check.py` | 引き継ぎの記録（`SESSION_LOG.md`）が、いまの作業から離れていないか（#114）。先頭のエントリに**宣言した節**があるか・**数は時点のものだと断る一文**があるか・**最後にログを直してからコミットを重ねすぎていないか**の3つを見る。**中身は読まない**<br>書式は案件が `design/handoff.json` に宣言する。それまでこの検査はハーネスに無く、**案件ごとに実装がバラバラ**だった（aub は Python・FlashEnglish は Dart・PlantTalk は無し）。aub の実害: 先頭のエントリが「12段・149件」のまま**64 コミット**入っていなかった（実際は 26 段・604 件） |
 | `tools/inbox_tool.py` | 受信箱（MACHINE_TASKS.md）の節を**道具で**足す・完了にする・対象の commit を確かめる（#69: regex を手で書いて 3 台が同じ形で受信箱を削った / #71: 依頼に対象の commit が無く古い版が 2 回配られた / #89: 横断の受信箱で `--add` が案件の書式を書き、`--check-target` が**受信箱自身の sha と比べて黙って通していた**）<br>横断の受信箱（`対象: <リポジトリ名>@<sha>` を要求するもの）では `--add --target-repo <リポジトリ名>` が要ります。**どの受信箱かは受信箱自身の書式の説明から導きます**（ファイル名で決め打ちにしません） |
+| `tools/machine_tasks_check.py` | 受信箱（MACHINE_TASKS.md）の依頼が、**ログの書き方まで届いているか**（索引と `[未対応]` の節の数・マシン宛の節にログの求めがあるか・規約の節があるか）。aub と planttalk の写しを 2026-12-23 に回収。案件は `--inbox` と `--person` を渡して呼ぶ |
 | `tools/swallow_check.py` | **溜めた指摘を早期 `return 0` で捨てている検査**を見つける（#69: aub の受信箱が 3 回削られ、2 回は緑だった形）。案件の `design/gen/*.py` にも当てる |
 | **`attack/mutation_test.py`** | **変異試験**。各道具の「落とす」帰り道（`return 1` / `return 2`）を1本ずつ `return 0` に潰し、self-test が赤くなるかを見る。素通りは**その行の `# mutation-ok: 理由`** か `$patterns`（型）が無ければ落ちる。**要らなくなった印も落とす**（2026-09-05 の実測: 47% が素通りしていた。2026-09-06 に行番号の宣言を廃止・#79） |
 | `tools/stage_check.py --min-coverage N` | **self-test が本体の N% を通ることを求める**（持っているだけでは何も証明していない） |
