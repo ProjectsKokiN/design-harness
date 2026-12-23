@@ -5,8 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { exitCode } from './web_run.mjs';
+import { INIT } from './web_render_check.mjs';
 
-// 見えている文字だけを集める。白い字・枠の外までは見ない（それは描画の点検の仕事）
+// 見えている文字だけを集める。集めた文字が本当に読める所にあるか（透明・画面の外・幕の下・枠の中で切れている）は、
+// 描画の点検と同じ測り方（INIT の S.unread）で見る。**描画の点検は JavaScript を有効にして測るので、
+// 無効のときの見え方はここでしか見られない**
 const squeeze=s=>s.replace(/\s+/g,'');
 
 function validateResponses(list) {
@@ -22,6 +25,43 @@ function validateResponses(list) {
   }
 }
 
+// 宣言した文字のそれぞれが、読める所にあるか。同じ文字が何か所かにあれば、1か所で読めればよい
+function readable({texts,script}) {
+  const S=window.__hr,flat=s=>s.replace(/\s+/g,'').toLowerCase();
+  let all='';const at=[];
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  for(let n=walker.nextNode();n;n=walker.nextNode()) {
+    const el=n.parentElement;
+    if(el.closest('script,style,template')||(script&&el.closest('noscript'))||!S.rendered(el)) continue;
+    for(let i=0;i<n.data.length;i++) {const c=n.data[i];if(!/\s/.test(c)&&c.toLowerCase().length===1) {all+=c.toLowerCase();at.push([n,i]);}}
+  }
+  const out=[];
+  for(const text of texts) {
+    const word=flat(text);let why=null,ok=false;
+    for(let i=all.indexOf(word);i>=0&&!ok;i=all.indexOf(word,i+1)) {
+      // 続いた字の範囲を、字の節ごとに分けて測る
+      const parts=[];
+      for(const [n,k] of at.slice(i,i+word.length)) {const last=parts.at(-1);if(last&&last[0]===n) last[2]=k+1;else parts.push([n,k,k+1]);}
+      const lines=()=>parts.flatMap(([n,a,b])=>{
+        const range=document.createRange();range.setStart(n,a);range.setEnd(n,b);
+        const rects=[...range.getClientRects()],real=rects.filter(q=>q.width>0);
+        return (real.length?real:[rects[0]??new DOMRect()]).map(q=>[n.parentElement,q,n]);
+      });
+      // 動きの始めの位置のまま画面の外にある物は、スクロールで届いても「読める」としない
+      let moved=null;
+      for(const [n,q] of lines()) if(q.bottom<=0||q.top>=innerHeight||q.right<=0||q.left>=innerWidth)
+        for(let p=n;p&&!moved;p=p.parentElement) {
+          const cs=getComputedStyle(p);
+          if((cs.transform!=='none'&&!new DOMMatrixReadOnly(cs.transform).isIdentity)||(cs.translate&&cs.translate!=='none')) moved=`${S.desc(p)} の transform で画面の外にあります`;
+        }
+      const bad=moved?{why:moved,sure:true}:S.unread(document.body,lines,'scroll',()=>false);
+      if(!bad) ok=true;else why??=bad;
+    }
+    if(!ok) out.push({text,...(why??{why:'文字の位置を測れません',sure:false})});
+  }
+  return out;
+}
+
 // 1つの URL を、JavaScript の有効・無効のどちらかで開いて確かめる
 async function respond(browser,name,entry,script,viewport) {
   const context=await browser.newContext({viewport,javaScriptEnabled:script});
@@ -29,7 +69,7 @@ async function respond(browser,name,entry,script,viewport) {
   try {
     const page=await context.newPage();
     const response=await page.goto(entry.url,{waitUntil:script?'networkidle':'load'});
-    const why=[],code=response?response.status():null;
+    const why=[],unsure=[],code=response?response.status():null;
     if(code!==entry.status) why.push(`HTTP ${code} が返りました（宣言は ${entry.status}）`);
     const body=page.locator('body'),visible=squeeze(await body.innerText());
     // 無効のときの DOM は、サーバーが返した最初の HTML そのもの（書き換えるスクリプトが動かないため）
@@ -38,9 +78,20 @@ async function respond(browser,name,entry,script,viewport) {
       if(!visible) why.push(script?'本文に読める文字がありません':'最初のHTMLの本文に、読める文字がありません');
       else for(const t of entry.text) if(!visible.includes(squeeze(t)))
         why.push(markup!==null&&markup.includes(squeeze(t))?`「${t}」は最初のHTMLにありますが、見えていません`:`「${t}」が読めません`);
+      const found=entry.text.filter(t=>visible.includes(squeeze(t)));
+      if(found.length) {
+        // 動きで現れる案内は、終わるのを待ってから測る（CSS の動きは、JavaScript が無効でも動く）
+        const moving=()=>page.evaluate(()=>document.getAnimations().some(a=>a.playState==='running'&&a.effect?.getComputedTiming().endTime!==Infinity));
+        for(let i=0;i<50&&await moving();i++) await page.waitForTimeout(100);
+        await page.evaluate(INIT);
+        let bad=await page.evaluate(readable,{texts:found,script});
+        for(let i=0;script&&bad.length&&i<8;i++) {await page.waitForTimeout(250);bad=await page.evaluate(readable,{texts:found,script});}
+        for(const b of bad) (b.sure?why:unsure).push(`「${b.text}」${b.sure?'が読めません':'が読めるかを確かめられません'}: ${b.why}`);
+      }
     }
     for(const t of entry.notText??[]) if(visible.includes(squeeze(t))) why.push(`出てはいけない「${t}」が出ています`);
     const moved=response&&response.url().split('#')[0]!==new URL(entry.url).href.split('#')[0]?{movedTo:response.url()}:{};
+    if(!why.length&&unsure.length) return {...row,...moved,status:'unverified',why:unsure.join(' / ')};
     return why.length?{...row,...moved,status:'failed',why:why.join(' / ')}:{...row,...moved,status:'checked',http:code,...(!script&&entry.scriptOnly?{note:`文字は見ていません（${entry.scriptOnly}）`}:{})};
   } catch(e) {return {...row,status:'failed',why:String(e)};}
   finally {await context.close();}
@@ -109,7 +160,7 @@ export async function check(config) {
       results.push({browser:name,status:'unverified',why:String(e)});
     } finally {if(browser)await browser.close();}
   }
-  return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?[]:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
+  return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?['案内の文字と背景の色の差（白い背景の白い字など）は見ていません']:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {

@@ -68,3 +68,37 @@ test('404と復旧の案内を、番号・最初のHTML・JavaScriptの有効と
     assert.ok(page.limits.some(s=>s.includes('responses')));
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+test('JavaScript が無効のとき、案内が透明・画面の外・幕の下・枠の中で切れていれば読めないとする（#217 の監査）',{timeout:180000},async()=>{
+  const guide='<h1>ページが見つかりません</h1><a href="/">最初の<b>画面</b>へ</a>',fix=js=>`<script>{const d=document.querySelector('div');${js}}</script>`;
+  // [中身, 無効のときの理由（null は合格）]。どれも、有効なら読める
+  const pages={
+    '/ok':[`<div>${guide}</div>`,null],
+    '/low':[`<div style="padding-top:1500px">${guide}</div>`,null],
+    '/css-motion':[`<style>@keyframes i{from{opacity:0;transform:translateY(40px)}}div{animation:i .4s both}</style><div>${guide}</div>`,null],
+    '/twice':[`<div style="opacity:0">${guide}</div>${guide}`,null],
+    '/upper':['<div style="text-transform:uppercase">page not found</div>',null,['PAGE NOT FOUND']],
+    '/style':[`<div style="opacity:0">${guide}</div>${fix('d.style.opacity=1')}`,/不透明度/],
+    '/class':[`<style>.r{opacity:0}.on{opacity:1}</style><div class=r>${guide}</div>${fix("d.classList.add('on')")}`,/不透明度/],
+    '/late':[`<div style="opacity:0;transition:opacity .5s">${guide}</div>${fix('setTimeout(()=>{d.style.opacity=1},700)')}`,/不透明度/],
+    '/off':[`<div style="transform:translateY(200vh)">${guide}</div>${fix("d.style.transform='none'")}`,/画面の外/],
+    '/left':[`<div style="position:absolute;left:-9999px">${guide}</div>${fix("d.style.left=0")}`,/画面の左/],
+    '/h0':[`<div style="height:0;overflow:hidden">${guide}</div>${fix("d.style.height='auto'")}`,/見える範囲の下|読める文字がありません/],
+    '/veil':[`<div style="position:fixed;inset:0;background:#fff">読み込み中</div>${guide}${fix('d.remove()')}`,/の下になっています/],
+    '/clear':[`<div style="color:transparent">${guide}</div>${fix("d.style.color='#000'")}`,/字の色が透明/],
+  };
+  const server=createServer((req,res)=>{res.statusCode=404;res.setHeader('content-type','text/html; charset=utf-8');res.end(`<!doctype html><title>題名</title><body>${pages[req.url]?.[0]??''}</body>`);});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`,text=['ページが見つかりません','最初の画面へ'],mask='-webkit-mask-image:linear-gradient(#000,transparent);mask-image:linear-gradient(#000,transparent)';
+  pages['/mask']=[`<div style="${mask}">${guide}</div>`,'unsure'];
+  try{
+    const paths=Object.keys(pages),report=await check({chromiumChannel:process.env.HARNESS_TEST_CHROME_CHANNEL,responses:paths.map(p=>({url:base+p,status:404,text:pages[p][2]??text}))});
+    for(const browser of ['chromium','webkit']) for(const path of paths) {
+      const [on,off]=report.results.filter(r=>r.browser===browser&&r.url===base+path),want=pages[path][1];
+      if(want==='unsure') {for(const row of [on,off]) assert.ok(row.status==='unverified'&&row.why.includes('mask'),JSON.stringify(row));continue;}
+      assert.equal(on.status,'checked',JSON.stringify(on));
+      if(want===null) assert.equal(off.status,'checked',JSON.stringify(off));
+      else {assert.equal(off.status,'failed',JSON.stringify(off));assert.match(off.why,want);}
+    }
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
