@@ -618,12 +618,15 @@ export function analyze(source, filename = 'input.tsx') {
     while (init && ts.isCallExpression(init) && /^(?:React\.)?(?:memo|forwardRef)$/.test(init.expression.getText(sf))) init = unwrap(init.arguments[0]);
     return !!init && ts.isFunctionLike(init);
   }
+  // 書き出した部品（`exports.B`）
+  const exported = /^(?:module\.)?exports\.[A-Z]\w*$/;
   const passedElsewhere = n => unknown(n, '部品に渡すpropsのstyle/classNameは未解析です');
   function call(n) {
     const f = unwrap(n.expression), args = n.arguments;
     if (creator.test(f.getText(sf))) { if (args[1]) spread(args[1]); return; }
     if (namesComponent(f)) { if (args[0]) spread(args[0]); return; }                 // A({ style: … })
     if (!ts.isPropertyAccessExpression(f)) return;
+    if (exported.test(f.getText(sf)) && args[0]) { spread(args[0]); return; }       // exports.B({ style: … })
     if (['call', 'apply', 'bind'].includes(f.name.text) && namesComponent(f.expression)) passedElsewhere(n);
     if (['map', 'flatMap', 'from'].includes(f.name.text)) for (const a of args) if (namesComponent(a)) passedElsewhere(a);
     if (f.getText(sf) === 'Object.assign' && args[0] && namesComponent(args[0])) for (const a of args.slice(1)) {
@@ -745,7 +748,11 @@ export function analyze(source, filename = 'input.tsx') {
       while (ts.isPropertyAccessExpression(l) || ts.isElementAccessExpression(l)) {
         path.unshift(ts.isPropertyAccessExpression(l) ? l.name.text : string(l.argumentExpression)); l = unwrap(l.expression);
       }
-      if (path[0] === 'defaultProps' && namesComponent(l)) {
+      // `M.A.defaultProps = …`。部品を中に持つ物を通しても、大文字で始まる項目なら部品とみなす
+      const at = path.indexOf('defaultProps');
+      if (at > 0 && /^[A-Z]/.test(path[at - 1] ?? '')) path.splice(0, at);
+      else if (at !== 0 || !namesComponent(l)) path.length = 0;
+      if (path.length) {
         if (path.length === 1) spread(n.right);
         else if (path.length === 2 && path[1] === 'style') styles(n.right);
         else if (path.length === 2 && path[1] === 'className') classes(n.right);

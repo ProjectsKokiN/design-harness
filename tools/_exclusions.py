@@ -45,7 +45,9 @@ OLD_WAY = 'かわりの段'
 RUNNERS = {'node', 'python', 'python3', 'bash', 'sh', 'ruby'}
 BY_SUFFIX = {'.mjs': 'node', '.js': 'node', '.cjs': 'node', '.py': sys.executable, '.sh': 'bash', '.rb': 'ruby'}
 #: 検査をしないで終わる引数
-NOT_A_CHECK = re.compile(r'^--?(?:self[-_]?test|help|h|version|list|dry[-_]?run)$')
+NOT_A_CHECK = re.compile(r'^(?:-h|(?i:--?(?:list|(?:self[-_]?test|help|version|dry[-_]?run)(?:=.*)?)))$')
+#: shell の書き方。道具は shell を通さずに起こすので、書いても効かずに道具の引数になる
+SHELL_WORDS = re.compile(r'[|&;<>`]|\$\(')
 #: 代わりの検査の中から、もう一度ここへ来たか（verify.sh を代わりに書いた など）
 INSIDE = 'HARNESS_EXCLUSION_RUN'
 TIMEOUT = 300
@@ -110,6 +112,8 @@ def command_of(value, root, rules_path):
         words = shlex.split(value)
     except ValueError:
         return None, '引用符が閉じていません'
+    if SHELL_WORDS.search(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", '', value)):
+        return None, 'shell の書き方（|| true・パイプ・> など）は効きません。道具をそのまま回すので、道具のパスと引数だけを書いてください（引数の文字なら引用符で囲む）'
     runner = words.pop(0) if words and words[0] in RUNNERS else None
     if not words:
         return None, '道具のパスがありません'
@@ -131,18 +135,23 @@ def command_of(value, root, rules_path):
 
 
 def run_tool(command, root):
-    """代わりの検査を回し、結果の控えを返す。(控え, 出した文の終わり)。控えが無ければ CannotTell。"""
-    with tempfile.TemporaryDirectory() as td:
-        log = Path(td) / 'result.jsonl'
+    """代わりの検査を回し、結果の控えを返す。(控え, 出した文の終わり)。控えが無ければ CannotTell。
+
+    出力はファイルに受ける。パイプで受けると、検査が切り離して残した子が閉じるまで待ち、上限の時間が効かない。
+    """
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        log, said = Path(td) / 'result.jsonl', Path(td) / 'said.txt'
         env = {k: v for k, v in os.environ.items() if k != stage_run.RESULT_ENV}
         env[INSIDE] = '1'
-        r = subprocess.run([sys.executable, str(Path(stage_run.__file__).resolve()), '--name', '代わりの検査', '--timeout', str(TIMEOUT),
-                            '--result-file', str(log), '--', *command], cwd=root, env=env, capture_output=True,
-                           text=True, encoding='utf-8', errors='replace')
+        with open(said, 'wb') as out:
+            subprocess.run([sys.executable, str(Path(stage_run.__file__).resolve()), '--name', '代わりの検査', '--timeout', str(TIMEOUT),
+                            '--result-file', str(log), '--', *command], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                           stdout=out, stderr=subprocess.STDOUT)
         rows = stage_run.read_results(log) if log.is_file() else []
+        text = said.read_text(encoding='utf-8', errors='replace')
     if len(rows) != 1:
         raise CannotTell(f'代わりの検査（{shlex.join(command)}）の結果の控えがありません')
-    return rows[0], '\n'.join(f'      {x}' for x in (r.stdout + r.stderr).strip().splitlines()[-6:])
+    return rows[0], '\n'.join(f'      {x}' for x in text.strip().splitlines()[-6:])
 
 
 def check(rules_path, decls, stages_name):

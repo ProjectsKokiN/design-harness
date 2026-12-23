@@ -372,6 +372,7 @@ def self_test_exclusions():
         put("design/web/raw.py", "import os, sys\nmode = sys.argv[1] if len(sys.argv) > 1 else '0'\n"
             "if mode == 'said':\n    open(os.environ['HARNESS_STAGE_REPORT'], 'a', encoding='utf-8').write('not_run\\t元データがありません\\n')\n"
             "elif mode == 'slow':\n    import time\n    time.sleep(60)\n"
+            "elif mode == 'left':\n    import subprocess, time\n    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True)\n    time.sleep(60)\n"
             "elif mode == 'where':\n    sys.exit(0 if os.path.isfile('design/rules.json') else 1)\n"
             "else:\n    print('違反: web/a.tsx'); sys.exit(int(mode))\n")
         put("design/design_check.py", "raise SystemExit(0)\n")
@@ -403,9 +404,17 @@ def self_test_exclusions():
         want("確かめていないと申告する検査", 0, "確かめられませんでした", by(py + " said"), 1)
         limit, _exclusions.TIMEOUT = _exclusions.TIMEOUT, 1
         want("終わらない検査", 0, "確かめられませんでした", by(py + " slow"), 1)
+        if os.name != "nt":            # 切り離した子が出力をつかんだまま残っても、上限の時間で終わる
+            began = time.monotonic()
+            want("切り離した子を残す検査", 0, "確かめられませんでした", by(py + " left"), 1)
+            if time.monotonic() - began > 15:
+                bad.append(f"切り離した子が終わるまで待った（{time.monotonic() - began:.0f} 秒）")
         _exclusions.TIMEOUT = limit
         for name, command, word in (
-                ("自己試験だけ", py + " --self-test", "検査をしないで終わる"), ("構文だけ", "bash -n design/web/raw.py", "がありません"),
+                ("自己試験だけ", py + " --self-test", "検査をしないで終わる"), ("自己試験だけ・大文字", py + " --Self-Test", "検査をしないで終わる"),
+                ("自己試験だけ・値つき", py + " --selftest=1", "検査をしないで終わる"),
+                ("落ちても通す書き方", py + " 1 || true", "shell の書き方"), ("つなげた書き方", py + " 1; true", "shell の書き方"),
+                ("流す書き方", py + " 1 | cat", "shell の書き方"), ("構文だけ", "bash -n design/web/raw.py", "がありません"),
                 ("中身を出すだけ", "cat design/web/raw.py", "がありません"), ("何もしない", "true", "がありません"),
                 ("何もしない・名前つき", "true design/web/raw.py", "がありません"), ("動かす物だけ", "bash", "パスがありません"),
                 ("shell の文", 'bash -c "design/web/raw.py || true"', "がありません"), ("無い道具", "node design/web/none.mjs", "がありません"),
@@ -415,6 +424,8 @@ def self_test_exclusions():
                 ("除外している検査そのもの・同じルール", "python3 design/design_check.py --rules design/rules.json --all", "そのもの")):
             want(name, 1, word, by(command))
         want("別のルールで回す", 0, "回して、通りました", by("python3 design/design_check.py --rules design/other.json --all"))
+        want("引用符の中の記号は引数", 0, "回して、通りました", by(py + " 0 'a|b' \"c;d\""))
+        want("一覧を渡す引数", 0, "回して、通りました", by(py + " 0 --list=files.txt -H"))
         want("段の名前", 1, "使えません", {"web": {**ok, "かわりの段": "web の直値"}, **gen})
         for name, d, word in (("理由なし", {"reviewBy": "2099-01-01"}, "why"), ("期限なし", {"why": "x"}, "reviewBy"),
                               ("代わりなし", ok, "かわりの道具"), ("期限切れ", {**ok, "reviewBy": "2020-01-01", "かわりの道具": py}, "過ぎています"),
