@@ -58,6 +58,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from figma_names import original_name
 
 #: 状態の軸らしい名前（押した・触れた見た目を持つ）
 STATE_AXES = ("State", "state", "状態")
@@ -189,7 +190,9 @@ def main(argv=None):
             continue
         axes, _rows = variant_rows(v)
         if axes and any(a in STATE_AXES for a in axes):
-            stateful.append(name)
+            # 同じ名前の部品は `名前#ID` で書いてある（#239）。試験のコードにあるのは元の名前
+            stateful.append(original_name(name))
+    stateful = sorted(set(stateful))
 
     tdir = base / conf.get("tests", "test")
     weak = tests_without_hold(tdir, stateful)
@@ -263,6 +266,12 @@ def self_test():
         rc, out = run(FULL, TAPONLY)
         if rc != 1 or "押した見た目が一度も描かれません" not in out:
             print(f"self-test NG: tap だけの試験を通した（{rc}）"); ok = False
+
+        # **同じ名前の部品**（`名前#ID`・#239）でも、元の名前で試験を探す
+        twins = {"componentSets": {f"Nav#{i}": FULL["componentSets"]["Nav"] for i in ("1:11", "11:1")}}
+        rc, out = run(twins, TAPONLY)
+        if rc != 1 or "（Nav）" not in out:
+            print(f"self-test NG: **同じ名前の部品を、tap だけで触る試験を通した**（{rc}）\n   {out[:300]}"); ok = False
 
         # **穴のある set は落ちる**（#28）
         rc, out = run(HOLED, HOLD)

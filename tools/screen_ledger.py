@@ -47,6 +47,7 @@ Figma で退役させた画面の ID が、照合の設定・書き出し・依�
 - 依頼の文は、Figma の URL（node-id つき）だけを照らします。URL でなく文字で書いた ID と、画面の名前は見ません
 - 読んでよいページの外にある画面のうち、台帳にも依頼にも無い物
 - 参照は文字で探します。名前は、引用符で囲んだ全体一致だけです。`"1-3"` の形の ID は、引用符で囲んだ物だけです
+- 依頼の「退役」の行に確定の画面が並ぶと落とします。通すのは、台帳の `replacedBy` がその画面で、行に「置き換え」「差し替え」「代わり」か矢印があるときだけです
 - 退役した画面の名前は、同じ名前の確定の画面があると、どちらを指すか決められないので落としません（件数は知らせます）
 - 比率（`ratio: "1:3"` のように、直前が ratio か比率の物）は ID と数えません
 
@@ -67,6 +68,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: E402,F401
 import figma_http  # noqa: E402
 
+#: 依頼の行で、片方がもう片方の置き換え先だと分かる言葉
+REPLACE_RX = re.compile(r'置き換え|置換|差し替え|代わり|→|⇒|->|=>')
 STATES = {'confirmed': '確定', 'review': '未確定', 'retired': '退役'}
 LABELS = {'confirmed': ['確定'], 'review': ['未確定', '確認中', 'レビュー中', 'Review'], 'retired': ['退役', '廃止', 'Archive']}
 ID_RX = re.compile(r'^\d+:\d+$')
@@ -295,8 +298,9 @@ def judge(ledger, seen, frames, exported, refs, found_links):
                      f'（残っている参照は探していません）: ' + '、'.join(them[:8]) + (' ほか' if len(them) > 8 else ''))
     for i in sorted((exported or set()) - set(ledger.screens)):
         out.append(f'{i}: 書き出しにありますが、台帳にありません')
-    # 「退役 A を B に置き換える」のように、退役の画面と並べて書いた行
-    beside_retired = {w for w, _, key, i, _ in found_links if key == ledger.file_key and seen[i] and ledger.zone_of(seen[i][1]) == 'retired'}
+    # 「退役 A を B に置き換える」の B。**台帳でも A の置き換え先が B の行だけ**（「退役した画面は次の2つ」に混ざった確定の画面を通さない）
+    successor = {(w, (ledger.screens.get(i) or {}).get('replacedBy')) for w, _, key, i, _ in found_links
+                 if key == ledger.file_key and seen[i] and ledger.zone_of(seen[i][1]) == 'retired'}
     for where, line, key, i, kept in found_links:
         if key != ledger.file_key:
             continue
@@ -305,11 +309,12 @@ def judge(ledger, seen, frames, exported, refs, found_links):
             out.append(f'依頼 {where}: リンクの先 {i} が Figma にありません')
             continue
         said, zone = state_word(ledger, LINK_RX.sub(' ', line)), ledger.zone_of(o[1])
-        if said == {'retired'} and zone == 'confirmed' and where in beside_retired:
+        if said == {'retired'} and zone == 'confirmed' and (where, i) in successor and REPLACE_RX.search(LINK_RX.sub(' ', line)):
             continue      # 「退役」は、同じ行のもう1つのリンクのこと
         if len(said) == 1 and zone not in said:
-            out.append(f'依頼 {where}: 「{STATES[said.pop()]}」と書いてありますが、{o[0]}（{i}）は'
-                       f'{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にあります')
+            out.append(f'依頼 {where}: 「{STATES[next(iter(said))]}」と書いてありますが、{o[0]}（{i}）は'
+                       f'{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にあります'
+                       + ('（退役の画面の置き換え先なら、台帳の replacedBy に書き、行に「置き換え」と書きます）' if said == {'retired'} and zone == 'confirmed' else ''))
         elif zone == 'retired' and said != {'retired'} and not kept:
             out.append(f'依頼 {where}: 退役した画面 {o[0]}（{i}・「{o[1]}」）を指しています。置き換え先のリンクに直してください'
                        '（退役の画面だと分かって書いているなら、同じ行に「退役」と書きます）')
@@ -598,6 +603,8 @@ def self_test():
                 ('部品の中の ID', {'maps': '["I5:5;1:3"]'}, ['退役した画面です', 'map.json:1']),
                 ('残す宣言の無いほうの参照', {'led': with_(['keep'], {'map.json#1:1': '別の画面'}), 'maps': '["1:3"]'}, ['map.json:1']),
                 ('退役だけを並べた行の、確定の画面', {'req': f'退役 {url}1-1 {url}1-1'}, ['「退役」と書いてありますが']),
+                ('退役の画面と並べた行の、確定の画面', {'req': f'退役した画面は次の2つ {url}1-3 {url}1-1'}, ['「退役」と書いてありますが、ホーム', 'replacedBy']),
+                ('台帳の置き換え先でない、確定の画面', {'led': with_(['screens', '1:3'], {'name': '旧ホーム', 'at': 'Archive', 'state': 'retired', 'why': '使わない'}), 'req': f'退役 {url}1-3 を {url}1-1 に置き換える'}, ['「退役」と書いてありますが、ホーム']),
                 ('確定と書いた行に混ざる退役の画面', {'req': f'確定 {url}1-1 {url}1-3'}, ['「確定」と書いてありますが、旧ホーム']),
                 ('依頼の状態が違う', {'req': f'確定した画面 {url}1%3A2'}, ['「確定」と書いてありますが'])):
             rc, out = go(**kw)

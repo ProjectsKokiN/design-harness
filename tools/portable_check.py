@@ -19,6 +19,9 @@ Windows は3台のうち1台（データ・ロジック担当）。そこで `ve
 | 外部コマンドを**名前のまま**起動 | `.bat` / `.cmd` は `CreateProcess` が解決しない |
 | `str(Path)` を `==` / `in` / `startswith` に使う | 区切りが `\\` になり、`/` 決め打ちと食い違う |
 
+この表のほかに、**`argparse` の `help=` の `%` を `%%` と書いていない**物も見ます。どの機体でも、`--help` を出すか、
+Python 3.14 以上で起動しただけで落ちます（`design_coverage.py`・2026-12-24）。案件の道具（`--paths`）でも見ます。
+
 **1つ目は実際に回して確かめる**（静的には分からない。入力次第で出る）。
 残り3つは静的に見る。
 
@@ -112,6 +115,20 @@ def _is_relative_to_call(node) -> bool:
             and node.func.attr == "relative_to")
 
 
+#: `%%` と `%(default)s` の形。これを除いて残る `%` は、argparse が書式と読んで落ちる
+HELP_OK = re.compile(r"%%|%\(\w+\)[#0\- +]*\d*(?:\.\d+)?[diouxXeEfFgGcrsa]")
+
+
+def _bad_help(node) -> bool:
+    """`help=` の文に、`%%` と書いていない `%` があるか。"""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("add_argument", "add_parser", "add_subparsers")):
+        return False
+    texts = [n.value for k in node.keywords if k.arg == "help" for n in ast.walk(k.value)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    return any("%" in HELP_OK.sub("", t) for t in texts)
+
+
 def _reason_ok(src_lines, lineno) -> bool:
     """その行に `# portable-ok:` の理由が書いてあるか。
 
@@ -146,6 +163,9 @@ def check_style(root, paths_only=False):
                                   "絵文字を出した瞬間に cp932 で死ぬ"))
 
         for node in ast.walk(tree):
+            if _bad_help(node):
+                ng.append((f.name, node.lineno, "**`help=` の `%` を `%%` と書いていない。**"
+                           "`--help` で落ちる。Python 3.14 以上では起動しただけで落ちる"))
             # **`str(Path)` の比較。** 説明の表には昔から載っているのに、
             # **当てていなかった**（2026-09-07 発見）。Windows は `str(Path)` が `\` を返すので、
             # `/` を決め打ちした比較は**必ず False** になる。実害: `ci_path_check` の
@@ -371,6 +391,15 @@ def self_test():
             "    subprocess.run([sys.executable, '-c', 'pass'])\n"
             "    subprocess.run(['git', 'status'])\n", encoding="utf-8")
         check(check_style(td) == [], f"綺麗な道具を咎めた: {check_style(td)}")
+
+        # ─── **`help=` の `%`**（2026-12-24・design_coverage.py が Python 3.14 で起動時に落ちた）
+        h = td / "helps.py"
+        for text, bad in (("'割合（%）'", True), ("f'{1}% 以上'", True), ("'100%d'", True), ("'既定 %(default)s・50%%'", False), ("'なし'", False)):
+            h.write_text("import _utf8  # noqa\ndef f(ap):\n    ap.add_argument('--x', help=" + text + ")\n", encoding="utf-8")
+            for paths in (False, True):
+                got = [m for n, _, m in check_style(td, paths) if n == "helps.py"]
+                check(bool(got) == bad, f"help の {text} の扱いが違う（--paths {paths}）: {got}")
+        h.unlink()
 
         # ─── **`text=True` に `encoding=` が無い**（2026-09-11・#110 の後）────
         # 実害（Windows が実測して報告）: `pin_check.py:68` が `git log --oneline` を

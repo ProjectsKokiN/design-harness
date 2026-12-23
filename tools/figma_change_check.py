@@ -10,6 +10,9 @@ key は書き出し器が 2026-11-03 から書く。どちらかの書き出し�
 **スタイルの書き出し（styles.json）どうしなら、段の入れ替わりを見る**（#206・2026-12-23）。文字スタイルを
 まとめて改名すると、**古い名前が別の段に付け直される**ことがある。古い名前で書いた指示は、消えずに
 **別の段に当たる**ので、名前の有無だけでは気づけない。同じ値がどの名前に移ったかで名指しする。
+**同じ名前の部品**（書き出しでは `名前#ID`・#239）は、元の名前に戻して照らす。コードにあるのは元の名前なので。
+前は1つだった名前に2つ目ができたときは、`名前 → 名前#ID` の変化として出す（元の名前の参照が、どちらを指すか決まらない）。
+
 書き出しはスタイルの ID を持たないので、値も名前も同時に変わった物は対応付けられない（「消えた」と出る）。
 """
 import argparse
@@ -19,7 +22,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
-from figma_names import to_identifier
+from figma_names import original_name, to_identifier
 
 
 def nodes(doc):
@@ -48,25 +51,35 @@ def nodes(doc):
 
 
 def changes(before, after):
-    old, new = nodes(before), nodes(after)
-    return [{'id': k, 'before': old[k], 'after': new[k]} for k in old.keys() & new.keys() if old[k] != new[k]]
+    old, new, out = nodes(before), nodes(after), []
+    for k in sorted(old.keys() & new.keys()):
+        o, n = ({**x[k], 'name': original_name(x[k]['name'])} for x in (old, new))
+        if o == n and original_name(old[k]['name']) == old[k]['name'] != new[k]['name']:
+            n['name'] = new[k]['name']      # 同じ名前の部品が増えて、元の名前では決まらなくなった
+        if o != n:
+            out.append({'id': k, 'before': o, 'after': n})
+    return out
 
 
 def keys_by_name(doc):
-    """名前 → key。部品セット・変異（`セット/変異`）・変数（`コレクション/名前`）。"""
+    """名前 → key の集合。部品セット・変異（`セット/変異`）・変数（`コレクション/名前`）。
+
+    同じ名前の部品（`名前#ID`）は、元の名前に集める。作り直すと ID も変わるので、`名前#ID` では対応が付かない。
+    """
     out = {}
     for key in ('componentSets', 'singleComponents'):
         for name, node in (doc.get(key) or {}).items():
+            name = original_name(name)
             if node.get('key'):
-                out[f'部品 {name}'] = node['key']
+                out.setdefault(f'部品 {name}', set()).add(node['key'])
             for vname, v in (node.get('variants') or {}).items():
                 if v.get('key'):
-                    out[f'部品 {name}/{vname}'] = v['key']
+                    out.setdefault(f'部品 {name}/{vname}', set()).add(v['key'])
     cols = doc.get('collections') or {}
     for cname, col in (cols.items() if isinstance(cols, dict) else ()):
         for v in (col.get('variables') or []) if isinstance(col, dict) else []:
             if isinstance(v, dict) and v.get('key') and v.get('name'):
-                out[f'変数 {cname}/{v["name"]}'] = v['key']
+                out.setdefault(f'変数 {cname}/{v["name"]}', set()).add(v['key'])
     return out
 
 
@@ -75,8 +88,9 @@ def recreated(before, after):
     old, new = keys_by_name(before), keys_by_name(after)
     if not old or not new:
         return [], False
-    return [{'name': n, 'before': old[n], 'after': new[n]}
-            for n in sorted(old.keys() & new.keys()) if old[n] != new[n]], True
+    # 消えた key と増えた key の両方があるときだけ、作り直し（同じ名前の部品が増えただけ・減っただけは、ここでは言わない）
+    return [{'name': n, 'before': '・'.join(sorted(old[n] - new[n])), 'after': '・'.join(sorted(new[n] - old[n]))}
+            for n in sorted(old.keys() & new.keys()) if old[n] - new[n] and new[n] - old[n]], True
 
 
 def _variables_only(doc):
@@ -190,6 +204,25 @@ def self_test():
         assert main(['--before', str(before), '--after', str(after)]) == 1, '変数の作り直しを通した'
         after.write_text(json.dumps(va), encoding='utf-8')
         assert main(['--before', str(before), '--after', str(after)]) == 0, '変わっていない変数を落とした'
+    # **同じ名前の部品**（`名前#ID`・#239）: 改名も作り直しも、元の名前で見つける
+    def twins(name, *parts):
+        return {'componentSets': {f'{name}#{i}': {'id': i, 'kind': 'single', 'key': k} for i, k in parts}}
+    ta = twins('Nav', ('1:11', 'K1'), ('11:1', 'K2'))
+    one = {'componentSets': {'Nav': {'id': '1:11', 'kind': 'single', 'key': 'K1'}}}
+    with tempfile.TemporaryDirectory() as td:
+        before, after, code = Path(td) / 'before.json', Path(td) / 'after.json', Path(td) / 'code.json'
+        code.write_text('{"component": "Nav"}', encoding='utf-8')
+        for a_, b_, want, why in (
+                (ta, twins('Menu', ('1:11', 'K1'), ('11:1', 'K2')), 1, '同じ名前の部品の改名を通した'),
+                (ta, twins('Nav', ('1:11', 'K1'), ('9:9', 'K9')), 1, '同じ名前の部品の作り直しを通した'),
+                (one, ta, 1, '同じ名前の部品が増えて、参照が決まらなくなったのを通した'),
+                (ta, ta, 0, '変わっていない同じ名前の部品を落とした'),
+                (ta, one, 0, '正を宣言しただけで落とした')):
+            before.write_text(json.dumps(a_), encoding='utf-8')
+            after.write_text(json.dumps(b_), encoding='utf-8')
+            assert main(['--before', str(before), '--after', str(after), '--references', str(code)]) == want, why
+    assert changes(ta, twins('Menu', ('1:11', 'K1')))[0]['before']['name'] == 'Nav'
+    assert recreated(ta, twins('Nav', ('1:11', 'K1'), ('9:9', 'K9')))[0] == [{'name': '部品 Nav', 'before': 'K2', 'after': 'K9'}]
     # **文字スタイルの改名**（#206）: 段がひとつずつずれ、古い名前が別の段に付いた
     sa = {'text': [{'name': 'Title/S', 'size': 16}, {'name': 'Title/M', 'size': 20}, {'name': 'Body', 'size': 14}]}
     sb = {'text': [{'name': 'Title/M', 'size': 16}, {'name': 'Title/L', 'size': 20}, {'name': 'Body', 'size': 15}]}

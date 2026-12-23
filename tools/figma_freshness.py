@@ -76,6 +76,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 import _figma_typings
+from figma_names import original_name
 import figma_http  # 鍵を付ける通信は、ここだけが行う（#221）
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -867,6 +868,8 @@ def self_test() -> int:
         cases.append((f'**上流を設定していなくても、未 push のコミットを見る**: {_rel.get("Card")}',
                       _rel.get('Card') == '作業中' and _rel.get('Tabs') == '無関係'
                       and _note is None))
+        cases.append(('**同じ名前の部品（`名前#ID`）も、対応表の元の名前で引く**',
+                      relatedness(['Card#1:11', 'Tabs#1:12'], _cfg, _r)[0] == {'Card#1:11': '作業中', 'Tabs#1:12': '無関係'}))
         # リモートが 1 つも無い → 全部のコミットが未 push → コミットしたファイルは「作業中」
         _git('remote', 'remove', 'origin')
         _rel, _note = relatedness(['Tabs'], _cfg, _r)
@@ -2186,7 +2189,7 @@ def relatedness(names, cfg, root):
     touched, complete = _changed_files(root)
     out = {}
     for n in names:
-        paths = by_name.get(n) or []
+        paths = by_name.get(n) or by_name.get(original_name(n)) or []     # 同じ名前の部品は `名前#ID`（#239）
         if not paths:
             out[n] = '不明'
         elif any(t == f or t.endswith('/' + f) or f.endswith('/' + t)
