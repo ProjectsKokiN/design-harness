@@ -857,16 +857,49 @@ CSS_SAMPLES = {
 }
 
 
-def unseen_in_css(css, config, project_root) -> list:
-    """この CSS に直値を書いても止まらない種類（`CSS_SAMPLES` の名前）。
+def unseen_in_css(css, config, project_root, disabled=()) -> list:
+    """この CSS に直値を書いても止まらない種類（`CSS_SAMPLES` の名前）。`disabled` は、無いものとして扱うルールの id。
 
     **ルールの有無ではなく、見本を当てて止まるかで決める**（2026-12-23 の監査）。CSS に当たるルールが1つでもあれば
     よいとしていたので、`file_extensions` に `.css` が無くても、拡張子を自分で名指しする別のルールがあるだけで
     「検査される」とみなし、余白と角丸の直値が誰にも見られないまま合格していた。
     """
-    conf = {**config, "rules": [r for r in config.get("rules", []) if r.get("type") != "react-web"]}
+    conf = {**config, "rules": [r for r in config.get("rules", []) if r.get("type") != "react-web"
+                                 and r.get("id") not in disabled]}
     return [kind for kind, samples in CSS_SAMPLES.items()
             if not all(scan(".harness-sample {\n  " + s + "\n}\n", conf, css, project_root)[0] for s in samples)]
+
+
+def marks_in_css(css, config, project_root):
+    """CSS の中の除外の印が、代わりの検査を消していないか。消していれば、その説明（#238）。
+
+    TSX の側は「中身は CSS の側で検査する」として通す。**その CSS が自分で検査を切っていれば、どこも見ていない。**
+
+    - `ignore_for_file:` で直値を止めるルールを無効にした → 通さない（行を特定しない除外なので、代わりが無い）
+    - 行の `harness-ignore` → **理由が書いてあれば通す**（TSX に直接書いた値の除外と同じ扱い）。理由が無ければ通さない
+    """
+    try:
+        content = css.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return f"を読めません（{type(e).__name__}）。中身を検査できているか確かめられません"
+    off = ignored_rule_ids(content)
+    lost = unseen_in_css(css, config, project_root, off) if off else []
+    if lost:
+        return (f"は、ファイルの中の ignore_for_file で{'・'.join(lost)}の検査を無効にしています。クラスの中を誰も見ていないので、"
+                "外して、残す値の行にだけ理由つきの harness-ignore を書いてください")
+    if IGNORE_MARK not in content:
+        return None
+    conf = {**config, "rules": [r for r in config.get("rules", []) if r.get("type") != "react-web"]}
+    lines = content.splitlines()
+
+    def reasoned(n):        # 記号だけの理由（`harness-ignore:` など）は、理由に数えない
+        return any(IGNORE_MARK in x and re.search(r"\w", ignore_reason(x)) for x in lines[max(0, n - 2):n])
+    bare = sorted({o["line"] for o in scan(content, conf, css, project_root)[2]
+                   if o["kind"] == "ignored" and o["line"] and not reasoned(o["line"])})
+    if bare:
+        return (f"の {'・'.join(map(str, bare))} 行目は、理由の無い harness-ignore で検査から外れています。"
+                "誰も見ていない値なので、理由を書くか、トークンに直してください")
+    return None
 
 
 def css_module_gaps(modules, path, where, config, project_root) -> list:
@@ -902,6 +935,10 @@ def css_module_gaps(modules, path, where, config, project_root) -> list:
             if unseen:
                 out.append(line + f"に{'・'.join(unseen)}の直値を書いても止まりません。クラスの中を誰も見ていないので、"
                            f"file_extensions に {css.suffix} を足すか、それを止める（error の）ルールを足してください")
+                continue
+            why = marks_in_css(css, config, project_root)
+            if why:
+                out.append(line + why)
     return out
 
 

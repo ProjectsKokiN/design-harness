@@ -123,6 +123,26 @@ class Improvements(unittest.TestCase):
             r = run('./b.module.css')
             self.assertEqual(r.returncode, 2)
             self.assertIn('が見つかりません', r.stderr)
+            # CSS の中で検査を切っていれば、TSX の側も通さない（切った CSS を「見ている」と数えない）
+            for name in ('no-raw-hex, no-non-token-color', 'avoid_raw_hex, avoid_non_token_color', 'no-raw-spacing'):
+                css.write_text(f'/* ignore_for_file: {name} */\n.card {{ color: var(--text); }}\n', encoding='utf-8')
+                r = run()
+                self.assertEqual(r.returncode, 2, (name, r.stdout + r.stderr))
+                self.assertIn('ignore_for_file で', r.stderr)
+            # 切っても、ほかのルールが同じ直値を止めるなら通す
+            for name in ('no-such-rule', 'no-raw-hex'):
+                css.write_text(f'/* ignore_for_file: {name} */\n.card {{ color: var(--text); }}\n', encoding='utf-8')
+                r = run()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # 行の除外は、理由があれば通す。無ければ（空白や記号だけでも）通さない
+            css.write_text('.card {\n  color: #ff0000; /* harness-ignore: 外部の埋め込みの指定色 */\n}\n', encoding='utf-8')
+            r = run()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for mark in ('/* harness-ignore */', '/* harness-ignore: */', '/* harness-ignore -- */'):
+                css.write_text(f'.card {{\n  color: #ff0000; {mark}\n}}\n', encoding='utf-8')
+                r = run()
+                self.assertEqual(r.returncode, 2, (mark, r.stdout + r.stderr))
+                self.assertIn('の 2 行目は、理由の無い harness-ignore', r.stderr)
 
     def test_directory_input(self):
         with tempfile.TemporaryDirectory() as td:
