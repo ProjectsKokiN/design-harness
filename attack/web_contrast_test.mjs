@@ -21,6 +21,7 @@ const P = {
   '/nofocus': '<style>:focus-visible{outline:0}</style><a href="#">次へ</a>', '/inset': '<style>:focus-visible{outline:2px solid #fff;outline-offset:-4px}</style><button style="background:#222;color:#fff">濃い</button>', '/fillfocus': '<style>:focus-visible{outline:0;background:#fafafa}</style><a href="#">次へ</a>',
   '/tab': `<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid ${BLUE}}</style><button role="tab" aria-selected="true">一</button><button role="tab">二</button>`, '/tabok': '<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid #0017c1}</style><button role="tab" aria-selected="true">一</button>',
   '/pseudo': `<style>[aria-current]{position:relative}[aria-current]::before{content:"";position:absolute;left:0;bottom:0;width:9px;height:2px;background:${BLUE}}</style><a href="#" aria-current="page">いま</a>`, '/bold': '<a href="#" aria-current="page" style="font-weight:700">いま</a>',
+  '/plain': '<p>字だけの画面</p>',
   '/icon': `<a href="#" class="on"><svg width="9" height="9"><rect width="9" height="9" fill="${BLUE}"/></svg>x</a>`, '/native': '<input type="checkbox" checked style="appearance:auto">',
   '/line': `<div class="meter" style="border:1px solid #ddd">x</div><i class="bar" style="display:block;height:2px;width:50px;background:#ddd"></i>`, '/image': '<div style="background:linear-gradient(#fff,#000);padding:9px"><input></div>', '/bare': '<div style="border:1px solid #767676"><input style="border:0;background:none"></div>',
 };
@@ -30,12 +31,20 @@ test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
     const url = `http://127.0.0.1:${server.address().port}`, conf = (path, edit = {}) => ({chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, browsers: ['chromium', 'webkit'], pages: [{name: path, url: url + path, viewport: {width: 800, height: 600}}], ...edit});
-    const run = (path, edit) => check(conf(path, edit)), low = r => r.results.filter(x => x.status !== 'checked');
+    const run = (path, edit) => check(conf(path, edit)), zero = x => x.status === 'unverified' && /0件/.test(x.why), low = r => r.results.filter(x => x.status !== 'checked' && !zero(x));
     const none = async (path, edit) => { const r = await run(path, edit); assert.deepEqual(low(r), [], path); return r; };
     const say = async (path, kind, rx, edit) => { const r = await run(path, edit), b = low(r); assert.ok(b.length === 2 && b.every(x => x.status === 'failed' && x.kind === kind && rx.test(x.detail)), `${path} ${JSON.stringify(b)} ${JSON.stringify(r.notes)}`); return r; };
     const noted = (r, rx) => assert.ok(r.notes.some(n => rx.test(n)), JSON.stringify(r.notes));
 
     const good = await none('/good');
+    assert.ok(!good.results.some(zero), '照らしたのに0件と言った');
+    // 照らす物が1つも無い画面・当たらない設定・対象外の部品は、名前か数で出る。全部の画面が0件なら、確かめられなかった
+    const bare = await run('/text', {lines: ['.nothing'], ignore: [{selector: '.none', why: 'x'}]});
+    const plain = await run('/plain');
+    assert.ok(plain.results.some(zero), JSON.stringify(plain.results)); noted(plain, /照らす物が1つも無かった画面: \/plain/);
+    noted(bare, /lines \.nothing は、どの画面にもありません/); noted(bare, /ignore \.none は/);
+    const boxes = await run('/native');
+    assert.ok(boxes.notes.some(n => /既定のチェックボックスとラジオ（対象外）: \d+ 件/.test(n)), JSON.stringify(boxes.notes));
     noted(good, /飾りの線（対象外）: 4 件/);           // hr とカードを、2つのブラウザで
     assert.deepEqual([good.results[0].枠, good.results[0].フォーカス], [2, 3]);
     await say('/border', '枠', /#7096f8 と背景 #ffffff は 2\.8\d:1/);

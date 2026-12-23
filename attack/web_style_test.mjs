@@ -59,7 +59,8 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     assert.ok(none.every(x => x.status === 'unverified') && none.filter(x => /1つもありません/.test(x.why)).length === 2, JSON.stringify(none));
     assert.match(bad(await run('/zzz'))[0].detail, /HTTP 404/);
     assert.equal(bad(await run('/ignored')).length, 2);
-    assert.deepEqual(bad(await run('/ignored', {ignore: [{selector: '.badge', why: '下書きの帯'}]})), []);
+    const held = await run('/ignored', {ignore: [{selector: '.badge', why: '下書きの帯'}]});
+    assert.deepEqual([bad(held), held.results.find(r => r.status === 'checked').ignored], [[], 1]);
 
     // 宣言。件数が合うときだけ通る
     const known = (count, more = {}) => ({known: [{style: '15px/400/24px/0px', measured: {count}, why: '差し替え待ち', decision: {id: '7', says: 'この字は残してよい'}, ...more}]});

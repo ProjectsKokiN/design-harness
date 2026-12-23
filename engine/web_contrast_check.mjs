@@ -117,7 +117,8 @@ async function collect({lines, selected, ignore}) {
     el.blur();
   }
   still.remove();
-  return {found: out, plain, unsure, counts: {枠: controls.length, フォーカス: focused}};
+  const miss = [...lines.map(s => ['lines', s]), ...selected.map(s => ['selected', s]), ...ignore.map(s => ['ignore', s])].filter(([, s]) => !document.querySelector(s)).map(a => a.join(' '));
+  return {found: out, plain, unsure, miss, native: [...document.querySelectorAll('input[type=checkbox], input[type=radio]')].filter(el => shown(el) && native(el)).length, counts: {枠: controls.length, フォーカス: focused}};
 }
 
 export async function check(config) {
@@ -125,7 +126,8 @@ export async function check(config) {
   const scope = {lines: config.lines ?? [], selected: config.selected ?? [], ignore: (config.ignore ?? []).map(g => g.selector)}, browsers = pickBrowsers(config, ['chromium']);
   const plan = named(browsers.flatMap(browser => config.pages.map(p => ({browser, p, label: `${p.viewport.width}x${p.viewport.height} ${p.name}`}))));
   const low = new Map(), unsure = new Map();
-  let plain = 0;
+  const missed = new Map(), empty = [];
+  let plain = 0, native = 0, opened = 0;
   const note = (map, key, at) => map.set(key, [...(map.get(key) ?? []), at]);
   const run = await runPlan(config, plan, async (browser, {browser: name, p}, rows) => {
     const where = {browser: name, name: p.name, url: p.url, viewport: `${p.viewport.width}x${p.viewport.height}`}, {context, page} = await open(browser, p);
@@ -135,7 +137,9 @@ export async function check(config) {
       await page.keyboard.press('Shift');            // キーボードで使っている状態にする（:focus-visible のため）
       await page.evaluate(installColor);
       const got = await page.evaluate(collect, scope);
-      plain += got.plain;
+      plain += got.plain; native += got.native; opened++;
+      for (const m of got.miss) note(missed, m, p.name);
+      if (!got.found.length) empty.push(p.name);
       for (const u of got.unsure) note(unsure, u, p.name);
       let bad = 0;
       for (const f of got.found) {
@@ -150,7 +154,12 @@ export async function check(config) {
   });
   const few = l => { const u = [...new Set(l)]; return u.slice(0, 5).join('、') + (u.length > 5 ? ` ほか ${u.length - 5} 件` : ''); };
   for (const [key, l] of [...low].sort((a, b) => b[1].length - a[1].length)) { const [browser, kind, say] = key.split('\n'); run.results.push({browser, status: 'failed', check: 'contrast', kind, count: l.length, detail: `${say}（${NEED}:1 が要ります）`, where: few(l)}); }
+  // 1つも照らしていないのに、届いているように見せない
+  if (opened && !run.results.some(r => r.looked)) run.results.push({status: 'unverified', why: '照らした物が、どの画面にも1つもありません（見る対象が0件です）'});
   return {...run, notes: [
+    ...(empty.length ? [`照らす物が1つも無かった画面: ${[...new Set(empty)].join('、')}`] : []),
+    ...[...missed].filter(([, l]) => l.length === opened).map(([m]) => `設定の ${m} は、どの画面にもありません`),
+    ...(native ? [`ブラウザが描く既定のチェックボックスとラジオ（対象外）: ${native} 件`] : []),
     `飾りの線（対象外）: ${plain} 件。飾りではない線は、設定の lines に書いてください`,
     ...[...unsure].map(([u, l]) => `確かめられない物: ${u}（${few(l)}）`),
     '**届かない色が Figma のとおりなら、実装で変えないでください。**そのまま作り、デザイナーへ差し戻します',

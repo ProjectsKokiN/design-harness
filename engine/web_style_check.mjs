@@ -113,6 +113,7 @@ function validate(config, pages) {
 
 // ページの中で、見えている字を持つ要素を1つずつ集める
 function collect(ignore) {
+  let ignored = 0;
   const out = [], skip = el => ignore.some(sel => el.closest(sel));
   const seen = el => {
     if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TITLE', 'OPTION'].includes(el.tagName.toUpperCase()) || skip(el)) return false;
@@ -133,11 +134,12 @@ function collect(ignore) {
       const boxed = own.some(n => { const r = document.createRange(); r.selectNodeContents(n); return [...r.getClientRects()].some(q => q.width > 0 && q.height > 0); });
       const field = ['INPUT', 'SELECT'].includes(el.tagName) && !['hidden', 'checkbox', 'radio', 'range', 'color', 'file', 'image'].includes(el.type) ? (el.tagName === 'SELECT' ? el.selectedOptions[0]?.text : el.value || el.placeholder) : el.tagName === 'TEXTAREA' ? el.value || el.placeholder : '';
       if (!(boxed && el.tagName !== 'TEXTAREA') && !field?.trim()) continue;
+      if (skip(el)) { ignored++; continue; }
       if (seen(el)) add(el, field?.trim() ? field : own.map(n => n.data).join(''), Boolean(field?.trim()));
     }
   };
   walk(document);
-  return out;
+  return {all: out, ignored};
 }
 
 export async function check(config, base = '.') {
@@ -153,11 +155,11 @@ export async function check(config, base = '.') {
       const why = await arrive(page, p);
       if (why) { rows.push({...where, status: 'failed', check: 'open', target: p.url, detail: why}); return; }
       await page.evaluate(() => document.fonts.ready.then(() => true));
-      const all = await page.evaluate(collect, ignore);
+      const {all, ignored} = await page.evaluate(collect, ignore);
       if (!all.length) { rows.push({...where, status: 'unverified', why: '見えている字が1つもありません'}); return; }
       const bad = all.filter(s => !table.some(t => hits(s, t)));
       off.get(name).push(...bad.map(s => ({key: keyOf(s), page: p.name, target: s.target})));
-      rows.push({...where, status: 'checked', texts: all.length, off: bad.length});
+      rows.push({...where, status: 'checked', texts: all.length, ignored, off: bad.length});
     } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: p.url, detail: String(e)}); }
     finally { await context.close(); }
   });

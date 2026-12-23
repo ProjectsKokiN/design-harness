@@ -8,7 +8,7 @@
 // - #192: ページ（か設定の全体）の ignore: [{selector, why}] に書いた要素（下書きだけに出る PREVIEW の帯など）は、
 //   点検される側にも、当たり判定の相手（上に重なっているもの）にもしない。**理由（why）が無ければ確かめない（2）**。
 //   allow は「その要素のその違反を許す」、ignore は「その要素はページに無いものとして測る」
-// - #233: 意図した作りを違反に数えない。外した物は、型ごとの件数を結果の `passed` に出す（黙って捨てない）。
+// - #233: 意図した作りを違反に数えない。外した物は、型ごとの件数を結果の `passed`、名前を `passedNames` に出す（黙って捨てない）。
 //   行の高さが字より低い縦のはみ出し・スクロール枠の外・何も塗っていない物の下・hover や focus で出る物。
 //   allow には `by`（切った要素・上に重なった要素）を書ける。書けば、別の要素による指摘は残る
 // - #236: allow が**どの画面でも当たらなくなったら落とす**（宣言が古い）。`measured: {count}` に、許す要素の数（1画面で最も多いとき）を
@@ -62,11 +62,11 @@ export const INIT = () => {
   S.host = el => { while (el.parentElement && getComputedStyle(el).display === 'contents') el = el.parentElement; return el; };
   S.rendered = el => S.host(el).checkVisibility();
   // 違反に数えなかった物を、型ごとに要素の数で数える（同じ要素を、測る時点ごとに数え直さない・#233）
-  S.passed = {};
+  S.passed = {}; S.passedNames = {}; S.known = new Set(); S.looked = new Set(); S.drew = false;
   const passedSeen = {};
   S.pass = (kind, el) => {
     const seen = passedSeen[kind] ??= new WeakSet();
-    if (!seen.has(el)) { seen.add(el); S.passed[kind] = (S.passed[kind] ?? 0) + 1; }
+    if (!seen.has(el)) { seen.add(el); S.passed[kind] = (S.passed[kind] ?? 0) + 1; (S.passedNames[kind] ??= new Set()).add(S.desc(el)); }
   };
   // その要素の字を切る枠。**自分の枠も入れる**（自分の overflow・行数の指定・1×1px の隠し方は、自分の字を切る・#218）。
   // position: fixed・absolute は、位置の基準にならない祖先には切られない
@@ -87,6 +87,34 @@ export const INIT = () => {
     }
     return out;
   };
+  // スクロールする枠の中の1行（字の塗られる範囲 k）が、**人がスクロールすれば読めるか**（#233）。読めないなら、その枠を返す。
+  // 動かせる範囲で、字の高さが枠に入り、行の左端と右端のどちらにも届くこと。潰れた枠・動かしても届かない位置は読めない
+  S.stuck = (el, k) => {
+    let {l, t, r, b} = k;
+    for (const {el: p, cs} of S.clippers(el)) {
+      const sx = ['auto', 'scroll'].includes(cs.overflowX), sy = ['auto', 'scroll'].includes(cs.overflowY);
+      if (!sx && !sy) continue;
+      // 縮小・拡大（transform）された枠は、画面の上の大きさに直して比べる
+      const q = p.getBoundingClientRect(), zx = p.offsetWidth ? q.width / p.offsetWidth : 1, zy = p.offsetHeight ? q.height / p.offsetHeight : 1;
+      const v = {l: q.left + p.clientLeft * zx, t: q.top + p.clientTop * zy};
+      v.r = v.l + p.clientWidth * zx; v.b = v.t + p.clientHeight * zy;
+      const flex = /flex/.test(cs.display) ? cs.flexDirection : '';
+      // 残りの動かせる距離 [戻る, 進む]。右から並べる枠は、位置が負の向きに進む
+      const room = (at, most, minus, z) => (minus || at < 0 ? [-most - at, -at] : [-at, most - at]).map(n => n * z);
+      const y = room(p.scrollTop, Math.max(0, p.scrollHeight - p.clientHeight), flex === 'column-reverse', zy);
+      const x = room(p.scrollLeft, Math.max(0, p.scrollWidth - p.clientWidth), (cs.direction === 'rtl') !== (flex === 'row-reverse'), zx);
+      const slack = Math.max(1, 0.15 * (b - t)) / 2;       // 上下で合わせて、字の高さの15%まで
+      // 縦: 字の全部の高さが入る位置があるか
+      const y0 = Math.max(y[0], b - v.b - slack), y1 = Math.min(y[1], t - v.t + slack);
+      if (sy && y0 > y1 + 0.5) return p;
+      // 横: 左端が見える位置と、右端が見える位置の両方があるか。枠の幅は、1字ぶんより広いこと
+      if (sx && (v.r - v.l < Math.min(r - l, b - t) - 1 || l - v.l < x[0] - 1 || r - v.r > x[1] + 1)) return p;
+      const near = (lo, hi) => Math.min(hi, Math.max(lo, 0)), my = sy ? near(y0, y1) : 0, mx = sx ? near(x[0], Math.max(x[0], Math.min(x[1], l - v.l))) : 0;
+      t = Math.max(v.t, t - my); b = Math.min(v.b, b - my);
+      l = Math.max(v.l, l - mx); r = Math.min(v.r, Math.max(l + 1, r - mx));
+    }
+    return null;
+  };
   // 上に重なった要素が、その点に何かを塗っているか（#233）
   const alpha = color => {
     const m = /^rgba?\(([^)]+)\)$/.exec(color);
@@ -102,6 +130,9 @@ export const INIT = () => {
     const image = cs.borderImageSource && cs.borderImageSource !== 'none';
     for (const [on, color] of [[w.t && y <= k.t + w.t, cs.borderTopColor], [w.r && x >= k.r - w.r, cs.borderRightColor], [w.b && y >= k.b - w.b, cs.borderBottomColor], [w.l && x <= k.l + w.l, cs.borderLeftColor]])
       if (on) v = Math.max(v, image ? 2 : alpha(color));
+    // 箱の内側に引いた線（outline-offset が負）。箱の外の線は、当たり判定に出ないので見られない
+    const line = parseFloat(cs.outlineWidth) || 0, deep = -(parseFloat(cs.outlineOffset) || 0), inside = Math.min(x - k.l, k.r - x, y - k.t, k.b - y);
+    if (cs.outlineStyle !== 'none' && line > 0 && inside >= deep - line && inside <= deep) v = Math.max(v, alpha(cs.outlineColor));
     for (const one of (cs.boxShadow ?? 'none').split(/,(?![^(]*\))/)) {
       if (!/\binset\b/.test(one)) continue;
       const color = /[a-z-]+\([^)]*\)/.exec(one)?.[0] ?? '', [dx = 0, dy = 0, blur = 0, spread = 0] = (one.replace(color, '').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
@@ -122,6 +153,19 @@ export const INIT = () => {
     el.setAttribute('data-hr-only', pseudo);
     try { return fn(); } finally { el.removeAttribute('data-hr-only'); }
   };
+  // SVG の図形が、その点に塗っている濃さ。透明な塗り（当たり判定を広げるための四角など）は塗りに数えない
+  const shape = (el, cs, x, y) => {
+    const ink = (v, o) => v === 'none' ? 0 : (/^url/.test(v) ? 1 : alpha(v)) * parseFloat(o || 1);
+    const fill = ink(cs.fill, cs.fillOpacity), stroke = parseFloat(cs.strokeWidth) > 0 ? ink(cs.stroke, cs.strokeOpacity) : 0;
+    if (!el.isPointInFill || !el.getScreenCTM) return 2;
+    if ((fill >= 0.05) === (stroke >= 0.05) || cs.stroke === 'none' || cs.fill === 'none') return Math.max(fill, stroke);
+    // 塗りと線の片方だけが透明なら、その点がどちらの上かで決める
+    const m = el.getScreenCTM(), p = el.ownerSVGElement?.createSVGPoint();
+    if (!m || !p) return 2;
+    p.x = x; p.y = y;
+    const q = p.matrixTransform(m.inverse());
+    return Math.max(el.isPointInFill(q) ? fill : 0, el.isPointInStroke(q) ? stroke : 0);
+  };
   // 返す値: 0 塗っていない・0〜1 塗りの濃さ・2 画像など、濃さを決められない塗り
   S.paint = (el, x, y) => {
     const o = opacity(el);
@@ -129,7 +173,7 @@ export const INIT = () => {
     const cs = getComputedStyle(el), tag = el.tagName.toLowerCase();
     if (cs.visibility === 'hidden') return 0;
     if (['img', 'video', 'canvas', 'iframe', 'object', 'embed'].includes(tag)) return 2;
-    if (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'svg') return 2;
+    if (el.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'svg') return shape(el, cs, x, y) === 2 ? 2 : shape(el, cs, x, y) * o;
     const k = box(el);
     let v = x >= k.l && x <= k.r && y >= k.t && y <= k.b ? Math.max(back(cs), edge(cs, k, x, y)) : 0;
     for (const pseudo of ['before', 'after']) {
@@ -153,6 +197,12 @@ export const INIT = () => {
       if ([...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) v = Math.max(v, inkAlpha(cs));
     }
     return v === 2 ? 2 : v * o;
+  };
+  // shadow DOM の中の要素が、その点に塗っている濃さ（中は、外からの当たり判定には出てこない）
+  S.shadow = (h, x, y) => {
+    if (!h.shadowRoot) return 0;
+    const v = Math.max(0, ...h.shadowRoot.elementsFromPoint(x, y).filter(n => n.getRootNode() === h.shadowRoot).map(n => Math.max(S.paint(n, x, y), S.shadow(n, x, y))));
+    return v === 2 ? (opacity(h) < 0.05 ? 0 : 2) : v * opacity(h);
   };
   // 行の箱のうち、字が実際に塗られる高さ。行の箱は字より高いので、そのまま比べると上下に並んだ行まで重なりに数える
   let brush = null;
@@ -178,32 +228,51 @@ export const INIT = () => {
   // 画面に出ている字の全部（1行ずつ）と、字を持つ疑似要素の親
   S.scan = () => {
     const texts = [], marks = [], seen = new Map();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    // shadow DOM の中の字は、外から見える入れ物（一番外の host）の字として見る。中の host の透明さも掛ける
+    const nodes = [], walk = (root, host, o) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      for (let n = walker.currentNode; n; n = walker.nextNode()) {
+        if (n.nodeType === 3 && n.parentElement) nodes.push([n, host, o]);
+        else if (n.nodeType === 1 && n.shadowRoot) walk(n.shadowRoot, host ?? n, o * opacity(n));
+      }
+    };
+    walk(document.body, null, 1);
+    for (const [n, outer, o] of nodes) {
       const el = n.parentElement;
+      if (outer && !S.rendered(el)) continue;
       if (!n.textContent.trim() || ['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName)) continue;
       if (!seen.has(el)) { const cs = getComputedStyle(el); seen.set(el, {cs, a: cs.visibility === 'hidden' ? 0 : opacity(el) * inkAlpha(cs)}); }
-      const {cs, a} = seen.get(el);
+      const {cs} = seen.get(el), a = seen.get(el).a * o;
       if (a < 0.05) continue;
       const range = document.createRange(); range.selectNodeContents(n);
       for (const q of range.getClientRects()) {
         if (q.width <= 0 || q.height <= 0 || q.bottom <= 0 || q.top >= innerHeight || q.right <= 0 || q.left >= innerWidth) continue;
         const k = clip(S.ink(n, cs, q), el);
-        if (k.r > k.l && k.b > k.t) texts.push({el, host: S.host(el), a, k});
+        if (k.r > k.l && k.b > k.t) texts.push({el: outer ?? el, host: outer ?? S.host(el), inner: !!outer, a, k});
       }
     }
     for (const el of document.body.querySelectorAll('*')) for (const pseudo of ['before', 'after']) {
       const ps = getComputedStyle(el, '::' + pseudo);
       if (words(ps) && ps.fontSize !== '0px') { const a = opacity(el) * parseFloat(ps.opacity) * inkAlpha(ps); if (a >= 0.05) marks.push({el, pseudo, a}); }
     }
-    return {texts, marks};
+    const shapes = [];
+    for (const svg of document.body.querySelectorAll('svg')) {
+      const cs = getComputedStyle(svg);
+      if (svg.ownerSVGElement || cs.visibility === 'hidden' || opacity(svg) < 0.05) continue;
+      // 線の太さの分は、当たり判定で確かめるので、箱は少し広く取ってよい
+      for (const el of svg.querySelectorAll('path, line, polyline, polygon, rect, circle, ellipse, use')) {
+        const q = el.getBoundingClientRect(), wide = parseFloat(getComputedStyle(el).strokeWidth) || 0;
+        if (q.right + wide > 0 && q.bottom + wide > 0 && q.left - wide < innerWidth && q.top - wide < innerHeight && (q.width || q.height)) shapes.push({el, k: {l: q.left - wide, t: q.top - wide, r: q.right + wide, b: q.bottom + wide}});
+      }
+    }
+    return {texts, marks, shapes};
   };
   // el の1行（字の塗られる範囲 k）の上に重なった要素と、その濃さ。points では箱・枠線・影・画像も見る。
   // **字どうしは、点ではなく塗られる範囲の重なりで見る**（#233。中心の1点だけでは、短い字・ずれた行を見逃す）
   S.covers = (el, k, points, skip, page) => {
     const out = new Map(), add = (h, v) => out.set(h, Math.max(out.get(h) ?? 0, v));
     for (const [x, y] of points) for (const h of S.over(el, x, y, skip)) {
-      add(h, S.paint(h, x, y));
+      add(h, Math.max(S.paint(h, x, y), S.shadow(h, x, y)));
       // 中心は空いていても、横の枠線が字の高さの4分の1以上にかかっていれば覆っている
       const cs = getComputedStyle(h), q = box(h), tall = (k.b - k.t) / 4;
       for (const [u, d, color] of [[q.t, q.t + parseFloat(cs.borderTopWidth), cs.borderTopColor], [q.b - parseFloat(cs.borderBottomWidth), q.b, cs.borderBottomColor]])
@@ -214,6 +283,22 @@ export const INIT = () => {
       const l = Math.max(k.l, t.k.l), r = Math.min(k.r, t.k.r), u = Math.max(k.t, t.k.t), d = Math.min(k.b, t.k.b);
       if (r - l < 2 || d - u < Math.max(2, 0.15 * Math.min(k.b - k.t, t.k.b - t.k.t))) continue;
       if (S.over(el, (l + r) / 2, (u + d) / 2, skip).includes(t.host)) add(t.el, t.a);
+    }
+    // SVG の絵も、中心の1点ではなく、**描かれた線が字の範囲に入っている大きさ**で見る（細い線は、中心の点には当たらない）
+    for (const t of page.shapes) {
+      if (el.contains(t.el) || t.el.ownerSVGElement?.contains(el) || skip(t.el) || out.get(t.el) > 0) continue;
+      const l = Math.max(k.l, t.k.l, 0), r = Math.min(k.r, t.k.r, innerWidth - 1), u = Math.max(k.t, t.k.t, 0), d = Math.min(k.b, t.k.b, innerHeight - 1);
+      if (r - l < 2 || d - u < 2) continue;
+      const dx = Math.max(1, (r - l) / 160), dy = Math.max(1, (d - u) / 16), need = Math.max(2, 0.15 * (k.b - k.t));
+      let a = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      scan: for (let y = u + dy / 2; y < d; y += dy) for (let x = l + dx / 2; x < r; x += dx) {
+        if (!S.over(el, x, y, skip).includes(t.el)) continue;
+        const v = S.paint(t.el, x, y);
+        if (v < 0.05) continue;
+        a = Math.max(a, v); x0 = Math.min(x0, x - dx / 2); x1 = Math.max(x1, x + dx / 2); y0 = Math.min(y0, y - dy / 2); y1 = Math.max(y1, y + dy / 2);
+        if (x1 - x0 >= 2 && y1 - y0 >= need && a >= 0.5) break scan;
+      }
+      if (x1 - x0 >= 2 && y1 - y0 >= need) add(t.el, a);
     }
     if (page.marks.length) {
       const w = k.r - k.l, h = k.b - k.t, count = Math.min(12, Math.max(3, Math.ceil(w / 12)));
@@ -229,9 +314,10 @@ export const INIT = () => {
   };
   // 点の上に重なっている要素を、上から順に。押せない要素（pointer-events: none）も当たり判定に入れる
   S.over = (el, x, y, skip) => {
-    const out = [];
-    for (const h of document.elementsFromPoint(x, y)) {
-      if (h === el || el.contains(h) || h.contains(el)) break;
+    const out = [], all = document.elementsFromPoint(x, y), own = all.findIndex(h => h === el || el.contains(h));
+    for (const [i, h] of all.entries()) {
+      // 祖先が自分より上に出るのは、z-index: -1 などで祖先の背景の後ろに入ったとき。そのときは祖先も「上にある物」
+      if (h === el || el.contains(h) || (h.contains(el) && own < i)) break;
       if (!skip(h)) out.push(h);
     }
     return out;
@@ -301,6 +387,8 @@ export const INIT = () => {
     still.textContent = '*, *::before, *::after { transition: none !important; }';
     document.documentElement.append(still);
     const seen = el => opacity(el) * (getComputedStyle(el).visibility === 'hidden' ? 0 : 1);
+    // 画面全体に付けた規則（body:hover など）は、重ねる相手が分からないので「重ねると出る」に数えない
+    const whole = n => n === document.body || n === document.documentElement;
     const up = el => { const a = []; for (let n = el; n; n = n.parentElement) a.push(n); return a; };
     const marked = (marks, fn) => {
       for (const [name, els] of marks) for (const n of els) n.setAttribute(name, '');
@@ -341,13 +429,13 @@ export const INIT = () => {
         const line = up(el), hiddenNodes = line.filter(n => seen(n) < 0.05);
         const mine = parts.filter(p => line.some(n => hits(n, p.any)));
         const near = sets => [...new Set(mine.flatMap(p => [...sets(p)].flatMap(all)))]
-          .map(n => [n.contains(el) ? line.indexOf(n) : 1000 + line.findIndex(a => a.contains(n)), n]).sort((a, b) => a[0] - b[0]).slice(0, 200).map(a => a[1]);
+          .map(n => [n.contains(el) ? line.indexOf(n) : 1000 + line.findIndex(a => a.contains(n)), n]).filter(a => !whole(a[1])).sort((a, b) => a[0] - b[0]).slice(0, 200).map(a => a[1]);
         const shows = marks => marked(marks, () => mine.some(p => line.some(n => hits(n, p.sel))) && seen(el) >= 0.9);
         const byHover = near(p => p.hover).some(host => {
-          if (!shows([['data-hr-hover', up(host)]])) return false;
+          if (!shows([['data-hr-hover', up(host).filter(n => !whole(n))]])) return false;
           if (!point.has(host)) point.set(host, pointed(host));
           const chain = point.get(host);
-          return chain !== null && shows([['data-hr-hover', chain.filter(n => seen(n) >= 0.05)]]);
+          return chain !== null && shows([['data-hr-hover', chain.filter(n => !whole(n) && seen(n) >= 0.05)]]);
         });
         // 重ねると出る作りなのに重ねて出せない物は、focus で出ても数えない
         const broken = () => shows([['data-hr-hover', [...line, ...hiddenNodes]]]) || near(p => p.hover).some(host => shows([['data-hr-hover', up(host)]]));
@@ -375,6 +463,11 @@ export const INIT = () => {
     if (node && (q.height < 5 || parseFloat(cs.fontSize) < 1)) return no(`字が小さすぎます（高さ ${q.height.toFixed(1)}px）`);
     if (opacity(n) < 0.05 || cs.visibility === 'hidden') return no('見えません（不透明度か visibility）');
     if (node && inkAlpha(cs) < 0.05) return no('字の色が透明です');
+    const faint = opacity(n) * (node ? inkAlpha(cs) : 1);
+    if (faint < 0.3) return no(`薄すぎます（濃さ ${Math.round(faint * 100)}%）`);
+    let blur = 0;
+    for (let p = n; p; p = p.parentElement) blur += parseFloat(/(?:^|\s)blur\(([\d.]+)px\)/.exec(getComputedStyle(p).filter ?? '')?.[1] ?? 0);
+    if (node && blur >= 2) return no(`ぼかしがかかっています（${blur}px）`);
     for (const {el: p, cs: pc} of S.clippers(n)) {
       const side = beyond(q, inner(p), pc.overflowX !== 'visible', pc.overflowY !== 'visible');
       if (side) return no(`${desc(p)} の見える範囲の${NAME[side]}に出ています`);
@@ -387,7 +480,10 @@ export const INIT = () => {
     const side = beyond(q, {l: 0, t: 0, r: innerWidth, b: innerHeight}, true, true);
     if (side) return no(`画面の${NAME[side]}に出ています`);
     const k = node ? S.ink(node, cs, q) : {l: q.left, t: q.top, r: q.right, b: q.bottom};
-    const at = f => [0.5, 0.03, 0.25, 0.75, 0.97].map(x => [Math.min(innerWidth - 1, Math.max(0, q.left + q.width * x)), Math.min(innerHeight - 1, Math.max(0, k.t + (k.b - k.t) * f))]);
+    // 行の一部だけを覆う物も見つけるため、字の高さごとに1点を取る
+    const count = Math.min(120, Math.max(5, Math.ceil(q.width / Math.max(6, k.b - k.t))));
+    const spots = [0.03, ...Array.from({length: count}, (_, i) => (i + 0.5) / count), 0.97];
+    const at = f => spots.map(x => [Math.min(innerWidth - 1, Math.max(0, q.left + q.width * x)), Math.min(innerHeight - 1, Math.max(0, k.t + (k.b - k.t) * f))]);
     const points = at(0.5);
     if (n.closest('[inert]')) return null;                  // 当たり判定に出てこないので、ここから先は見られない
     const host = S.host(n);
@@ -521,14 +617,40 @@ function collect({allow, ignore}) {
   const textEls = [...document.body.querySelectorAll('*')].filter(el =>
     !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName) && shown(el) && !ignored(el)
     && [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()));
+  // 測った字と、まだ一度も画面に入っていない字を控える（見ていない物があるのに、合格とだけ言わない）
+  for (const el of textEls) { S.known.add(el); if (inView(el.getBoundingClientRect())) S.looked.add(el); }
+  S.drew ||= S.looked.size > 0 || [...document.querySelectorAll('img, svg, canvas, video, iframe, input, select, textarea')].some(el => shown(el) && inView(el.getBoundingClientRect()));
   // 押せない要素を控えてから、当たり判定のあいだだけ全部を押せるようにする
   const pressable = new Map(), page = S.scan();
   for (const el of document.querySelectorAll('body *')) if (getComputedStyle(el).pointerEvents === 'none') pressable.set(el, false);
+  const inlineOf = t => { let n = t; while (n.parentElement && getComputedStyle(n).display === 'inline') n = n.parentElement; return n; };
+  const blocks = new Map();
+  for (const t of page.texts.filter(t => !t.inner)) { const b = inlineOf(t.el); blocks.set(b, [...(blocks.get(b) ?? []), t]); }
+  // 行の高さが低すぎて、同じ文の行どうしの字が重なる（中の文字飾り・リンクの字も、同じ文の字として見る・#233）。
+  // はみ出しの大きさでは決めない（正しく詰めた見出しと見分けられず、WebKit は、はみ出しを数えない）
+  for (const [el, list] of blocks) {
+    if (!shown(el) || ignored(el)) continue;
+    // 行数で切った文（line-clamp）は、最後の行の四角が2つ返る。同じ行なので、行どうしとは見ない
+    let deep = 0;
+    const cut = !['none', ''].includes(getComputedStyle(el).webkitLineClamp ?? 'none');
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < Math.min(list.length, i + 40); j++) {
+      const a = list[i].k, b = list[j].k, w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+      if (cut && list[i].el === list[j].el && Math.abs(a.t - b.t) < 1) continue;
+      if (w >= 2 && h >= Math.max(2, 0.15 * Math.min(a.b - a.t, b.b - b.t)) && ![list[i].el, list[j].el].some(n => ignored(n) || !shown(n))) deep = Math.max(deep, h);
+    }
+    if (deep) push('spill', el, `同じ文の行どうしが ${deep.toFixed(1)}px 重なっている（行の高さ ${getComputedStyle(el).lineHeight}・字 ${getComputedStyle(el).fontSize}）`);
+  }
   S.hittable(true);
   for (const el of textEls) {
     const r = el.getBoundingClientRect();
-    if (!inView(r)) continue;
     const cs = getComputedStyle(el);
+    // 幅か高さが 0 に潰れた枠の中の字は、要素の大きさも 0 になる。字そのものの範囲で見る
+    if ((r.width <= 0 || r.height <= 0) && S.opacity(el) >= 0.05 && cs.visibility !== 'hidden') {
+      const own = document.createRange();
+      const lost = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim()).flatMap(n => { own.selectNodeContents(n); return [...own.getClientRects()].filter(inView).map(q => S.stuck(el, S.ink(n, cs, q))); }).find(Boolean);
+      if (lost && !allowed('occluded', el, lost)) push('occluded', el, `${desc(lost)} をスクロールしても読めない（枠の見える大きさ ${lost.clientWidth}×${lost.clientHeight}）`, lost);
+    }
+    if (!inView(r)) continue;
     // 自分の枠からはみ出す（自分では切っていない）
     if (cs.display !== 'inline' && cs.overflowX === 'visible' && cs.overflowY === 'visible'
         && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) && el.clientWidth > 0) {
@@ -585,8 +707,10 @@ function collect({allow, ignore}) {
     for (const textLines of linesByText) {
       for (const line of textLines) {
         const x = line.left + line.width / 2, y = line.top + line.height / 2;
+        const stuck = x < cl || x > cr || y < ct || y > cb ? null : S.stuck(el, line.ink);
+        if (stuck && !allowed('occluded', el, stuck)) { push('occluded', el, `${desc(stuck)} をスクロールしても読めない（枠の見える大きさ ${stuck.clientWidth}×${stuck.clientHeight}）`, stuck); break; }
         if (x < 0 || y < 0 || x >= vw || y >= vh) continue;
-        if (x < cl || x > cr || y < ct || y > cb) continue;   // 切られて描画されない行
+        if (x < cl || x > cr || y < ct || y > cb) { S.pass('枠に切られて描かれない行', el); continue; }
         if (x < sl || x > sr || y < st || y > sb) { S.pass('スクロール枠の外', el); continue; }
         // ignore に書いた要素は、上に重なっていても無いものとして、その下の要素を相手にする（#192）
         const cover = [...S.covers(S.host(el), line.ink, [[x, y]], ignored, page)].find(([h, v]) => {
@@ -806,9 +930,14 @@ export async function check(config, base = '.') {
         if (area !== 0) findings.push({check: 'overlap', target: `${a} × ${b}`, detail: area < 0 ? '要素がありません' : `${area.toFixed(0)}px² 重なっている`, phase: '重なり'});
       }
       for (const f of findings) results.push({...where, status: 'failed', ...f});
+      const saw = await page.evaluate(() => {
+        const S = window.__hr, rest = [...S.known].filter(el => !S.looked.has(el));
+        return {drew: S.drew, texts: {seen: S.looked.size, notSeen: rest.length, names: [...new Set(rest.map(S.desc))]}};
+      });
+      if (!saw.drew && !findings.length) { results.push({...where, status: 'unverified', why: '画面に、字も絵も1つも出ていません（見る対象が0件です）'}); return; }
       (await page.evaluate(() => (window.__hr.hits ?? []).map(s => s.size))).forEach((n, i) => { hits.get(p)[i] = Math.max(hits.get(p)[i], n); });
       whole.set(p, whole.get(p) + 1);
-      results.push({...where, status: 'checked', findings: findings.length, frames, passed: await page.evaluate(() => window.__hr.passed),
+      results.push({...where, status: 'checked', findings: findings.length, frames, texts: saw.texts, ...await page.evaluate(() => ({passed: window.__hr.passed, passedNames: Object.fromEntries(Object.entries(window.__hr.passedNames).map(([k, v]) => [k, [...v]]))})),
         ...(await page.evaluate(() => window.__hr.unreadable) ? {note: '読めないスタイルシートがあります（hover・focus で出る物を見分けられないことがあります）'} : {})});
     } catch (e) {
       results.push({...where, status: 'failed', why: String(e)});
@@ -831,8 +960,10 @@ export async function check(config, base = '.') {
     else notes.push(`${say}: 1画面で ${n} 個までの要素を許しました${a.measured || TIMED.includes(a.check) ? '' : '（数は宣言されていません）'} — ${sayWhy(a)}`);
   }
   return {...run, notes, limits: [
+    '`texts.notSeen` は、宣言したスクロール位置では一度も画面に入らず、見ていない字の数です（名前は `texts.names`）',
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS の規則を当てて測ります（スクリプトで出す物は hidden に数えます）',
+    '箱の外に引いた `outline`・箇条書きの印・疑似要素の細い線（6px 未満）・閉じた shadow DOM の中は、覆いに数えていません',
     '字と背景の色の差（白い背景の白い字など）は見ていません',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',
     'Safari の操作バー・iOS 実機は見ていません',
