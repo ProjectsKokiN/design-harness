@@ -1148,7 +1148,7 @@ def main(argv=None):
             keep = {p: p.read_bytes() if p.exists() else None for p in [prj / "design" / put[0]]}
             (prj / "design" / put[0]).write_text(put[1], encoding="utf-8")
             rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
-            ck(rc == 1 and "画面の台帳（段が有効になっていません）" in out, f"台帳があるのに段が無効（{name}）でも落ちない（rc={rc}）", out)
+            ck(rc == 1 and "台帳の段が有効になっていません" in out, f"台帳があるのに段が無効（{name}）でも落ちない（rc={rc}）", out)
             for p, was in keep.items():
                 p.unlink() if was is None else p.write_bytes(was)
         (prj / "design" / "screen-ledger.json").write_text("{}", encoding="utf-8")
