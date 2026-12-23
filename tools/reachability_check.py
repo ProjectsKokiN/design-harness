@@ -69,6 +69,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ALLOW = {
     "issue_scan.py": "Claude のセッション記録（~/.claude/projects）を読むのが目的そのもの。"
                      "この道具は案件の関門からは呼ばれず、/harness-issues だけが使う",
+    "figma_direct.py": "use_figma の呼び出しと戻りを、Claude の会話の記録（~/.claude/projects）から拾うのが目的そのもの。"
+                       "記録が無い所（CI・他人のクローン）では、確かめられなかった（2）で止まり、合格にはならない",
 }
 
 
