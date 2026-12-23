@@ -1239,6 +1239,16 @@ def self_test() -> int:
             rc, _ = run_ty(ts.replace("'GRID'", "'FLOW'"), write=True)
             cases.append(('--typings --write-official: 控えを新しくする',
                           rc == 0 and run_ty(ts.replace("'GRID'", "'FLOW'"))[0] == 0))
+            keep_ty = sys.argv
+            try:
+                sys.argv = ['x', '--vocab-check', '--typings', str(tf)]
+                with _cx3.redirect_stdout(_io3.StringIO()):
+                    cases.append(('--typings: 入口から呼んでも比べる', _check() == 0))
+                sys.argv = ['x', '--vocab-check', '--typings']
+                with _cx3.redirect_stderr(_io3.StringIO()):
+                    cases.append(('--typings: **場所を渡さなければ 2**（比べずに合格にしない）', _check() == 2))
+            finally:
+                sys.argv = keep_ty
             vf.unlink()
             cases.append(('--vocab-check: 一覧が無ければ 2', vocab_check() == 2))
         finally:
