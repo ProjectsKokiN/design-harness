@@ -22,7 +22,7 @@
 - submodule の commit と、中の書き換え
 - `--also` で名指しした物。**git が無視している出力や元データは、名指ししないと見ません**
 
-`--own` は、監査が自分で書くファイル（報告など）です。変わっても無効にしません。記録に残ります。
+`--own` は、監査が自分で書くファイルかフォルダ（報告など）です。変わっても無効にしません。記録に残ります。
 記録のファイルそのものも同じ扱いです。
 
 ## 見えない物
@@ -65,12 +65,8 @@ def look(root, skip, also):
     extra = {}
     for rel in also:
         files = snap.files_state(Path(root) / rel)
-        for own in skip:                    # 名指しした所の中に、自分で書くファイルがあるとき
-            if own == rel:
-                files = {}
-            elif own.startswith(rel.rstrip('/') + '/'):
-                files.pop(own[len(rel.rstrip('/')) + 1:], None)
-        extra[rel] = files
+        # 名指しした所の中の、自分で書くファイル・フォルダは外す
+        extra[rel] = {k: v for k, v in files.items() if not snap.under_any(rel if k == '.' else f'{rel.rstrip("/")}/{k}', skip)}
     return {'state': state, 'also': extra}
 
 
@@ -170,6 +166,7 @@ def end(root, path):
 def self_test():
     import contextlib
     import io
+    import shutil
     import subprocess
     import tempfile
     from _gitenv import isolate
@@ -220,7 +217,10 @@ def self_test():
             return rc, out, rec
 
         def write(rel, body):
-            return lambda: (root / rel).write_text(body, encoding='utf-8')
+            def go():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(body, encoding='utf-8')
+            return go
 
         def nop():
             pass
@@ -252,6 +252,13 @@ def self_test():
         # 報告は変わってよい。記録をリポジトリの中に置いても、記録のせいで無効にしない
         rc, out, _ = round_(write('report.md', 'x\n'), (root / 'report.md').unlink, '--own', 'report.md')
         check(rc == 0 and 'report.md' in out, f'自分で書く報告で無効になる: {out}')
+        for own in ('notes', 'notes/'):
+            rc, out, _ = round_(write('notes/a.md', 'x\n'), lambda: shutil.rmtree(root / 'notes'), '--own', own)
+            check(rc == 0, f'自分で書くフォルダ（{own}）で無効になる: {out}')
+        rc, out, _ = round_(write('notes2/a.md', 'x\n'), lambda: shutil.rmtree(root / 'notes2'), '--own', 'notes')
+        check(rc == 1, f'名前の頭が同じだけの別のフォルダを、見ていない: {out}')
+        rc, out, _ = round_(write('out/mine/a.md', 'x\n'), lambda: shutil.rmtree(root / 'out/mine'), '--also', 'out', '--own', 'out/mine')
+        check(rc == 0, f'名指しした所の中の、自分で書くフォルダで無効になる: {out}')
         inner = root / 'rec.json'
         call('start', '--out', inner, *at)
         check(call('end', inner, *at)[0] == 0, '記録そのもので無効になる')

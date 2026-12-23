@@ -21,6 +21,7 @@
 - 監査の途中で作業ツリーが動き、どの版を見たのか記録に残らなかった（#244）
 
 写しは一時フォルダに作り、終われば消します。**元の作業ツリーと `.git` には何も書きません**（読むだけ）。
+写しの外を指すリンクがあると、写しから元のファイルに書けてしまうので、名前を出して止まります。
 だから、検査中に元を直しても組み直しても、結果は変わりません。強制終了で残った写しは、次の回の始めに
 回収します（`stage_env.py` の持ち主の印）。
 
@@ -40,7 +41,8 @@
   npm は、入っている物（`node_modules/.package-lock.json`）と lock を1つずつ突き合わせます。
   ほかの道具は、lock のファイルが同じかだけを見ます
 - `data`: git に入れない元データ。手元の作業ツリーから複製します。**commit では決まらない物なので、
-  ハッシュを記録に残します。**git に入っている物は書けません。`.env` の類も書けません（鍵を写しに残さない）
+  ハッシュを記録に残します。**git に入っている物は書けません。中身が 0 件なら「無い」とみなします。`.env` の類は書けず、
+  フォルダの中にあっても写しません（鍵を写しに残さない。写さなかった物は名前を出します）
 - `beside`: 案件の隣に要るリポジトリ（レジストリなど）。同じ位置関係で写します。`run --commit` では隣の HEAD を写します
 
 足りない物は、**名前と直し方を並べて 2 で止まります。段は回しません。**ファイルが無い案件では submodule だけを
@@ -93,6 +95,10 @@ OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', '
 
 class NotReady(Exception):
     """写しを用意できない。"""
+
+
+class AfterRun(Exception):
+    """段を回し終えたあとで、写しを読めなくなった。"""
 
 
 def say(msg):
@@ -217,7 +223,10 @@ def fill_worktree(src, dst):
     here = {'GIT_DIR': str(dst / '.git'), 'GIT_WORK_TREE': str(src), 'GIT_INDEX_FILE': index}
     links = snap.gitlinks(src)
     git(src, 'update-index', '-z', '--index-info', stdin=listing, **here)
-    skip = [f':(exclude,literal,top){p}' for p in links]
+    keys = [p for p in snap.names(git(src, 'ls-files', '-o', '--exclude-standard', '-z')) if any(is_secret(x) for x in Path(p).parts)]
+    if keys:
+        say(f'注意: git に入っていない鍵のファイルは写していません: {"、".join(keys[:5])}')
+    skip = [f':(exclude,literal,top){p}' for p in [*links, *keys]]
     last = None
     for _ in range(4):          # 写している間に動いたら、2回続けて同じになるまで取り直す
         git(src, '-c', 'core.safecrlf=false', '-c', 'advice.addEmbeddedRepo=false', 'add', '-A', '--', ':/', *skip, **here)
@@ -242,6 +251,17 @@ def submodule_sources(roots, rel, name):
     out += [d for d in {under(r, text(r, 'rev-parse', '--git-common-dir')).resolve() / 'modules' / name for r in roots}
             if (d / 'HEAD').is_file()]
     return out
+
+
+def sub_mismatch(inner, sha):
+    """取り込んだ submodule が、記録された版の中身そのものでない理由。合っていれば None。"""
+    if not (inner / '.git').exists():
+        return '取り込めていません'
+    if text(inner, 'rev-parse', '-q', '--verify', 'HEAD', ok=(0, 1, 128)) != sha:
+        return '記録された版が、取りに行った先にありません（submodule の側を push し忘れていないか）'
+    if text(inner, 'status', '--porcelain', '--ignore-submodules=all', ok=(0, 128)):
+        return '記録された版の中身が揃っていません'
+    return None
 
 
 def add_submodules(roots, dst, offline, missing, prefix=''):
@@ -269,8 +289,13 @@ def add_submodules(roots, dst, offline, missing, prefix=''):
                 try:
                     git(dst, 'submodule', 'update', '--init', '--', rel)
                 except SnapshotError as e:
-                    why = str(e)
-            if offline or not (inner / '.git').exists():
+                    why = f'取りに行けませんでした: {e}'
+                    if (inner / '.git').exists():
+                        why = f'取りに行きましたが、{sub_mismatch(inner, sha)}: {e}'
+                else:
+                    why = f'取りに行きましたが、{sub_mismatch(inner, sha)}'
+            # **取りに行けたかではなく、記録された版が入ったかを見る**（クローンだけできて版が無いと、中身が空のまま残る）
+            if offline or sub_mismatch(inner, sha):
                 missing.append(f'submodule {shown}（{sha[:12]}）— {why}（直し方: git submodule update --init {shown}）')
                 continue
         add_submodules([s for s in srcs if (s / '.git').exists()], inner, offline, missing, shown + '/')
@@ -313,6 +338,68 @@ def filled(path):
     return path.is_file()
 
 
+#: 中身とは数えないファイル
+CLUTTER = {'.DS_Store', 'Thumbs.db', 'desktop.ini', '.gitkeep', '.keep'}
+SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|p12|pfx|jks|keystore))$')
+SAMPLE = re.compile(r'\.(?:example|sample|template|dist)$')
+
+
+def is_secret(name):
+    """鍵を入れるファイルの名前か（見本は除く）。"""
+    return bool(SECRET.match(name)) and not SAMPLE.search(name)
+
+
+def data_state(path):
+    """元データの中身。`{相対パス: ハッシュ}`。鍵のファイルと、中身と数えない物は除く。"""
+    return {k: v for k, v in snap.files_state(path).items()
+            if k == '.' or not (Path(k).name in CLUTTER or any(is_secret(x) for x in Path(k).parts))}
+
+
+def drop_secrets(path):
+    """写した元データの中の、鍵のファイルを消す。消した物の相対パスを返す。"""
+    found = []
+    for base, dirs, files in os.walk(path):
+        for name in [n for n in [*dirs, *files] if is_secret(n)]:
+            drop(Path(base, name))
+            found.append(Path(base, name).relative_to(path).as_posix())
+        dirs[:] = [d for d in dirs if not is_secret(d)]
+    return sorted(found)
+
+
+def outside_links(top, home):
+    """`top` の中の、`home`（写しの置き場）の外を指すリンク。書くと元のファイルが変わる（まだ無い所なら、できる）。"""
+    home, out = os.path.realpath(home), []
+    for base, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if d != '.git']
+        for name in [*dirs, *files]:
+            p = os.path.join(base, name)
+            if os.path.islink(p):
+                to = os.path.realpath(p)
+                if os.path.commonpath([to, home]) != home:
+                    out.append((os.path.relpath(p, top), to))
+    return sorted(out)
+
+
+def workspace_folders(lock):
+    """npm の lock にある、workspace の中の node_modules（lock のある場所からの相対パス）。"""
+    try:
+        keys = json.loads(lock.read_text(encoding='utf-8'))['packages']
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return sorted({k.split('/node_modules/')[0] + '/node_modules' for k in keys
+                   if not k.startswith('node_modules/') and '/node_modules/' in k})
+
+
+def nested_mismatch(path, want):
+    if not path.exists():
+        return None if any(want.get(k) for k in ('optional', 'devOptional', 'peer')) else 'lock にある物が入っていません'
+    try:
+        have = json.loads((path / 'package.json').read_text(encoding='utf-8')).get('version')
+    except (OSError, ValueError, AttributeError):
+        return None                 # 版を書いていない物。在ることまでを見る
+    return None if have in (None, want.get('version')) else '版が lock と違います'
+
+
 def npm_mismatch(folder, lock):
     """入っている物が npm の lock と違うなら、その理由。合っていれば None。"""
     try:
@@ -324,7 +411,12 @@ def npm_mismatch(folder, lock):
         if key.startswith('node_modules/') and key not in want:
             return f'lock に無い物が入っています（{key[13:]}）'
     for key, w in want.items():
-        if not key.startswith('node_modules/') or w.get('link'):
+        if w.get('link') or not (key.startswith('node_modules/') or '/node_modules/' in key):
+            continue
+        if not key.startswith('node_modules/'):         # workspace の中。入っている物の一覧に載らない版の npm がある
+            why = nested_mismatch(folder.parent / key, w)
+            if why:
+                return f'{why}（{key}）'
             continue
         h = have.get(key)
         if h is None:
@@ -376,16 +468,32 @@ def add_dependencies(rows, tree, roots, missing, record, offline=False, fresh=Fa
         if why and filled(dst):         # setup で、もう在るが合わない。人の作業中かもしれないので触らない
             missing.append(f'依存 {rel} — {why}（直し方: {row["install"]}）')
             continue
+        extra = workspace_folders(lock) if lock.name == 'package-lock.json' else []
+        near = []           # 手元の物が使えない理由
         if why and not fresh and lock.is_file():
             for root in roots:
-                if root == tree or dep_mismatch(root / rel, lock, root / row['lock']):
+                if root == tree:
+                    continue
+                odd = dep_mismatch(root / rel, lock, root / row['lock'])
+                if odd:
+                    near += [odd] if filled(root / rel) else []
                     continue
                 clone_path(root / rel, dst)
+                put_in = []
+                for more in extra:
+                    src = (root / row['lock']).parent / more
+                    if filled(src) and not filled(lock.parent / more):
+                        clone_path(src, lock.parent / more)
+                        put_in.append(lock.parent / more)
                 why = dep_mismatch(dst, lock, root / row['lock'])       # 複製の途中で入れ直されていないか
                 if not why:
                     how = '手元から複製'
                     break
-                drop(dst)
+                for p in (dst, *put_in):
+                    drop(p)
+                near.append(why)
+        if why == 'ありません' and near:
+            why = f'手元の物は使えません: {near[0]}'
         if why and lock.is_file() and not offline and not stop():
             say(f'依存を入れます（{rel}）: {row["install"]}')
             r = subprocess.run([shutil.which('bash') or 'bash', '-c', row['install']], cwd=tree, env=snap.git_env(), stdout=2)
@@ -407,23 +515,29 @@ def add_data(rows, tree, roots, missing, record):
         if tracked(tree, rel):
             missing.append(f'元データ {rel} — git に入っている物があります（{CONFIG} の data には、git に入れない物だけを書いてください）')
             continue
+        if filled(dst) and not data_state(dst):         # setup で、人の作業ツリーに在る物。消さない
+            missing.append(f'元データ {rel} — フォルダはありますが、中身が 0 件です{how}')
+            continue
         if not filled(dst):
-            src = next((r / rel for r in roots if r != tree and filled(r / rel)), None)
+            src = next((r / rel for r in roots if r != tree and filled(r / rel) and data_state(os.path.realpath(r / rel))), None)
             if src is None:
-                missing.append(f'元データ {rel} — 手元のどの作業ツリーにもありません{how}')
+                missing.append(f'元データ {rel} — 手元のどの作業ツリーにも、中身がありません{how}')
                 continue
             drop(dst)
             for _ in range(3):
                 clone_path(src, dst)
-                state = snap.files_state(dst)
-                if state == snap.files_state(os.path.realpath(src)):
+                keys = drop_secrets(dst)
+                state = data_state(dst)
+                if state == data_state(os.path.realpath(src)):
                     break
                 drop(dst)
             else:
                 missing.append(f'元データ {rel} — 写している間に動き続けています（書き込みが止まってから回してください）')
                 continue
+            if keys:
+                say(f'注意: 元データ {rel} の中の鍵のファイルは写していません: {"、".join(keys[:5])}')
         else:
-            state = snap.files_state(dst)
+            state = data_state(dst)
         say(f'元データ {rel}: {len(state)} 件・ハッシュ {snap.digest_of(state)[:12]}')
         record['data'].append({'path': rel, 'files': len(state), 'digest': snap.digest_of(state)})
 
@@ -490,6 +604,17 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
             record['beside'][name] = snap.label(snap.tree_state(folder / name))
         add_dependencies(config['dependencies'], tree, roots, missing, record, offline, fresh, stop)
         add_data(config['data'], tree, roots, missing, record)
+    deps = tuple(r['path'] + '/' for r in (config or {}).get('dependencies', []))
+    for rel, to in outside_links(folder, folder):
+        inner = rel.split(os.sep, 1)[-1].replace(os.sep, '/')
+        ours = any(os.path.commonpath([to, str(r)]) == str(r) for r in roots)
+        if not ours and not os.path.lexists(to):
+            continue
+        if inner.startswith(deps) and not ours:         # 依存の中の、機体に入れた物を指すリンク（python の本体など）
+            say(f'注意: 依存の中に、写しの外を指すリンクがあります: {inner} → {to}')
+        else:
+            missing.append(f'リンク {inner} — 写しの外（{to}）を指しています。写しで書くと、元のファイルが変わります'
+                           '（直し方: 相対パスのリンクにするか、実物を置く）')
     if missing:
         raise NotReady('\n'.join(['写しに要る物が足りません:', *(f'  - {m}' for m in missing)]))
     # 対象の控えは、用意が全部済んでから取る（入れるコマンドが git の中のファイルを変えたら、それも対象の一部）
@@ -522,6 +647,9 @@ def run(root, commit, worktree, command, out=None, keep=False, offline=False, fr
             sig = stop.signum
     except NotReady as e:
         return not_ready(e)
+    except AfterRun as e:
+        print(f'確かめられませんでした: 段を回したあとで、写しの中身を読めませんでした（{e}）。何を検査したか言えません。', file=sys.stderr)
+        return 2
     finally:
         if keep:
             say(f'写しを残しました: {folder / root.name}')
@@ -544,6 +672,9 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
         + (f' と未コミットの {len(record["uncommitted"])} 件' if record['uncommitted'] else '') + '）')
     say(f'対象のハッシュ: {record["digest"]}\n')
     env = {k: v for k, v in other_repo().items() if k not in OUTER_ENV and not re.match(r'HARNESS_CONFIG\d', k)}
+    # `npm run` から呼ぶと、元の node_modules/.bin が PATH の先頭にある。同じ場所の、写しの側に読み替える
+    env['PATH'] = os.pathsep.join(str(tree / Path(p).relative_to(root)) if p and Path(p).is_relative_to(root) else p
+                                  for p in env.get('PATH', '').split(os.pathsep))
     env[stage_run.DEPTH_ENV] = str(stage_run.stage_depth() + 1)     # 中の段が、外側に強制終了される前に片づけ終えるように
     results = folder / 'results.jsonl'
     env['HARNESS_RESULT_FILE'] = str(results)
@@ -568,7 +699,10 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
         print(f'中断: 止める合図（{stop.why()}）を受けたので、写しでの検査を止めました（確かめられなかった）。', file=sys.stderr)
     elif code < 0:
         code = 128 - code
-    changed = snap.differences(before, snap.tree_state(tree))
+    try:
+        changed = snap.differences(before, snap.tree_state(tree))
+    except SnapshotError as e:
+        raise AfterRun(str(e)) from e
     record.update(command=command, exit_code=code, interrupted=stopped, changed_by_command=changed)
     say(f'\n検査した対象: {record["label"]} ／ 終了コード {code}')
     if changed:
@@ -832,6 +966,113 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
               f'足りない物を並べて止まらない: {rc} {out}')
         (base / 'away').rename(beside)
 
+        # 中身が 0 件の元データは、無いのと同じ
+        for name in ('empty/', '.DS_Store', '.env.local'):
+            shutil.rmtree(prj / 'raw', ignore_errors=True)
+            (prj / 'raw' / name).mkdir(parents=True) if name.endswith('/') else put(prj / 'raw' / name, 'x\n')
+            rc, out, rec = sh('exit 0')
+            check(rc == 2 and '元データ raw' in out and not rec, f'中身の無い元データ（{name}）で進んだ: {rc} {out}')
+            rc, out = call('setup', '--root', prj)
+            check(rc == 2 and (prj / 'raw' / name).exists(), f'setup が、在る物（{name}）を消したか、揃ったと言った: {out}')
+        shutil.rmtree(prj / 'raw')
+        # 元データの中の鍵は写さず、名前を言う。見本は写す
+        for name in ('d.txt', '.env.local', 'sub/id_rsa', 'sub/.env.example', 'sub/k.txt'):
+            put(prj / 'raw' / name, 'x\n')
+        rc, out, rec = sh(f'cd raw && find . -type f | sort > "{see}"')
+        check(rc == 0 and see.read_text(encoding='utf-8').split() == ['./d.txt', './sub/.env.example', './sub/k.txt']
+              and '.env.local' in out and 'sub/id_rsa' in out and rec['data'][0]['files'] == 3, f'元データの鍵が写った: {out}')
+        put(prj / '.env.mine', 'x\n')
+        rc, out, _ = sh('[ ! -e .env.mine ]', '--worktree')
+        check(rc == 0 and '.env.mine' in out, f'git に入っていない鍵が写った: {out}')
+        (prj / '.env.mine').unlink()
+        # 写しの外を指すリンク: 元データ・git・依存の中。元のファイルに書けてしまうので、回さない
+        put(base / 'far.txt', 'far\n')
+        for where, to in (('raw/link.txt', base / 'far.txt'), ('raw/new.txt', prj / 'none.txt'), ('web/node_modules/a/link.txt', prj / 'page.txt')):
+            os.symlink(to, prj / where)
+            rc, out, _ = sh(f'echo W >> {where}')
+            check(rc == 2 and 'リンク ' + where in out, f'外を指すリンク（{where}）のまま回した: {rc} {out}')
+            (prj / where).unlink()
+        os.symlink(prj / 'page.txt', prj / 'abs.txt')
+        rc, out, _ = sh('echo W >> abs.txt', '--worktree')
+        check(rc == 2 and 'リンク abs.txt' in out and 'W' not in (prj / 'page.txt').read_text(encoding='utf-8'), f'元を指すリンクから書けた: {rc} {out}')
+        (prj / 'abs.txt').unlink()
+        os.symlink(base / 'far.txt', prj / 'web/node_modules/a/tool')
+        os.symlink('i.txt', prj / 'web/node_modules/a/near')
+        rc, out, _ = sh('cat web/node_modules/a/near')
+        check(rc == 0 and '写しの外を指すリンクがあります' in out, f'依存の中のリンクの扱いが違う: {rc} {out}')
+        for name in ('tool', 'near'):
+            (prj / 'web/node_modules/a' / name).unlink()
+        shutil.rmtree(prj / 'raw')
+        put(prj / 'raw/d.txt', 'd1\n')
+        # 外側の検査の値は渡さない。PATH の中の元の場所は、写しの側に読み替える
+        old_path = os.environ['PATH']
+        os.environ.update({k: 'outer' for k in OUTER_ENV}, HARNESS_CONFIG2='outer',
+                          PATH=os.pathsep.join([str(prj / 'web/node_modules/.bin'), old_path]))
+        rc, out, _ = sh(f'env > "{see}"')
+        for k in (*OUTER_ENV, 'HARNESS_CONFIG2'):
+            del os.environ[k]
+        os.environ['PATH'] = old_path
+        got = see.read_text(encoding='utf-8')
+        check(rc == 0 and '=outer' not in got and str(prj / 'web') not in got and '/prj/web/node_modules/.bin' in got, f'外側の値か、元の PATH を渡した: {got}')
+        # 段のあとで写しを読めなくなったら 2。「段は回していない」とは言わない
+        rc, out, _ = sh('rm -rf .git; exit 0')
+        check(rc == 2 and '段を回したあとで' in out and '1つも回していません' not in out, f'回したあとの失敗の言い方が違う: {rc} {out}')
+        # 写している間に動いたら取り直す（1回だけ動く・動き続ける）
+        real_text, real_clone = text, clone_path
+
+        def moving(times, path):
+            left = [times]
+
+            def bump():
+                if left[0]:
+                    left[0] -= 1
+                    path.write_text(f'move {left[0]}\n', encoding='utf-8')
+            return bump
+        for times, want in ((1, 0), (99, 2)):
+            bump = moving(times, prj / 'page.txt')
+
+            def slow_text(root, *args, **kw):
+                got = real_text(root, *args, **kw)
+                if args[0] == 'write-tree':
+                    bump()
+                return got
+            globals()['text'] = slow_text
+            rc, out, _ = sh(f'cat page.txt > "{see}"', '--worktree')
+            globals()['text'] = real_text
+            check(rc == want and (rc or see.read_text(encoding='utf-8') == 'move 0\n'), f'動いている作業ツリーの写し（{times} 回）: {rc} {out}')
+            bump = moving(times, prj / 'raw/d.txt')
+
+            def slow_clone(src, dst):
+                real_clone(src, dst)
+                if Path(dst).name == 'raw':
+                    bump()
+            globals()['clone_path'] = slow_clone
+            rc, out, _ = sh(f'cat raw/d.txt > "{see}"')
+            globals()['clone_path'] = real_clone
+            check(rc == want and (rc or see.read_text(encoding='utf-8') == 'move 0\n'), f'動いている元データの写し（{times} 回）: {rc} {out}')
+        put(prj / 'page.txt', 'moved\n')
+        shutil.rmtree(prj / 'raw')
+
+        # npm の workspaces: 中の node_modules も写し、足りなければ言う
+        ws = base / 'ws'
+        ws.mkdir()
+        g('init', '-q', '-b', 'main', cwd=ws)
+        put(ws / 'package-lock.json', {'packages': {'': {}, 'node_modules/w': {'link': True, 'resolved': 'packages/w'}, 'packages/w': {'version': '1'},
+                                                    'packages/w/node_modules/a': {'version': '2'}}})
+        put(ws / CONFIG, {'dependencies': [{'path': 'node_modules', 'lock': 'package-lock.json', 'install': 'exit 3'}]})
+        put(ws / '.gitignore', 'node_modules/\n')
+        g('add', '-A', cwd=ws)
+        g('commit', '-qm', '1', cwd=ws)
+        put(ws / 'node_modules/.package-lock.json', {'packages': {}})
+        rc, out, _ = sh('exit 0', root=ws)
+        check(rc == 2 and '依存 node_modules' in out, f'workspace の中の依存が無いのに進んだ: {rc} {out}')
+        put(ws / 'packages/w/node_modules/a/package.json', {'version': '1'})
+        rc, out, _ = sh('exit 0', '--offline', root=ws)
+        check(rc == 2 and '版が lock と違います（packages/w/node_modules/a）' in out, f'手元の物が使えない理由を言わない: {rc} {out}')
+        put(ws / 'packages/w/node_modules/a/package.json', {'version': '2'})
+        rc, out, _ = sh('[ -f packages/w/node_modules/a/package.json ]', root=ws)
+        check(rc == 0, f'workspace の中の依存が写らない: {rc} {out}')
+
         # 新しい作業ツリー: setup が submodule・依存・元データを、ほかの作業ツリーから揃える
         os.environ.update(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.file.allow', GIT_CONFIG_VALUE_0='always')
         wt = base / 'wt'
@@ -862,6 +1103,22 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
         check(rc == 0 and snap.files_state(prj / '.git') == was, f'写しの中の commit が、元のリポジトリに入った: {rc} {out}')
         check(any('commit' in c for c in rec.get('changed_by_command', [])), '写しの中の変化を記録していない')
 
+        # 記録された版が、手元にも取りに行った先にも無い（submodule の側を push し忘れた）
+        lost = base / 'lost'
+        g('clone', '-q', str(prj), str(lost), cwd=base)
+        (lost / CONFIG).unlink()
+        g('add', '-A', cwd=lost)
+        g('update-index', '--cacheinfo', f'160000,{"1" * 40},design/harness', cwd=lost)
+        g('commit', '-qm', 'pin', cwd=lost)
+        for opts in ((), ('--worktree',)):
+            rc, out, rec = sh('exit 0', *opts, root=lost)
+            check(rc == 2 and 'submodule design/harness' in out and 'push し忘れ' in out and not rec, f'**記録された版の無い submodule で回した**（{opts}）: {rc} {out}')
+        # 取りに行けば在る版は、入る
+        g('update-index', '--cacheinfo', f'160000,{text(up, "rev-parse", "HEAD")},design/harness', cwd=lost)
+        g('commit', '-qm', 'pin2', cwd=lost)
+        rc, out, _ = sh('[ -f design/harness/tool.txt ]', root=lost)
+        check(rc == 0, f'取りに行けば在る submodule が入らない: {rc} {out}')
+
         # 書き方の間違い・git に入っている物・鍵・無い版
         good = json.loads(json.dumps(config))
         for label, change, words in (
@@ -884,6 +1141,8 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
             p = subprocess.Popen([sys.executable, __file__, 'run', '--root', str(prj), '--', 'bash', '-c',
                                   f'echo $$ > "{base}/{name}"; exec sleep 300'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             check(stage_env.until(lambda: (base / name).is_file() and (base / name).read_text(encoding='utf-8').strip(), 60), '写しの検査が動き出さない')
+            # 印に「使って動いている物」が控えられるまで待つ（その前に止めると、使用中と分からない）
+            check(stage_env.until(lambda: any((stage_env.read_mark(d) or {}).get('workers') for d in spot.glob('harness_copy.*')), 60), '写しの印に、動いている物が控えられない')
             return p, int((base / name).read_text(encoding='utf-8'))
         p, inner = held('pid1')
         p.terminate()
