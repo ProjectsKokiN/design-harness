@@ -1,0 +1,137 @@
+// 例外の宣言の共通の形（#236・#246）。画面の側（web_declared.mjs）と Figma の側（_declared.py）が、同じ見本で同じ答えを出すか。
+// 配置の照合の known（測った差・色）が、ずれ・無くなった・引用先なしで落ちるか
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { citationError, entriesOf, loadDecisions, sayWhy, shapeError } from '../engine/web_declared.mjs';
+import { contrast, fromHex, resolver, toHex } from '../engine/web_color.mjs';
+import { check } from '../engine/web_layout_check.mjs';
+
+const LOG = `# 決定の記録
+137. 2026-12-17 ユーザー確定（空の状態の画面を消す）。
+     **空の状態の画面は、
+     作らない**
+138. 2026-12-17 別の決定。
+## 2026-12-18 帯は変数に結ばない（決定140）
+
+帯の高さは、その場の値でよい。
+## 帯の色は青にする
+
+青にする。取り消し前の文。
+## 帯の色は緑にする
+
+supersedes: 帯の色は青にする
+
+\`\`\`
+## 囲みの中の見出し
+139. 囲みの中の番号
+\`\`\`
+`;
+const D = (decision, why = '理由') => ({why, decision});
+const SHAPES = [
+  [{why: '理由', undecided: '本人に聞いている'}, null], [D({id: '137', says: '空の状態の画面は、作らない'}), null], [D({id: '137', says: '空の状態の画面'}, '決定137 のとおり'), null],
+  [{}, '理由（why）'], [{why: ' ', undecided: 'x'}, '理由（why）'], [{why: '理由'}, 'decision）か'], [D({id: '137'}), 'says'], [D({id: '', says: '空の状態の画面'}), 'id'], [D({id: '137', says: '空の 画面'}), '6文字'],
+  [D('137'), 'says'], [{why: '理由', undecided: ''}, 'undecided'], [{...D({id: '137', says: '空の状態の画面'}), undecided: 'x'}, 'どちらか'], [D({id: '137', says: '空の状態の画面'}, '決定60 で足した'), '決定60'],
+  [{why: '決定 60 で足した', undecided: 'x'}, '決定60'], [D({id: '1370', says: '空の状態の画面'}, '決定137 のとおり'), '決定137'],
+];
+const CITES = [
+  [{why: '理由', undecided: 'x'}, null], [D({id: '137', says: '空の状態の画面は、作らない'}), null], [D({id: '140', says: 'その場の値でよい'}), null], [D({id: '帯の色は緑にする', says: '帯の色は緑にする'}), null],
+  [D({id: '136', says: '空の状態の画面'}), '記録にありません'], [D({id: '138', says: '空の状態の画面'}), '引用した文'], [D({id: '帯の色は青にする', says: '青にする。取り消し前の文'}), '取り消されて'], [D({id: '139', says: '囲みの中の番号'}), '記録にありません'],
+];
+
+test('例外の書き方と、決定の引用先を確かめる。画面の側と Figma の側で答えが同じ（#236）', async () => {
+  const entries = entriesOf(LOG);
+  const js = [...SHAPES.map(([d]) => shapeError(d)), shapeError({why: '理由'}, {needsDecision: false}), ...CITES.map(([d]) => citationError(d, entries)), citationError(CITES[1][0], null), ...CITES.slice(0, 2).map(([d]) => sayWhy(d))];
+  [...SHAPES, [null, null], ...CITES, [null, '設定に decisions']].forEach(([d, want], i) => {
+    if (want === null) assert.equal(js[i], null, JSON.stringify(d)); else assert.ok(js[i]?.includes(want), `${JSON.stringify(d)}: ${js[i]}`);
+  });
+  const code = `import json,sys
+sys.path.insert(0, sys.argv[1])
+import _utf8, _declared as d
+x = json.load(sys.stdin); e = d.entries_of(x["log"])
+print(json.dumps([*map(d.shape_error, x["shapes"]), d.shape_error({"why": "理由"}, False), *[d.citation_error(c, e) for c in x["cites"]], d.citation_error(x["cites"][1], None), *map(d.say_why, x["cites"][:2])]))`;
+  const run = spawnSync(process.env.PYTHON ?? 'python3', ['-c', code, fileURLToPath(new URL('../tools', import.meta.url))], {input: JSON.stringify({log: LOG, shapes: SHAPES.map(s => s[0]), cites: CITES.map(c => c[0])}), encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), js);
+  await assert.rejects(loadDecisions([], '.'), /配列/);
+  await assert.rejects(loadDecisions(['none.md'], '.'), /読めません/);
+});
+
+const VARS = {collections: {
+  P: {modes: ['v'], defaultMode: 'v', variables: [{name: 'gray', values: {v: '#767676'}}, {name: 'white', values: {v: '#ffffff'}}, {name: 'black', values: {v: '#000000'}}, {name: 'step', values: {v: 4}}]},
+  S: {modes: ['Light', 'Dark'], defaultMode: 'Light', variables: [
+    {name: 'Text/Disabled', values: {Light: {alias: 'gray'}, Dark: {alias: 'white'}}}, {name: 'Frame/Base', values: {Light: {alias: 'white'}, Dark: {alias: 'black'}}},
+    {name: 'Veil', values: {Light: {color: {alias: 'black'}, opacity: 50}, Dark: {unread: '{}'}}}, {name: 'loop', values: {Light: {alias: 'loop'}, Dark: {alias: 'loop'}}}]},
+  T: {modes: ['a', 'b'], defaultMode: null, variables: [{name: 'free', values: {a: '#111111', b: '#222222'}}]},
+}};
+
+test('Figma の変数の名前から色を出す。決まらない物は理由を言う（#246）', () => {
+  const r = resolver(VARS), c = (name, modes = {}) => r.color(name, modes);
+  assert.deepEqual([c('Text/Disabled'), c('Text/Disabled', {S: 'Dark'}), c('Veil'), c('SOLID:#12ab34'), c('free', {T: 'b'})].map(x => x.value), ['#767676', '#ffffff', '#00000080', '#12ab34', '#222222']);
+  for (const [name, modes, why] of [['none', {}, '書き出しにありません'], ['loop', {}, 'ひと回り'], ['Veil', {S: 'Dark'}, '読めない'], ['free', {}, 'どのモード'], ['step', {}, '色ではない'], ['GRADIENT_LINEAR:#000000@0>#ffffff@1', {}, '単色ではない'], ['IMAGE:abcd', {}, '単色ではない']])
+    assert.ok(c(name, modes).unread?.includes(why), `${name}: ${JSON.stringify(c(name, modes))}`);
+  const twice = {collections: {A: VARS.collections.P, B: VARS.collections.P}};
+  assert.match(resolver(twice).color('gray', {}).unread, /同じ名前/);
+  assert.equal(contrast(fromHex('#767676'), fromHex('#ffffff')).toFixed(2), '4.54');
+  assert.equal(contrast(fromHex('#ffffff'), fromHex('#7096f8')).toFixed(2), '2.84');
+  assert.equal(toHex([1, 2, 3, 0.5]), '#01020380');
+});
+
+const FRAMES = {F: {name: '一覧', rows: ['0|画面|FRAME|800|600|0|0|fill=Frame/Base', '1|Row|FRAME|300|44|20|80|fill=Frame/Base', '2|Label|TEXT|100|24|8|10|fill=Text/Disabled', '1|Night|FRAME|100|40|20|200|fill=Frame/Base|modes={"S":"Dark"}', '2|N|TEXT|50|20|5|5|fill=Text/Disabled', '1|Art|VECTOR|10|10|500|10|fill=gray'], ids: ['F', 'R', 'L', 'N', 'M', 'A']}};
+const html = css => `<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box} body{margin:0} div,p{position:absolute;margin:0}
+#row{left:20px;top:80px;width:300px;height:44px} #label{left:8px;top:10px;width:100px;height:24px;color:#767676} #night{left:20px;top:200px;width:100px;height:40px;background:#000;color:#fff} #n{left:5px;top:5px;width:50px;height:20px} #art{left:500px;top:10px;width:10px;height:10px}
+${css}</style><div id="row"><p id="label">字</p></div><div id="night"><p id="n">夜</p></div><div id="art"></div>`;
+
+test('参照とのずれと色の違いは、測った値と決定の引用があるときだけ認める（#236・#246）', {timeout: 180000}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'web-declared-')), pages = {'/': '', '/tall': '#row{height:60px}', '/dark': '#label{color:#595959}', '/two': '#label::first-letter{color:red} #label{color:#767676}', '/bg': '#row{background:#eee}', '/grad': '#row{background:linear-gradient(#fff,#eee)}', '/night': '#night{background:#fff}', '/oklch': '#label{color:oklch(from #767676 l c h)}'};
+  const server = createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(html(pages[q.url]) + (q.url === '/two' ? '<script>label.innerHTML="字<b style=color:red>赤</b>"</script>' : '')); });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    for (const [name, data] of [['frames.json', JSON.stringify({frames: FRAMES})], ['variables.json', JSON.stringify(VARS)], ['log.md', LOG]]) writeFileSync(join(dir, name), data);
+    const run = (path, known, edit = () => {}) => {
+      const c = {chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, browsers: ['chromium', 'webkit'], decisions: ['log.md'], references: {figma: {kind: 'figma', file: 'frames.json', variables: 'variables.json'}}, screens: [{name: '一覧', url: `http://127.0.0.1:${server.address().port}${path}`, viewport: {width: 800, height: 600},
+        parts: [{name: '本体', reference: 'figma', frame: 'F', origin: 'page', nodes: {R: '#row', L: '#label', N: '#night', M: '#n', A: '#art'}, ...(known ? {known} : {})}]}]};
+      edit(c, c.screens[0].parts[0]); return check(c, dir);
+    };
+    const said = r => r.results.filter(x => x.status !== 'checked').map(x => x.detail ?? x.why), ok = {decision: {id: '140', says: '帯の高さは、その場の値でよい'}, why: '件数の違い'};
+    const both = async (r, rx, label) => { const s = said(await r); assert.ok(s.length === 2 && s.every(x => rx.test(x)), `${label}: ${JSON.stringify(s)}`); };
+    for (const p of ['/', '/oklch']) { const r = await run(p); assert.deepEqual(said(r), [], p); assert.ok(r.notes.some(n => n.includes('Art（A）: 色を照らしていません')), JSON.stringify(r.notes)); }
+
+    // 宣言の無い差は落ちる。宣言した差は、測った値と合うときだけ通る
+    await both(run('/tall'), /高さ 60.0（参照 44.0）/, '宣言の無い差');
+    const good = await run('/tall', [{node: 'R', measured: {h: 15}, ...ok}]);
+    assert.deepEqual(said(good), []);
+    assert.ok(good.notes.some(n => n.includes('ずれ +16.0（宣言 +15.0）を認めました — 件数の違い（決定 140「帯の高さは')), JSON.stringify(good.notes));
+    await both(run('/tall', [{node: 'R', measured: {h: 7}, ...ok}]), /宣言と違います（実測 \+16.0・宣言 \+7.0）/, '違う差');
+    await both(run('/tall', [{node: 'R', measured: {h: -16}, ...ok}]), /宣言と違います/, '向きが逆');
+    await both(run('/', [{node: 'R', measured: {h: 16}, ...ok}]), /もうありません/, '無くなった差');
+    const wait = await run('/tall', [{node: 'R', measured: {h: 16}, why: '件数', undecided: '本人に聞いている'}]);
+    assert.ok(!said(wait).length && wait.notes.some(n => n.includes('本人の判断待ち')), JSON.stringify(wait.notes));
+    assert.match(said(await run('/tall', [{node: 'R', measured: {h: 16}, why: 'x', decision: {id: '138', says: '空の状態の画面'}}])).join(), /引用した文/);
+
+    // 色。**実装が Figma から離れた色は、宣言が無ければ落ちる**
+    await both(run('/dark'), /色 #595959（参照 #767676）/, '勝手に濃くした字');
+    await both(run('/two'), /字の色が 2 色/, '途中で色が違う');
+    await both(run('/bg'), /色 #eeeeee（参照 #ffffff）/, '背景');
+    await both(run('/night'), /色 #ffffff（参照 #000000）/, 'モード');
+    const grad = await run('/grad');
+    assert.ok(!said(grad).length && grad.notes.some(n => n.includes('Row（R）: 色を照らしていません — 背景が絵か')), JSON.stringify(grad.notes));
+    const color = v => [{node: 'L', measured: {color: v}, ...ok}];
+    const tint = await run('/dark', color('#595959'));
+    assert.ok(!said(tint).length && tint.notes.some(n => n.includes('色の違い #595959（参照 #767676）を認めました')), JSON.stringify(said(tint)));
+    await both(run('/dark', color('#333333')), /宣言と違います（実測 #595959・宣言 #333333/, '違う色');
+    await both(run('/', color('#595959')), /もうありません/, '無くなった色の差');
+    await both(run('/grad', [{node: 'R', measured: {color: '#eeeeee'}, ...ok}]), /確かめられません/, '照らせない色の宣言');
+    const plain = await run('/dark', null, c => { delete c.references.figma.variables; });
+    assert.ok(!said(plain).length && plain.notes.some(n => n.includes('色は照らしていません')), JSON.stringify(plain.notes));
+
+    for (const [known, rx, edit] of [[[{node: 'R', measured: {}, ...ok}], /known には/], [[{node: 'zz', measured: {h: 1}, ...ok}], /known には/], [[{node: 'R', measured: {h: '16'}, ...ok}], /known には/], [[{node: 'R', measured: {color: 'red'}, ...ok}], /known には/], [[{node: 'R', measured: {h: 16}, why: 'x'}], /決定の引用/],
+      [[{node: 'R', measured: {h: 16}, ...ok}, {node: 'R', measured: {h: 16}, ...ok}], /2回/], [[{node: 'R', measured: {h: 16}, ...ok}], /2回/, (c, p) => { p.skip = [{node: 'R', dims: ['h'], why: 'x'}]; }], [color('#595959'), /variables がない/, c => { delete c.references.figma.variables; }],
+      [null, /変数の書き出しを読めません/, c => { c.references.figma.variables = 'none.json'; }], [null, /collections/, c => { c.references.figma.variables = 'frames.json'; }]]) await assert.rejects(run('/', known, edit), rx);
+  } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(dir, {recursive: true}); }
+});

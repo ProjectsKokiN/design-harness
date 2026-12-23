@@ -292,6 +292,24 @@ test('allow の by は、書いた相手による指摘だけを許す（#233）
         assert.equal(bad.length, 2, `${all[i].by} ${JSON.stringify(rows)}`);
         assert.ok(bad.every(r => r.check === all[i].check && r.by.includes(all[i].by.slice(1))), JSON.stringify(bad));
       });
+    // 当たらない宣言・数の違い・引用先に無い決定で落ちる（#236）
+    const more = (extra, edit = {}) => check({...common, ...edit, pages: [{url: url + '/', viewports: two, allow: [...all, ...extra]}]});
+    const say = r => r.results.filter(x => x.status === 'failed').map(x => `${x.check} ${x.detail}`).join('\n');
+    assert.match(say(await more([{check: 'spill', selector: '#none', why: '試験'}])), /^allow どの画面でも当たりません/);
+    assert.equal(say(await more([{check: 'flash', selector: '#none', why: '試験'}])), '', '時間で変わる物を、当たらないだけで落とした');
+    const counted = n => all.map((a, i) => i ? a : {...a, measured: {count: n}});
+    const same = {url: url + '/', viewports: two, allow: counted(1)}, two2 = {...same, name: '2枚目'};
+    const good = await check({...common, pages: [same, two2]});
+    assert.equal(say(good), '');
+    assert.ok(good.notes.some(n => n.startsWith('2 ページ・allow clipped #cut') && n.includes('1 個まで')), JSON.stringify(good.notes));
+    assert.match(say(await check({...common, pages: [{...same, allow: counted(3)}]})), /実測 1・宣言 3/);
+    const gone = await check({...common, pages: [{...same, allow: [...all, {check: 'spill', selector: '#none', why: '試験'}]}, {url: url + '/none', viewports: two, allow: [{check: 'spill', selector: '#other', why: '試験'}]}]});
+    assert.ok(gone.results.some(x => x.check === 'status') && !gone.results.some(x => x.target?.includes('#other')), '測れなかったページの宣言を、当たらないと言った');
+    const cited = [{...all[0], decision: {id: '9999', says: '無い決定の文です'}}, ...all.slice(1)];
+    assert.match(say(await check({...common, pages: [{...same, allow: cited}]})), /^decision .*decisions（決定の記録/);
+    await assert.rejects(more([{check: 'spill', selector: '#cut', why: '決定12 のとおり'}]), /文だけの引用/);
+    for (const measured of [{count: 0}, {count: 1, px: 2}, 3]) await assert.rejects(more([{check: 'spill', selector: '#cut', why: '試験', measured}]), /measured は/);
+    await assert.rejects(more([{check: 'flash', selector: '#cut', why: '試験', measured: {count: 1}}]), /measured は/);
     await assert.rejects(run([{check: 'hidden', selector: '#cut', by: '#x', why: '試験'}]), /by は/);
     await assert.rejects(run([{check: 'clipped', selector: '#cut', by: '', why: '試験'}]), /by は/);
   });

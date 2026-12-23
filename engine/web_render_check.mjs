@@ -11,6 +11,8 @@
 // - #233: 意図した作りを違反に数えない。外した物は、型ごとの件数を結果の `passed` に出す（黙って捨てない）。
 //   行の高さが字より低い縦のはみ出し・スクロール枠の外・何も塗っていない物の下・hover や focus で出る物。
 //   allow には `by`（切った要素・上に重なった要素）を書ける。書けば、別の要素による指摘は残る
+// - #236: allow が**どの画面でも当たらなくなったら落とす**（宣言が古い）。`measured: {count}` に、許す要素の数（1画面で最も多いとき）を
+//   書くと、実測と違うときに落ちる。`decision`・`undecided` は web_declared.mjs の形（引用先に無ければ落ちる）
 // - #218: `visible: [{selector, at}]` に、読めなければならない要素を書く。at は `load`（操作せずに全部読める）か
 //   `scroll`（人がスクロールすれば読める）
 // - #232: 1つの画面 × 幅と高さ × ブラウザを1件とし、`jobs`（--jobs N）で束に分けて並べて回す。最初の予定と
@@ -22,10 +24,12 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { citationError, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
 import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
+const TIMED = ['flash', 'cancel'];           // 出るかどうかが時間で変わる。当たらなくても落とさない
 const MIN_FRAMES=4;   // 動きの記録がこれより少なければ「見ていない」（stageshow の判定に倣う）
 
 // ページの中に入れる記録係と、見えているかの測り方。読み込みの最初から動く
@@ -448,8 +452,11 @@ function collect({allow, ignore}) {
   const S = window.__hr, desc = S.desc, out = [];
   const ignored = el => ignore.some(sel => el.closest(sel));
   // by は「切った要素」「上に重なった要素」。書いてあれば、その相手による指摘だけを許す（#233）
-  const allowed = (check, el, by) => allow.some(a => a.check === check && el.closest(a.selector)
-    && (!a.by || (by && (check === 'clipped' ? by.matches(a.by) : by.closest(a.by)))));
+  // 当たった宣言と、許した要素を覚えておく（当たらない宣言・数の違いを、最後に言う・#236）
+  const hits = S.hits ??= allow.map(() => new Set());
+  const hit = (i, what) => { hits[i].add(what); return true; };
+  const allowed = (check, el, by) => allow.map((a, i) => a.check === check && el.closest(a.selector)
+    && (!a.by || (by && (check === 'clipped' ? by.matches(a.by) : by.closest(a.by)))) && hit(i, el)).some(Boolean);
   const push = (check, el, detail, by) => {
     if (allowed(check, el, by)) return false;
     out.push({check, target: desc(el), detail, ...(by ? {by: desc(by)} : {})});
@@ -636,7 +643,7 @@ function collect({allow, ignore}) {
   // 動きのイベントは要素ではなく名前で残るので、許可は名前で突き合わせる
   const named = (sel, d) => [...document.querySelectorAll(sel)].some(el => desc(el) === d);
   const allowedName = (check, d) => ignore.some(sel => named(sel, d))
-    || allow.some(a => a.check === check && named(a.selector, d));
+    || allow.map((a, i) => a.check === check && named(a.selector, d) && hit(i, d)).some(Boolean);
   for (const c of S.cancels) if (!allowedName('cancel', c.target)) out.push({check: 'cancel', target: c.target, detail: `${c.type} ${c.name}`});
   for (const t of new Set(S.flashes)) if (!allowedName('flash', t)) out.push({check: 'flash', target: t, detail: '一度見えてから消えた'});
   S.cancels = []; S.flashes = [];
@@ -695,6 +702,10 @@ function validate(config) {
     for (const a of p.allow ?? []) {
       if (!CHECKS.includes(a.check) || !a.selector) throw new Error(`${p.url}: allow の check か selector が不正です: ${JSON.stringify(a)}`);
       if (!a.why || !String(a.why).trim()) throw new Error(`${p.url}: allow に理由（why）がありません: ${a.selector}`);
+      const bad = shapeError(a, {needsDecision: false});
+      if (bad) throw new Error(`${p.url}: allow（${a.selector}）: ${bad}`);
+      if (a.measured !== undefined && (!isMap(a.measured) || !Number.isInteger(a.measured.count) || a.measured.count < 1 || Object.keys(a.measured).length > 1 || TIMED.includes(a.check)))
+        throw new Error(`${p.url}: allow の measured は {"count": 1画面で許す要素の数} です（${TIMED.join('・')} には書けません）: ${JSON.stringify(a)}`);
       if ('by' in a && (!a.by || typeof a.by !== 'string' || !BY_CHECKS.includes(a.check)))
         throw new Error(`${p.url}: allow の by は、${BY_CHECKS.join('・')} に、相手の要素の selector で書きます: ${JSON.stringify(a)}`);
     }
@@ -710,8 +721,9 @@ function validate(config) {
   }
 }
 
-export async function check(config) {
+export async function check(config, base = '.') {
   validate(config);
+  const decisions = await loadDecisions(config.decisions, base), hits = new Map(config.pages.map(p => [p, (p.allow ?? []).map(() => 0)])), whole = new Map(config.pages.map(p => [p, 0]));
   const settleMs = config.settleMs ?? 5000;
   const browsers = pickBrowsers(config, ['chromium', 'webkit']);
   const plan = named(browsers.flatMap(browser => config.pages.flatMap(p => p.viewports.map(vp => ({browser, p, vp, label: `${vp.width}x${vp.height} ${p.name ?? p.url}`})))));
@@ -794,6 +806,8 @@ export async function check(config) {
         if (area !== 0) findings.push({check: 'overlap', target: `${a} × ${b}`, detail: area < 0 ? '要素がありません' : `${area.toFixed(0)}px² 重なっている`, phase: '重なり'});
       }
       for (const f of findings) results.push({...where, status: 'failed', ...f});
+      (await page.evaluate(() => (window.__hr.hits ?? []).map(s => s.size))).forEach((n, i) => { hits.get(p)[i] = Math.max(hits.get(p)[i], n); });
+      whole.set(p, whole.get(p) + 1);
       results.push({...where, status: 'checked', findings: findings.length, frames, passed: await page.evaluate(() => window.__hr.passed),
         ...(await page.evaluate(() => window.__hr.unreadable) ? {note: '読めないスタイルシートがあります（hover・focus で出る物を見分けられないことがあります）'} : {})});
     } catch (e) {
@@ -801,7 +815,22 @@ export async function check(config) {
     } finally { await ctx.close(); }
   };
 
-  return {...await runPlan(config, plan, measure), limits: [
+  const run = await runPlan(config, plan, measure), notes = [];
+  // 同じ宣言を何ページにも写している案件があるので、同じ中身の宣言は1つと数える（どれかのページで当たればよい）
+  const same = new Map();
+  for (const p of config.pages) (p.allow ?? []).forEach((a, i) => { const k = JSON.stringify(a); same.set(k, [...(same.get(k) ?? []), {p, a, n: hits.get(p)[i]}]); });
+  for (const group of same.values()) {
+    const {a} = group[0], n = Math.max(...group.map(g => g.n)), of = group[0].p.name ?? group[0].p.url;
+    const target = `allow ${a.check} ${a.selector}${a.by ? `（by ${a.by}）` : ''}`, at = {url: group[0].p.url, target, status: 'failed'}, say = `${group.length > 1 ? `${group.length} ページ` : of}・${target}`;
+    const cite = citationError(a, decisions);
+    if (cite) run.results.push({...at, check: 'decision', detail: cite});
+    if (group.some(({p}) => whole.get(p) < plan.filter(u => u.p === p).length)) continue;       // 測れなかった画面があるうちは、当たらないとは言えない
+    if (!n && TIMED.includes(a.check)) notes.push(`${say}: 今回は当たりませんでした`);
+    else if (!n) run.results.push({...at, check: 'allow', detail: 'どの画面でも当たりません（宣言が古い）。消してください'});
+    else if (a.measured && a.measured.count !== n) run.results.push({...at, check: 'allow', detail: `許した要素の数が、宣言と違います（1画面で最も多いとき 実測 ${n}・宣言 ${a.measured.count}）`});
+    else notes.push(`${say}: 1画面で ${n} 個までの要素を許しました${a.measured || TIMED.includes(a.check) ? '' : '（数は宣言されていません）'} — ${sayWhy(a)}`);
+  }
+  return {...run, notes, limits: [
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS の規則を当てて測ります（スクリプトで出す物は hidden に数えます）',
     '字と背景の色の差（白い背景の白い字など）は見ていません',

@@ -21,6 +21,19 @@ Figma の直値を直すかどうかはデザイナーが決める）。verify.s
 
 **意図した直値**は、Figma の節点に印を付けて外す（`setSharedPluginData('harness', 'raw', '<欄,欄>')`。
 欄は fill・radius・padding・gap・strokeWeight・textStyle）。書き出し器が `raw=` として行に書く。
+印は理由を持てないので、外した数を毎回出す。**理由と決定を残したい物・数を止めたい物は、下の宣言に書く。**
+
+## 理由つきの宣言（`--known`・#236・#224・2026-12-24）
+
+    {"decisions": ["design/DECISIONS.md"],
+     "known": [
+       {"kind": "余白", "place": "部品 UI Stack > 帯", "measured": {"value": "itemSpacing=8", "count": 1},
+        "why": "帯は変数に結ばなくてよい", "decision": {"id": "140", "says": "決定の文の一部（原文）"}},
+       {"kind": "文字", "place": "*", "measured": {"count": 43}, "why": "…", "undecided": "本人に聞いている"}]}
+
+- `place` は結果に出る場所のまま。後ろを `*` にすると、その頭で始まる全部
+- `measured` の値と件数が実際と違う・当たる物が無い・引用先の決定が無いときは **1**。宣言に無い直値も 1
+- `--kinds 文字` のように種類を絞ると、その種類だけを見る（「文字スタイルの無い文字」を止める段にするとき）
 
 ## 終了コード
 
@@ -36,9 +49,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
+import _declared
 
 HEX_RX = re.compile(r"#[0-9a-fA-F]{6,8}\b")
 NUM_RX = re.compile(r"^-?\d+(?:\.\d+)?$")
+KINDS = ("色", "角丸", "線の太さ", "文字", "寸法", "余白")
 SPACING_FIELDS = ("paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "itemSpacing")
 
 
@@ -108,7 +123,51 @@ def scan_rows(where, rows, has_bind):
     return found
 
 
-def check(paths):
+def load_known(path, kinds):
+    """宣言を読む。(宣言, 決定の記録)。書き方の誤りは CannotTell。"""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise _declared.CannotTell(f"宣言を読めません: {path}: {e}") from e
+    known = doc.get("known") if isinstance(doc, dict) else None
+    if not isinstance(known, list):
+        raise _declared.CannotTell(f"宣言に known（配列）がありません: {path}")
+    for k in known:
+        m = k.get("measured") if isinstance(k, dict) else None
+        if not isinstance(m, dict) or k.get("kind") not in KINDS or not _declared.filled(k.get("place")) or type(m.get("count")) is not int \
+                or m["count"] < 1 or set(m) - {"value", "count"} or ("value" in m and not _declared.filled(m["value"])):
+            raise _declared.CannotTell(f"known には kind（{'・'.join(KINDS)}）・place・measured（count と、あれば value）が要ります: {json.dumps(k, ensure_ascii=False)}")
+        bad = _declared.shape_error(k)
+        if bad:
+            raise _declared.CannotTell(f"known（{k['kind']} {k['place']}）: {bad}")
+    return [k for k in known if k["kind"] in kinds], _declared.load_decisions(doc.get("decisions"))
+
+
+def apply_known(found, known, decisions):
+    """宣言を当てる。(宣言に無い物, 宣言の誤り, 認めた物の文)。1つの物に当てる宣言は、最初の1つだけ。"""
+    hits, rest = [[] for _ in known], []
+    for f in found:
+        kind, place, detail = f
+        at = [i for i, k in enumerate(known) if k["kind"] == kind and k["measured"].get("value", detail) == detail
+              and (place.startswith(k["place"][:-1]) if k["place"].endswith("*") else place == k["place"])]
+        (hits[at[0]] if at else rest).append(f)
+    errors, said = [], []
+    for k, h in zip(known, hits):
+        head, want = f"{k['kind']} {k['place']}", k["measured"]["count"]
+        cite = _declared.citation_error(k, decisions)
+        if cite:
+            errors.append(f"  {head}: {cite}")
+        if not h:
+            now = sorted({d for kind, place, d in rest if (kind, place) == (k["kind"], k["place"])})
+            errors.append(f"  {head}: 当たる直値がありません（宣言が古い）" + (f"。いまの値は {'・'.join(now)}（宣言 {k['measured'].get('value')}）" if now else ""))
+        elif len(h) != want:
+            errors.append(f"  {head}: 件数が宣言と違います（実測 {len(h)}・宣言 {want}）" + ("" if len(h) > want else "。減ったので、宣言を直してください"))
+        else:
+            said.append(f"  認めた {head} {want} 件 — {_declared.say_why(k)}")
+    return rest, errors, said
+
+
+def check(paths, known_path=None, kinds=KINDS):
     docs = []
     for p in paths:
         try:
@@ -120,19 +179,35 @@ def check(paths):
     if not blocks or not n_rows:
         return 2, [f"**行が1つもありません**（{', '.join(map(str, paths))}）。見ていません"]
     has_bind = any("|bind=" in r for _, rows in blocks for r in rows)
-    found = [f for where, rows in blocks for f in scan_rows(where, rows, has_bind)]
+    found = [f for where, rows in blocks for f in scan_rows(where, rows, has_bind) if f[0] in kinds]
+    marked = sum("|raw=" in r for _, rows in blocks for r in rows)
+    errors, said = [], []
+    if known_path is not None:
+        try:
+            known, decisions = load_known(known_path, kinds)
+        except _declared.CannotTell as e:
+            return 2, [str(e)]
+        if not has_bind and any(k["kind"] in ("余白", "寸法") for k in known):
+            return 2, ["余白・寸法の宣言がありますが、書き出しに bind= が無いので確かめられません（書き出し器で取り直す）"]
+        found, errors, said = apply_known(found, known, decisions)
     head = (f"Figma の直値: 書き出し {len(docs)} 本・場所 {len(blocks)}・行 {n_rows}"
-            + ("" if has_bind else "・**余白は見ていません**（書き出しに bind= が無い。2026-11-03 以降の書き出し器で取り直す）"))
-    if not found:
-        return 0, [head, "  変数・スタイルに結ばれていない値はありません"]
+            + (f"・見た種類 {'・'.join(kinds)} だけ" if tuple(kinds) != KINDS else "")
+            + (f"・**理由の無い印（raw=）で外した節点 {marked}**" if marked else "")
+            + ("" if has_bind or not {'余白', '寸法'} & set(kinds) else "・**余白は見ていません**（書き出しに bind= が無い。2026-11-03 以降の書き出し器で取り直す）"))
+    if not found and not errors:
+        return 0, [head, *said, "  変数・スタイルに結ばれていない値はありません" + ("（認めた物のほかに）" if said else "")]
     by_kind = {}
     for k, place, detail in found:
         by_kind.setdefault(k, []).append(f"  {place}: {detail}")
-    lines = ["**Figma の中に、変数・スタイルに結ばれていない値があります**（デザイナーへの報せ。実装の合否には使いません）:"]
+    lines = ["**宣言が、実際と合いません**:", *errors] if errors else []
+    if found:
+        lines.append("**Figma の中に、変数・スタイルに結ばれていない値があります**（"
+                     + ("宣言に無い物" if known_path is not None else "デザイナーへの報せ。実装の合否には使いません") + "）:")
     for k, items in by_kind.items():
         lines.append(f" {k} {len(items)} 件")
         lines += items[:30] + ([f"  …ほか {len(items) - 30} 件"] if len(items) > 30 else [])
-    lines += ["  意図した直値なら、Figma の節点に印を付けると外れます: "
+    lines += said
+    lines += ["  意図した直値なら、理由つきで --known の宣言に書くか、Figma の節点に印を付けると外れます: "
               "setSharedPluginData('harness', 'raw', '<fill,radius,padding,gap,strokeWeight,textStyle>')", head]
     return 1, lines
 
@@ -178,6 +253,44 @@ def self_test():
         ck(rc == 0, f"線の無い節点の既定の太さを直値と言った: {rc} {out}")
         rc, out = run(["0|Top|FRAME|10|10|0|0|fill=SOLID:#ff0000|radius=8|raw=fill,radius"])
         ck(rc == 0, f"印を付けた直値を報せた: {rc} {out}")
+        ck("印（raw=）で外した節点 1" in out[0], f"理由の無い印で外した数を言わない: {out}")
+
+        # 理由つきの宣言（#236・#224）
+        log, kf = Path(td) / "log.md", Path(td) / "known.json"
+        log.write_text("140. 2026-12-18 帯は変数に結ばなくてよい\n", encoding="utf-8")
+        f.write_text(json.dumps({"frames": {"1:1": {"name": "Top", "rows": [
+            "0|Top|FRAME|10|10|0|0|bind=paddingTop:Gap/M", "1|帯|FRAME|9|9|0|0|layout=0,0,0,0,8,VERTICAL,HUG,FIXED,MIN,MIN",
+            "1|T|TEXT|1|1|0|0|fill=Text/A", "1|T|TEXT|1|1|0|0|fill=Text/A", "1|U|TEXT|1|1|0|0|fill=Text/A"]}}}), encoding="utf-8")
+        ok_dec = {"why": "帯は結ばない", "decision": {"id": "140", "says": "変数に結ばなくてよい"}}
+        band = {"kind": "余白", "place": "画面 Top > 帯", "measured": {"value": "itemSpacing=8", "count": 1}, **ok_dec}
+        text = {"kind": "文字", "place": "画面 Top > *", "measured": {"count": 3}, "why": "まだ付けていない", "undecided": "本人に聞いている"}
+
+        def declared(*known, kinds=None, decisions=(str(log),)):
+            kf.write_text(json.dumps({"decisions": list(decisions), "known": list(known)}), encoding="utf-8")
+            r, o = check([f], kf, kinds or KINDS)
+            return r, "\n".join(o)
+        rc, out = declared(band, text)
+        ck(rc == 0 and "認めた 余白 画面 Top > 帯 1 件 — 帯は結ばない（決定 140" in out and "本人の判断待ち" in out, f"宣言した直値を認めない: {rc} {out}")
+        ck(declared(band)[0] == 1 and "文字 3 件" in declared(band)[1], "**宣言の無い直値を通した**")
+        for change, word in (({"measured": {"value": "itemSpacing=12", "count": 1}}, "いまの値は itemSpacing=8（宣言 itemSpacing=12）"), ({"place": "画面 Top > 無い"}, "当たる直値がありません"),
+                             ({"decision": {"id": "141", "says": "変数に結ばなくてよい"}}, "記録にありません"), ({"decision": {"id": "140", "says": "書いていない文です"}}, "引用した文")):
+            rc, out = declared({**band, **change}, text)
+            ck(rc == 1 and word in out, f"**宣言が実際と違うのに通した**（{change}）: {rc} {out}")
+        for n, word in ((2, "実測 3・宣言 2"), (4, "減ったので")):
+            rc, out = declared(band, {**text, "measured": {"count": n}})
+            ck(rc == 1 and word in out, f"**件数が違うのに通した**（{n}）: {rc} {out}")
+        ck(declared(text, kinds=("文字",))[0] == 0 and declared(band, text, kinds=("文字",))[0] == 0 and declared(kinds=("文字",))[0] == 1, "種類を絞ったときの答えが違う")
+        for bad in ({**band, "why": ""}, {**band, "measured": {}}, {**band, "kind": "x"}, {"kind": "余白", "place": "x", "measured": {"count": 1}, "why": "x"}, {**band, "measured": {"count": True}}, "x"):
+            ck(declared(bad)[0] == 2, f"書き方の誤った宣言を 2 にしない: {bad}")
+        ck(declared(band, text, decisions=("none.md",))[0] == 2 and check([f], Path(td) / "none.json")[0] == 2, "読めない宣言・決定を 2 にしない")
+        f2 = Path(td) / "nobind.json"
+        f2.write_text(json.dumps({"frames": {"1:1": {"rows": ["0|Top|FRAME|1|1|0|0|fill=Frame/A"]}}}), encoding="utf-8")
+        declared(band)
+        ck(check([f2], kf)[0] == 2, "余白を見られない書き出しで、余白の宣言を確かめたことにした")
+        import contextlib, io
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            declared(text)
+            ck(main([str(f), "--known", str(kf), "--kinds", "文字"]) == 0 and main([str(f), "--known", str(kf)]) == 1 and main([str(f), "--kinds", "字"]) == 2, "入口が --known・--kinds を渡していない")
         rc, out = run(["0|Top|FRAME|10|10|0|0|fill=Frame/A>#ffffff@1"])
         ck(rc == 1 and "色 1 件" in "\n".join(out), f"グラデーションの止め色の直値を見ていない: {out}")
         rc, out = run(["0|Top|FRAME|10|10|0|0|layout=16,0,0,0,8,VERTICAL,HUG,FIXED,MIN,MIN"])
@@ -207,6 +320,8 @@ def self_test():
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Figma の中で変数・スタイルに結ばれていない値を並べる（報せ）")
     ap.add_argument("exports", nargs="*", type=Path, help="frames.json・components.json")
+    ap.add_argument("--known", type=Path, help="理由つきの宣言（measured・why・decision か undecided）。渡すと、宣言に無い物・合わない宣言を違反（1）にする")
+    ap.add_argument("--kinds", help=f"見る種類をカンマ区切りで（{'・'.join(KINDS)}）。省くと全部")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -214,7 +329,11 @@ def main(argv=None):
     if not a.exports:
         print("書き出しを指定してください（frames.json・components.json）。見ていません", file=sys.stderr)
         return 2
-    rc, lines = check(a.exports)
+    kinds = tuple(k.strip() for k in a.kinds.split(",")) if a.kinds is not None else KINDS
+    if set(kinds) - set(KINDS):
+        print(f"知らない種類です: {a.kinds}（{'・'.join(KINDS)}）。見ていません", file=sys.stderr)
+        return 2
+    rc, lines = check(a.exports, a.known, kinds)
     for x in lines:
         print(x, file=sys.stderr if rc else sys.stdout)
     if rc == 2:

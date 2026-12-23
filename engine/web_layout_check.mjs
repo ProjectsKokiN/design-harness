@@ -9,22 +9,25 @@
 // - #234: Figma の書き出しにある画面の全部を、設定と突き合わせる。**載っていない画面があれば不合格**（状態と幅の違いも、
 //   Figma では別の画面なので同じ）。照らさない画面は、理由つきで exclude に書く。中身で高さが決まる枠（HUG）の高さも照らす
 //
-// 判定は枠の数値だけで行う。**画像の見比べで合否を決めない。**
+// - #236・#246: 参照と違ってよいずれは、known に**測った差**と決定の引用（web_declared.mjs）を書く。差が変わった・無くなった・
+//   引用先に無いときに落ちる。variables（変数の書き出し）を書いた参照は、字と背景の色も照らす。**実装が Figma から離れた色は、宣言が無ければ落ちる**
+//
+// 判定は枠の数値と色の値だけで行う。**画像の見比べで合否を決めない。**
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった（設定や参照が足りない・ブラウザが無い）。
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
+import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
+import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
+import { STEPS, arrive, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
 const TOLERANCE = 2;
-const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
-const filled = v => typeof v === 'string' && v.trim() !== '';
+const KNOWN = 2;                     // 宣言した差と実測の差が、これより違えば落とす
 const isDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
-const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ── 参照を読む ──
 // 書き出しの行（深さ|名前|型|幅|高さ|x|y|k=v…）から、画面の左上を原点にした枠を作る。
@@ -39,7 +42,10 @@ export function boxesOf(frame) {
     const keys = Object.fromEntries(f.slice(7).map(s => [s.slice(0, s.indexOf('=')), s.slice(s.indexOf('=') + 1)]));
     stack.length = depth;
     const up = depth ? stack[depth - 1] : null;
-    const base = {name: f[1], type: f[2], w, h, hidden: keys.vis === '0' || Boolean(up?.hidden)};
+    let own = {};
+    try { own = keys.modes ? JSON.parse(keys.modes) : {}; } catch { throw new Error(`変数のモード（modes=）を読めません: ${f[1]}`); }
+    const modes = {...up?.modes, ...own};
+    const base = {name: f[1], type: f[2], w, h, hidden: keys.vis === '0' || Boolean(up?.hidden), fill: keys.fill, modes};
     const put = (id, px, py) => {
       const box = {...base, x: depth ? up.ox + px : 0, y: depth ? up.oy + py : 0};
       if (!base.hidden && DIMS.some(d => !Number.isFinite(box[d]))) throw new Error(`${id}（${f[1]}）の位置か大きさを読めません`);
@@ -51,10 +57,10 @@ export function boxesOf(frame) {
       if (at.length !== ids[i].length) throw new Error(`畳んだ行（${f[1]}）の位置の数が、ID の数と合いません`);
       // 畳む条件に高さは入っていないので、2つ目からの高さは分からない
       ids[i].forEach((id, k) => { put(id, ...at[k]).noHeight = k > 0; });
-      stack[depth] = {ox: 0, oy: 0, hidden: base.hidden};
+      stack[depth] = {ox: 0, oy: 0, hidden: base.hidden, modes};
     } else {
       const box = put(ids[i], x, y), own = ['GROUP', 'BOOLEAN_OPERATION'].includes(f[2]);
-      stack[depth] = {ox: own && depth ? up.ox : box.x, oy: own && depth ? up.oy : box.y, hidden: base.hidden};
+      stack[depth] = {ox: own && depth ? up.ox : box.x, oy: own && depth ? up.oy : box.y, hidden: base.hidden, modes};
     }
   });
   return out;
@@ -75,7 +81,12 @@ async function loadReference(name, ref, base) {
   try { data = JSON.parse(raw.toString('utf8')); } catch { throw new Error(`${where}が JSON として読めません: ${ref.file}`); }
   if (ref.kind === 'figma') {
     if (!isMap(data.frames) || !Object.keys(data.frames).length) throw new Error(`${where}に画面（frames）がありません: ${ref.file}`);
-    return {...ref, name, frames: data.frames};
+    if (ref.variables === undefined) return {...ref, name, frames: data.frames};
+    if (!filled(ref.variables)) throw new Error(`${where}の variables には、変数の書き出しのファイルを書きます`);
+    let vars;
+    try { vars = JSON.parse(await readFile(resolve(base, ref.variables), 'utf8')); } catch (e) { throw new Error(`${where}の変数の書き出しを読めません: ${ref.variables}（${e.code ?? 'JSON として読めません'}）`); }
+    if (!isMap(vars.collections) || !Object.keys(vars.collections).length) throw new Error(`${where}の変数の書き出しに、変数（collections）がありません: ${ref.variables}`);
+    return {...ref, name, frames: data.frames, colors: resolver(vars)};
   }
   if (!filled(data.state) || !isMap(data.viewport) || !isMap(data.boxes) || !Object.keys(data.boxes).length
       || Object.values(data.boxes).some(b => !isMap(b) || DIMS.some(d => !Number.isFinite(b[d]))))
@@ -112,6 +123,19 @@ function validate(config) {
       for (const k of p.skip ?? []) {
         if (!isMap(k) || !p.nodes[k.node] || !Array.isArray(k.dims) || !k.dims.length || k.dims.some(d => !DIMS.includes(d)) || !filled(k.why))
           throw new Error(`${here}の skip には、node（nodes にある ID）・dims（x・y・w・h）・why（理由）が要ります: ${JSON.stringify(k)}`);
+      }
+      const taken = new Set((p.skip ?? []).flatMap(k => k.dims.map(d => `${k.node}\n${d}`)));
+      for (const k of p.known ?? []) {
+        const m = isMap(k) && isMap(k.measured) ? Object.entries(k.measured) : [];
+        if (!isMap(k) || !p.nodes[k.node] || !m.length || m.some(([d, v]) => d === 'color' ? !fromHex(v) : !DIMS.includes(d) || !Number.isFinite(v)))
+          throw new Error(`${here}の known には、node（nodes にある ID）と measured（x・y・w・h は参照との差の数、color は画面の色）が要ります: ${JSON.stringify(k)}`);
+        const why = shapeError(k);
+        if (why) throw new Error(`${here}の known（${k.node}）: ${why}`);
+        for (const [d] of m) {
+          if (taken.has(`${k.node}\n${d}`)) throw new Error(`${here}の ${k.node} の ${d} が、known か skip に2回書かれています`);
+          taken.add(`${k.node}\n${d}`);
+          if (d === 'color' && !filled(ref.variables)) throw new Error(`${here}の known に color がありますが、参照に variables がないので色を照らしません`);
+        }
       }
     }
   }
@@ -183,32 +207,6 @@ function measureBoxes(nodes) {
   }));
 }
 
-async function open(browser, s) {
-  const context = await browser.newContext({viewport: s.viewport, reducedMotion: 'reduce'});
-  const page = await context.newPage();
-  if (isMap(s.storage)) await page.addInitScript(items => {
-    for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) === null) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
-  }, s.storage);
-  return {context, page};
-}
-
-async function arrive(page, s) {
-  const response = await page.goto(s.url, {waitUntil: 'load'});
-  const code = response && /^https?:/.test(s.url) ? response.status() : null;
-  if (code !== null && (s.status !== undefined ? code !== s.status : code >= 400)) return `HTTP ${code} が返りました`;
-  for (const st of s.steps ?? []) {
-    try {
-      const t = {timeout: 5000};
-      if (st.click) await page.click(st.click, t);
-      else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
-      else if (st.press) await page.keyboard.press(st.press);
-      else if (st.hover) await page.hover(st.hover, t);
-      else await page.waitForSelector(st.waitFor, t);
-    } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
-  }
-  return null;
-}
-
 // 書体が読み込まれ、続けて測った2回が同じになるまで待つ。落ち着かなければ null
 async function steady(page, nodes, ms) {
   await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -240,8 +238,21 @@ function expected(part, ref, s) {
   return {boxes, rootId};
 }
 
-function compare(part, ref, s, got, tolerance) {
-  const out = [], notes = [], want = expected(part, ref, s);
+// 照らす色。{ID: {want, sel, kind}}
+function tintsOf(part, ref, want) {
+  if (!ref.colors || !want.boxes) return null;
+  const out = {};
+  for (const [id, sel] of Object.entries(part.nodes)) {
+    const b = want.boxes.get(id);
+    if (!b || b.hidden || !b.fill) continue;
+    const kind = b.type === 'TEXT' ? 'text' : ['FRAME', 'INSTANCE', 'COMPONENT', 'RECTANGLE', 'SECTION'].includes(b.type) ? 'fill' : null;
+    out[id] = {sel, kind: kind ?? 'fill', want: kind ? ref.colors.color(b.fill, b.modes) : {unread: `図形（${b.type}）の色は見ていません`}};
+  }
+  return out;
+}
+
+function compare(part, ref, s, got, tolerance, want, tints) {
+  const out = [], notes = [];
   const target = id => `${part.name} ${want.boxes?.get(id)?.name ? `${want.boxes.get(id).name}（${id}）` : id}`;
   const fail = (id, detail) => out.push({check: 'layout', part: part.name, reference: ref.name, target: id === null ? part.name : target(id), detail});
   if (want.unread) return {out, notes, unread: want.unread};
@@ -261,6 +272,8 @@ function compare(part, ref, s, got, tolerance) {
   if (part.noFrame) notes.push(`${s.name}・${target(o)}: 原点の位置は照らしていません — 参照に、画面の中の位置がありません`);
   const from = o === 'page' ? zero : want.boxes.get(o), here = o === 'page' ? zero : got[o].box;
   let compared = 0;
+  const known = (id, d) => (part.known ?? []).find(x => x.node === id && d in x.measured), used = new Set();
+  const signed = v => (v > 0 ? '+' : '') + v.toFixed(1);
   for (const id of Object.keys(part.nodes)) {
     const why = ok(id);
     if (why) { fail(id, why); continue; }
@@ -274,11 +287,37 @@ function compare(part, ref, s, got, tolerance) {
       if (place && own && part.noFrame) continue;
       looked++;
       const w = b[d] - (place && !own ? from[d] : 0), v = g[d] - (place && !own ? here[d] : 0);
-      if (Math.abs(v - w) > tolerance) off.push(`${JA[d]} ${v.toFixed(1)}（参照 ${w.toFixed(1)}）`);
+      const n = known(id, d), diff = v - w;
+      if (n) {
+        used.add(`${id} ${d}`);
+        if (Math.abs(diff) <= tolerance) off.push(`${JA[d]}は参照と合っています。宣言したずれ（${signed(n.measured[d])}）は、もうありません。宣言を消してください`);
+        else if (Math.abs(diff - n.measured[d]) > KNOWN) off.push(`${JA[d]}のずれが、宣言と違います（実測 ${signed(diff)}・宣言 ${signed(n.measured[d])}）`);
+        else notes.push(`${s.name}・${target(id)}: ${JA[d]}のずれ ${signed(diff)}（宣言 ${signed(n.measured[d])}）を認めました — ${sayWhy(n)}`);
+        continue;
+      }
+      if (Math.abs(diff) > tolerance) off.push(`${JA[d]} ${v.toFixed(1)}（参照 ${w.toFixed(1)}）`);
     }
     if (looked) compared++;
+    if (tints?.[id]) {
+      const c = tints[id], n = known(id, 'color'), got = c.got.color && toHex(c.got.color);
+      if (n) used.add(`${id} color`);
+      const other = !got && !c.got.colors;
+      if (c.want.unread || other) {
+        if (n) off.push(`色を照らせないので、宣言した色（${n.measured.color}）を確かめられません（${c.want.unread ?? c.got.unread}）`);
+        else notes.push(`${s.name}・${target(id)}: 色を照らしていません — ${c.want.unread ?? c.got.unread}`);
+      } else if (c.got.colors) off.push(`字の色が ${c.got.colors.length} 色あります: ${c.got.colors.map(toHex).join('・')}（参照 ${c.want.value}）`);
+      else {
+        const same = sameColor(c.got.color, fromHex(c.want.value));
+        if (n && same) off.push(`色は参照と合っています。宣言した色（${n.measured.color}）は、もうありません。宣言を消してください`);
+        else if (n && !sameColor(c.got.color, fromHex(n.measured.color))) off.push(`色が、宣言と違います（実測 ${got}・宣言 ${n.measured.color}・参照 ${c.want.value}）`);
+        else if (n) notes.push(`${s.name}・${target(id)}: 色の違い ${got}（参照 ${c.want.value}）を認めました — ${sayWhy(n)}`);
+        else if (!same) off.push(`色 ${got}（参照 ${c.want.value}）`);
+      }
+    }
     if (off.length) fail(id, off.join('・'));
   }
+  for (const k of part.known ?? []) for (const d of Object.keys(k.measured))
+    if (!used.has(`${k.node} ${d}`) && !out.some(f => f.target === target(k.node))) fail(k.node, `宣言した${JA[d] ?? '色'}のずれを、照らせませんでした（この枠では測っていません）`);
   // 参照の枠のうち、対応を書いていない物。落とさないが、名前と ID を必ず出す。画面の外枠は、幅を viewport と照らしてあるので入れない
   const shown = [...want.boxes].filter(([, b]) => !b.hidden);
   const unmapped = shown.filter(([id]) => !part.nodes[id] && (id !== want.rootId || part.noFrame)).map(([id, b]) => b.name ? `${b.name}（${id}）` : id);
@@ -292,9 +331,14 @@ export async function check(config, base = '.') {
   validate(config);
   const refs = {};
   for (const [name, ref] of Object.entries(config.references)) refs[name] = await loadReference(name, ref, base);
-  const cover = await coverage(config, refs, base);
+  const cover = await coverage(config, refs, base), decisions = await loadDecisions(config.decisions, base);
+  for (const s of config.screens) for (const p of s.parts) for (const k of p.known ?? []) {
+    const why = citationError(k, decisions);
+    if (why) cover.rows.push({status: 'failed', check: 'decision', target: `${s.name}・${p.name} ${k.node}`, detail: why});
+  }
   const browsers = pickBrowsers(config, ['chromium']), tolerance = config.tolerance ?? TOLERANCE, notes = [...cover.notes];
   if (tolerance > TOLERANCE) notes.push(`許す差を ${tolerance}px に広げています — ${config.toleranceWhy}`);
+  for (const r of Object.values(refs)) if (r.kind === 'figma' && !r.colors) notes.push(`参照「${r.name}」に variables（変数の書き出し）が無いので、色は照らしていません`);
   if (!Object.values(refs).some(r => r.kind === 'figma')) notes.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
   const plan = named(browsers.flatMap(browser => config.screens.map(s => ({browser, s, label: `${s.viewport.width}x${s.viewport.height} ${s.name}`}))));
   const run = await runPlan(config, plan, async (browser, {browser: name, s}, rows) => {
@@ -307,7 +351,13 @@ export async function check(config, base = '.') {
       for (const p of s.parts) {
         const got = await steady(page, p.nodes, config.settleMs ?? 5000);
         if (!got) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」の枠が動き続けていて、測れません`}); return; }
-        const r = compare(p, refs[p.reference], s, got, tolerance);
+        const want = expected(p, refs[p.reference], s), tints = tintsOf(p, refs[p.reference], want);
+        if (tints && Object.keys(tints).length) {
+          await page.evaluate(installColor);
+          const seen = await page.evaluate(measureColors, Object.fromEntries(Object.entries(tints).map(([id, c]) => [id, {sel: c.sel, kind: c.kind}])));
+          for (const id of Object.keys(tints)) tints[id].got = seen[id];
+        }
+        const r = compare(p, refs[p.reference], s, got, tolerance, want, tints);
         if (r.unread) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」: ${r.unread}`}); return; }
         notes.push(...r.notes);
         for (const f of r.out) rows.push({...where, status: 'failed', ...f});
@@ -321,7 +371,7 @@ export async function check(config, base = '.') {
   return {results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
-    `見たブラウザは ${browsers.join('・')} だけです。色・書体・文字の折り返しは見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
+    `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しは見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
   ]};
 }
 

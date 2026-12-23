@@ -30,6 +30,36 @@ export function named(units) {
   });
 }
 
+// 画面を開いて、宣言した操作までを行う（配置・文字スタイル・対比の段が使う）
+export const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
+const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+export async function open(browser, s) {
+  const context = await browser.newContext({viewport: s.viewport, reducedMotion: 'reduce'});
+  const page = await context.newPage();
+  if (isMap(s.storage)) await page.addInitScript(items => {
+    for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) === null) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+  }, s.storage);
+  return {context, page};
+}
+
+export async function arrive(page, s) {
+  const response = await page.goto(s.url, {waitUntil: 'load'});
+  const code = response && /^https?:/.test(s.url) ? response.status() : null;
+  if (code !== null && (s.status !== undefined ? code !== s.status : code >= 400)) return `HTTP ${code} が返りました`;
+  for (const st of s.steps ?? []) {
+    try {
+      const t = {timeout: 5000};
+      if (st.click) await page.click(st.click, t);
+      else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
+      else if (st.press) await page.keyboard.press(st.press);
+      else if (st.hover) await page.hover(st.hover, t);
+      else await page.waitForSelector(st.waitFor, t);
+    } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
+  }
+  return null;
+}
+
 // plan を全部測り、{results, plan} を返す。measure(browser, unit, rows) が rows に {status} の行を足す
 export async function runPlan(config, plan, measure) {
   const jobs = config.jobs ?? 1;

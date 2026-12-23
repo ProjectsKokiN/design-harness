@@ -46,7 +46,9 @@ REST の応答（`GET /v1/files/<key>` か `/nodes`）を保存してある案�
     labelMarker    層の名前に読み上げ名を書く案件の、印の文字列（例 "｜読み上げ名："）
     libraries      {"ライブラリの名前": ["部品・変数・スタイルの名前の始まり"]}（外部の参照を出どころ別に数える）
     allow          [{"kind": "仮の文字", "id": "12:34", "name": "Label", "why": "理由"}]。id に "*" と書くと、name だけで当てる
-                   （**あとから別の画面で増えた物も通す**。当たった件数は出るが、使いすぎない）
+                   （**あとから別の画面で増えた物も通す**。"measured": {"count": 12} を書けば、件数が変わったときに落ちる）
+                   "decision": {"id": "140", "says": "決定の文の一部"} か "undecided": "…" も書ける（形は tools/_declared.py・#236）
+    decisions      決定の記録のファイルの一覧。allow の decision の番号と文が、そこにあるかを確かめる
     maxAgeDays     保存した結果を使ってよい日数（書かなければ、いつ読んだかを出すだけ）
     result         結果の置き場（既定は設定の隣の figma-audit-result.json）
 
@@ -75,6 +77,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: E402,F401
+import _declared  # noqa: E402
 from figma_direct import (CODE_LIMIT, EXPORTERS, MAX_AGE_LIMIT, READ_ERRORS, NotSure, code_sha, collect,  # noqa: E402
                           h64, local, now, read_json, state_dir, strip_js, when)
 
@@ -89,7 +92,7 @@ PLACEHOLDERS = ['Label', 'Text']
 KINDS = ('主部品がページに無い', '結ばれていない切り替え', '仮の文字', '状態の列')
 SCREENS, MASTERS = ('FRAME', 'INSTANCE', 'GROUP', 'SLOT'), ('COMPONENT', 'COMPONENT_SET')
 NO_PAGE_UNKNOWN = '主部品がページにあるか分からないインスタンス'
-CONF_KEYS = {'fileKey', 'fileName', 'pageScope', 'placeholders', 'stateColumns', 'labelMarker', 'libraries', 'allow', 'maxAgeDays', 'result'}
+CONF_KEYS = {'fileKey', 'fileName', 'pageScope', 'placeholders', 'stateColumns', 'labelMarker', 'libraries', 'allow', 'decisions', 'maxAgeDays', 'result'}
 
 
 def texts(v):
@@ -130,6 +133,10 @@ class Conf:
             raise NotSure('libraries は {"ライブラリの名前": ["名前の始まり"]} の形で書いてください')
         if not isinstance(self.allow, list) or not all(isinstance(a, dict) for a in self.allow):
             raise NotSure('allow は [{"kind", "id", "name", "why"}] の形で書いてください')
+        try:
+            self.decisions = _declared.load_decisions(c.get('decisions'), self.base)
+        except _declared.CannotTell as e:
+            raise NotSure(str(e)) from e
         self.max_days = c.get('maxAgeDays')
         if self.max_days is not None and (isinstance(self.max_days, bool) or not isinstance(self.max_days, (int, float)) or self.max_days <= 0):
             raise NotSure('maxAgeDays は 0 より大きい数で書いてください')
@@ -499,6 +506,13 @@ def judge(conf, d):
             bad.append(f'宣言の書き方が違います（kind は {"・".join(KINDS)}。id と name も要ります）: {json.dumps(a, ensure_ascii=False)}')
         elif not isinstance(a.get('why'), str) or not a['why'].strip():
             bad.append(f'宣言に理由（why）がありません: {a["kind"]} {a["id"]} {a["name"]}')
+        else:
+            m = a.get('measured')
+            wrong = _declared.shape_error(a, needs_decision=False) or _declared.citation_error(a, conf.decisions)
+            if not wrong and 'measured' in a and not (isinstance(m, dict) and set(m) == {'count'} and type(m['count']) is int and m['count'] > 0):
+                wrong = 'measured は {"count": 件数} で書いてください'
+            if wrong:
+                bad.append(f'{wrong}: {a["kind"]} {a["id"]} {a["name"]}')
     n = {k: [0, 0] for k in KINDS}
     for f in found:
         at = [i for i, a in enumerate(conf.allow) if a.get('kind') == f['kind'] and a.get('name') == f['name'] and a.get('id') in (f['id'], '*')]
@@ -510,6 +524,10 @@ def judge(conf, d):
     for a, k in zip(conf.allow, hit):
         if not k and a.get('kind') in KINDS:
             bad.append(f'当たる物の無い宣言です（直ったなら消してください）: {a["kind"]} {a.get("id")} {a.get("name")}')
+        elif isinstance(a.get('measured'), dict) and a['measured'].get('count') != k:
+            bad.append(f'宣言した件数と違います（実測 {k}・宣言 {a["measured"].get("count")}）: {a.get("kind")} {a.get("id")} {a.get("name")}')
+        elif a.get('kind') in KINDS and (a.get('decision') or a.get('undecided')) and _declared.filled(a.get('why')):
+            print(f'認めた物: {a["kind"]} {a.get("id")} {a.get("name")} {k} 件 — {_declared.say_why(a)}')
     print('見ていない物:')
     print(f'  読んでいないページ: {"・".join(d["unread"]) or "なし"}')
     for m in unseen + ([] if conf.marker else ['読み上げ名（設定に labelMarker がありません）']):
@@ -689,6 +707,15 @@ def self_test():
         rc, out = go(setting={'allow': allow[:1]})
         ck(rc == 1 and '当たる物の無い宣言' in out, '**当たる物の無い宣言を通した**')
         ck(go([four], setting={**cols, 'allow': [{**allow[0], 'why': ' '}, *allow[1:]]})[0] == 1, '**理由の無い宣言を通した**')
+        # 件数と決定の引用（#236）
+        (base / 'log.md').write_text('140. 帯は状態にだけ出してよい\n', encoding='utf-8')
+        cite = {**allow[3], 'measured': {'count': 1}, 'decision': {'id': '140', 'says': '状態にだけ出してよい'}}
+        rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], cite]})
+        ck(rc == 0 and '認めた物: 状態の列 * Banner 1 件 — 状態にだけ出す帯（決定 140' in out, f'件数と決定の合う宣言を落とした: {out}')
+        for change, word in (({'measured': {'count': 2}}, '実測 1・宣言 2'), ({'measured': {}}, 'measured は'), ({'decision': {'id': '14', 'says': '状態にだけ出してよい'}}, '記録にありません'), ({'decision': '140'}, 'decision には')):
+            rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], {**cite, **change}]})
+            ck(rc == 1 and word in out, f'**合わない宣言を通した**（{change}）: {rc} {out}')
+        ck(go([four], setting={**cols, 'decisions': ['none.md'], 'allow': allow})[0] == 2, '読めない決定の記録を 2 にしない')
         ck(go(setting={'allow': [{'kind': 'なにか', 'id': '1', 'name': 'x', 'why': 'y'}]})[0] == 1, '知らない種類の宣言を通した')
         ck(go([part(unseen={NO_PAGE_UNKNOWN: 1})])[0] == 2, '**主部品の有無が分からないのに合格した**')
         rc, out = go(setting=cols)
