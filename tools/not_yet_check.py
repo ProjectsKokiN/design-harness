@@ -43,12 +43,18 @@ gaps.json にも宣言し、**それで verify.sh は 0 のまま通り、push �
     2 … 確かめられなかった   → 測る対象が無い。**宣言で覆える**（立ち上げ期はこちら）
     1 … 確かめて違反         → 測れた。違反が出た。**中核の段なら、宣言では覆えない**
     ほか … 異常な終わり方     → 3・127（コマンドが無い）・強制終了・異常終了 など。
-                               **「確かめられなかった」とは言っていない**ので、1 と同じく覆えない
+                               **「確かめられなかった」とは言っていない**ので、1 と同じく覆えない。
+                               違反を 1 以外の番号で知らせる道具も、ここに入る
 
 **覆えるのは、段が 2 と言ったときだけです**（2026-12-23）。それまで違反を「1 のとき」だけで
 見ていたため、中核の段が 3・127・強制終了・異常終了で終わると、段の結果は不合格なのに、
 期限つきの宣言があるだけで**全体が 0 で通っていました**（監査で再現）。時間切れ・止める合図・
 空きの不足などの中断は、`stage_run.py` が 2 にして渡すので、今までどおり宣言で覆えます。
+
+**段のコマンドそのものが無くて始められないときは、127 ではなく 2 です。**`stage_run.py` が
+「未実施（コマンドを始められない）」にするので、中核の段でも宣言で覆えます（何も確かめていないため）。
+127 になるのは、始まったあと（`bash -c` の中など）でコマンドが無かったときと、`stage_run.py` を通さない
+verify.sh です。
 
 中核の段とは、名前に「条件N」を持つ段です（関門の条件 1・4・5・7・8・9。
 `stage_check.py` と同じ見分け方）。
@@ -73,6 +79,12 @@ git で読めないときは、今までどおり通しません。ほかの中�
 Figma が変わったら測り直すのが筋です（外部の実践例 Impeccable の、見送りの記録を入力のハッシュに
 結ぶ仕組みから）。ハッシュは `not_yet_check.py --sha <ファイル>` で出します。読めないときも通しません。
 
+## 要約（`gate_summary.py`）も、同じ判定を使う（2026-12-23）
+
+段ごとの判定は `judge()` が1か所で持ち、この道具と `gate_summary.py` が両方それを読みます。
+それまで要約は自分で「宣言があるか」だけを見ていたので、ここが拒んだ段にも「違反を宣言で覆っている」と
+出していました。**判定を変えるときは `judge()` を直します**（要約の文も一緒に変わります）。
+
 ## 終了コード
 
   0 … 落ちた段が全部、期限内の宣言で覆われている（**関門を通してよい**）
@@ -87,6 +99,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
@@ -211,6 +224,120 @@ def rebuild_scope(conf_path: Path, today: dt.date, root=None):
                   f"宣言したパス {', '.join(prefixes)} の外）。期限 {due}")
 
 
+class Verdict(NamedTuple):
+    """落ちた段1つの判定。`gate_summary.py` も同じ物を読む。"""
+    name: str
+    rc: int | None          # 控えが無ければ None（古い verify.sh）
+    kind: str               # 下の COVERED か、violation / abnormal / undeclared / invalid
+    text: str               # 関門が出す説明
+    declared: bool = False  # この段の名前で「まだ測れない」の宣言が書いてあるか（効いているかは別）
+    short: str = ""         # invalid のとき、宣言が効かない理由（要約が1行で言うため）
+
+    @property
+    def covered(self) -> bool:
+        return self.kind in COVERED
+
+
+#: 宣言で覆えた物。declared = 「まだ測れない」の宣言 / rebuild = 「Figma の作り直し」の宣言
+COVERED = ("declared", "rebuild")
+
+
+def judge(failed, decl, conf_path: Path | None, today: dt.date, root=None) -> list[Verdict]:
+    """落ちた段 [(名前, 終了コード)] を1つずつ、宣言で覆えるかに分ける。**判定はここだけが持つ。**
+
+    `conf_path` が None なら宣言ファイルの無い案件なので、作り直しの宣言も見ない。
+    """
+    by_norm = {norm(k): (k, v) for k, v in decl.items()}
+    out = []
+    scope = None                       # 作り直しの宣言は、要るときに1回だけ見る
+    for name, rc in failed:
+        # **作り直しと無関係な push なら、条件4・7 の違反を通す**（#147）。
+        # ここは**通す側**の条件なので、1 だけに限る（異常な終わり方まで広げない・2026-12-23）
+        m = COND_RX.search(str(name or ""))
+        if rc == 1 and m and m.group(1) in REBUILD_CONDS and conf_path is not None:
+            if scope is None:
+                scope = rebuild_scope(conf_path, today, root)
+            if scope[0]:
+                out.append(Verdict(name, rc, "rebuild", f"  {name} — {scope[1]}"))
+                continue
+        # **中核の段が「確かめて違反」なら、宣言では覆えない**（#134）。異常な終わり方も同じ
+        if is_violation(rc) and is_core(name):
+            has = norm(name) in by_norm
+            declared = "（宣言はありますが）" if has else ""
+            if rc != 1:
+                out.append(Verdict(
+                    name, rc, "abnormal",
+                    f"  **中核の段が、異常な終わり方をしています（終了コード {rc}）**{declared}: {name}\n"
+                    f"    コマンドが無い・強制終了・道具の異常終了などのほか、**違反を 1 以外の番号で知らせる"
+                    f"道具のこともあります。**どちらかは番号だけでは分かりません。"
+                    f"「確かめられなかった（2）」とは言っていないので、違反と同じに扱います\n"
+                    f"    宣言では覆えません（`{REBUILD_KEY}` の宣言でも同じです）。段の出力を見て、"
+                    f"途中で止まっていれば最後まで回るように、違反が出ていればその違反を直してください",
+                    declared=has))
+                continue
+            out.append(Verdict(
+                name, rc, "violation",
+                f"  **中核の段が、確かめたうえで違反を出しています**{declared}: {name}\n"
+                f"    これは「まだ測れない」ではありません。**測れて、合っていません。**\n"
+                f"    宣言では覆えません。直すか、Figma の側を直してください"
+                + (f"\n    {scope[1]}" if scope and m and m.group(1) in REBUILD_CONDS else ""),
+                declared=has))
+            continue
+        hit = by_norm.get(norm(name))
+        if not hit:
+            out.append(Verdict(name, rc, "undeclared",
+                               f"  **宣言がありません**: {name}\n"
+                               f"    直すか、`design/stages.json` の `{KEY}` に "
+                               f"why と reviewBy を書いてください"))
+            continue
+        key, v = hit
+
+        def invalid(short, text):
+            out.append(Verdict(name, rc, "invalid", text, declared=True, short=short))
+        if not isinstance(v, dict):
+            invalid("宣言の形が違う", f"  宣言の形が違います（辞書で書いてください）: {key}")
+            continue
+        missing = [k for k in NEEDED if not str(v.get(k, "")).strip()]
+        if missing:
+            invalid(f"{'と'.join(missing)} が無い", f"  **{'と'.join(missing)} がありません**: {key}")
+            continue
+        try:
+            due = dt.date.fromisoformat(str(v["reviewBy"]).strip())
+        except ValueError:
+            invalid("reviewBy が日付ではない",
+                    f"  reviewBy が日付ではありません（YYYY-MM-DD）: {key} → {v['reviewBy']!r}")
+            continue
+        if due < today:
+            invalid(f"期限切れ {due}",
+                    f"  **期限が切れています**（{due} / いま {today}）: {key}\n"
+                    f"    理由: {v['why'][:80]}\n"
+                    f"    **測れるようになったか、期限を延ばす理由を書いてください**")
+            continue
+        bound = v.get("figmaSha256")
+        if bound is not None:
+            if not isinstance(bound, dict) or not bound:
+                invalid("figmaSha256 の形が違う",
+                        f"  figmaSha256 の形が違います（{{ファイル: ハッシュ}} で書いてください）: {key}")
+                continue
+            moved = []
+            for rel, sha in bound.items():
+                try:
+                    now = hashlib.sha256((Path(root or ".") / rel).read_bytes()).hexdigest()
+                except OSError:
+                    moved.append(f"{rel}（読めません）")
+                    continue
+                if now != str(sha).strip().lower():
+                    moved.append(rel)
+            if moved:
+                invalid("Figma の書き出しが変わって失効",
+                        f"  **Figma の書き出しが宣言したときから変わったので、この見送りは失効しました**: {key}\n"
+                        f"    変わったもの: {', '.join(moved)}\n"
+                        f"    **測り直すか、いまの書き出しに対して宣言し直してください**（--sha でハッシュを出す）")
+                continue
+        out.append(Verdict(name, rc, "declared", f"  {key}（期限 {due}）— {v['why'][:70]}", declared=True))
+    return out
+
+
 def run(stages_file: Path, conf_path: Path, today: dt.date | None = None, root=None) -> int:
     today = today or dt.date.today()
     if not stages_file.is_file():
@@ -228,83 +355,11 @@ def run(stages_file: Path, conf_path: Path, today: dt.date | None = None, root=N
         print(f"宣言が読めません: {conf_path} — {e}")
         return 2
 
-    by_norm = {norm(k): (k, v) for k, v in decl.items()}
-    ok, bad, core_refused, no_code = [], [], [], 0
-    scope = None                       # 作り直しの宣言は、要るときに1回だけ見る
-    for name, rc in failed:
-        if rc is None:
-            no_code += 1
-        # **作り直しと無関係な push なら、条件4・7 の違反を通す**（#147）。
-        # ここは**通す側**の条件なので、1 だけに限る（異常な終わり方まで広げない・2026-12-23）
-        m = COND_RX.search(str(name or ""))
-        if rc == 1 and m and m.group(1) in REBUILD_CONDS:
-            if scope is None:
-                scope = rebuild_scope(conf_path, today, root)
-            if scope[0]:
-                ok.append(f"  {name} — {scope[1]}")
-                continue
-        # **中核の段が「確かめて違反」なら、宣言では覆えない**（#134）。異常な終わり方も同じ
-        if is_violation(rc) and is_core(name):
-            hit0 = by_norm.get(norm(name))
-            declared = "（宣言はありますが）" if hit0 else ""
-            if rc != 1:
-                core_refused.append(
-                    f"  **中核の段が、異常な終わり方をしています（終了コード {rc}）**{declared}: {name}\n"
-                    f"    コマンドが無い・強制終了・道具の異常終了などです。**「確かめられなかった（2）」とは"
-                    f"言っていないので、違反と同じに扱います。**\n"
-                    f"    宣言では覆えません（`{REBUILD_KEY}` の宣言でも同じです）。段の出力を見て、"
-                    f"最後まで回るように直してください")
-                continue
-            core_refused.append(
-                f"  **中核の段が、確かめたうえで違反を出しています**{declared}: {name}\n"
-                f"    これは「まだ測れない」ではありません。**測れて、合っていません。**\n"
-                f"    宣言では覆えません。直すか、Figma の側を直してください"
-                + (f"\n    {scope[1]}" if scope and m and m.group(1) in REBUILD_CONDS else ""))
-            continue
-        hit = by_norm.get(norm(name))
-        if not hit:
-            bad.append(f"  **宣言がありません**: {name}\n"
-                       f"    直すか、`design/stages.json` の `{KEY}` に "
-                       f"why と reviewBy を書いてください")
-            continue
-        key, v = hit
-        if not isinstance(v, dict):
-            bad.append(f"  宣言の形が違います（辞書で書いてください）: {key}")
-            continue
-        missing = [k for k in NEEDED if not str(v.get(k, "")).strip()]
-        if missing:
-            bad.append(f"  **{'と'.join(missing)} がありません**: {key}")
-            continue
-        try:
-            due = dt.date.fromisoformat(str(v["reviewBy"]).strip())
-        except ValueError:
-            bad.append(f"  reviewBy が日付ではありません（YYYY-MM-DD）: {key} → {v['reviewBy']!r}")
-            continue
-        if due < today:
-            bad.append(f"  **期限が切れています**（{due} / いま {today}）: {key}\n"
-                       f"    理由: {v['why'][:80]}\n"
-                       f"    **測れるようになったか、期限を延ばす理由を書いてください**")
-            continue
-        bound = v.get("figmaSha256")
-        if bound is not None:
-            if not isinstance(bound, dict) or not bound:
-                bad.append(f"  figmaSha256 の形が違います（{{ファイル: ハッシュ}} で書いてください）: {key}")
-                continue
-            moved = []
-            for rel, sha in bound.items():
-                try:
-                    now = hashlib.sha256((Path(root or ".") / rel).read_bytes()).hexdigest()
-                except OSError:
-                    moved.append(f"{rel}（読めません）")
-                    continue
-                if now != str(sha).strip().lower():
-                    moved.append(rel)
-            if moved:
-                bad.append(f"  **Figma の書き出しが宣言したときから変わったので、この見送りは失効しました**: {key}\n"
-                           f"    変わったもの: {', '.join(moved)}\n"
-                           f"    **測り直すか、いまの書き出しに対して宣言し直してください**（--sha でハッシュを出す）")
-                continue
-        ok.append(f"  {key}（期限 {due}）— {v['why'][:70]}")
+    verdicts = judge(failed, decl, conf_path, today, root)
+    ok = [v.text for v in verdicts if v.covered]
+    core_refused = [v.text for v in verdicts if v.kind in ("violation", "abnormal")]
+    bad = [v.text for v in verdicts if v.kind in ("undeclared", "invalid")]
+    no_code = sum(v.rc is None for v in verdicts)
 
     if no_code:
         print(f"注意: 落ちた段のうち {no_code} 件は終了コードが控えられていません"
@@ -369,6 +424,8 @@ def self_test() -> int:
             case(f"**中核が {label} でも、宣言では覆えない**", rc, 1)
             if f"異常な終わり方をしています（終了コード {code}）" not in out or "測れて、合っていません" in out:
                 bad.append(f"中核が {label} のとき、異常な終わり方だと言っていない（違反と言い切っている）")
+            if "違反を 1 以外の番号で知らせる" not in out:
+                bad.append(f"中核が {label} のとき、違反を 1 以外で知らせる道具かもしれないと言っていない")
         case("中核でない段は 3 でも宣言で覆える（1 と同じ扱い）",
              go(["アプリアイコン\t3"], {"アプリアイコン": good})[0], 0)
         case("中核でない段は 1 でも宣言で覆える",

@@ -973,6 +973,8 @@ def main(argv=None):
         core = re.search(r'step "(実装網羅（条件7[^"]*)"', TEMPLATE.read_text(encoding="utf-8")).group(1)
         nyc = prj / "design" / "harness" / "tools" / "not_yet_check.py"
         nyc_stub = nyc.read_text(encoding="utf-8")
+        gsum = nyc.with_name("gate_summary.py")
+        gsum_stub = gsum.read_text(encoding="utf-8")
         v = prj / "design" / "verify.sh"
         orig = v.read_text(encoding="utf-8")
         pin = orig.index('if [ -e design/harness/.git ]; then')
@@ -983,6 +985,7 @@ def main(argv=None):
         server_line = f'with_server "\\"$PY\\" \\"{dying}\\" @PORT@ \\"{flag}\\""\n'
         try:
             shutil.copy(HERE.parent / "tools" / "not_yet_check.py", nyc)
+            shutil.copy(HERE.parent / "tools" / "gate_summary.py", gsum)
             v.write_text(orig[:pin] + orig[pin_end:], encoding="utf-8")   # ピンの段は別の試験が見る
             conf_file.write_text(json.dumps({"まだ測れない": {core: {
                 "why": "部品の実装がまだ0件です（試験の宣言）", "reviewBy": "2999-12-31"}}}, ensure_ascii=False),
@@ -1014,6 +1017,12 @@ def main(argv=None):
                                   extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res), STUB_FLAG=str(flag),
                                              STUB_LINK=str(link), STUB_EMPTY=str(empty)))
                 r = results(res).get(core, {})
+                # **要約（gate_summary.py）が、関門と同じことを言うか**（2026-12-23）。要約だけが
+                # 「違反を宣言で覆っている」と言い、すぐ下で関門が拒んでいた
+                summary = re.search(r"^  条件7 .*$", out, re.M)
+                said = summary.group(0) if summary else ""
+                ck(("（宣言あり）" in said) == (want == 0) and ("宣言はあるが、覆えない" in said) == (want != 0),
+                   f"**{label}: 要約の文が、関門の判定（全体 {rc}）と食い違う**: {said}", out)
                 ck(rc == want and r.get("status") == status,
                    f"**{label}: 宣言のある中核の段の扱いが違う**（全体 {rc}・{want} のはず / {r}）", out)
                 if label in abnormal:
@@ -1023,6 +1032,7 @@ def main(argv=None):
                     ck(r.get("env_notes") and "添え書き" in out, f"{label}: 環境の話を添え書きにしていない: {r}", out)
         finally:
             nyc.write_text(nyc_stub, encoding="utf-8")
+            gsum.write_text(gsum_stub, encoding="utf-8")
             v.write_text(orig, encoding="utf-8")
             conf_file.unlink(missing_ok=True)
 

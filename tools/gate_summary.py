@@ -15,20 +15,36 @@ planttalk（2026-09-19）で、`design_check.py` 違反 0・`swiftc -parse` 全�
 
 関門の条件（1・4・5・7・8・9）ごとに、その条件を測る段の結果を 1 行で。
 
-    条件7  実装網羅        違反を宣言で覆っている   ← **Figma と合っていません**
-    条件4  鮮度            確かめられなかった（宣言あり）
     条件1  禁止パターン    測って合格
+    条件4  鮮度            確かめられなかった（宣言あり）
+    条件7  実装網羅        **確かめて違反**（宣言はあるが、覆えない）   ← **Figma と合っていません**
+    条件9  見本            **異常な終わり方（終了コード 127）**（宣言では覆えない）
 
 最後に「**保証していないもの**」を並べます。緑でも、そこは合っていません。
+
+**前半が「段がどう終わったか」、括弧の中が「宣言で覆えたか」です**（2026-12-23）。
+
+| 括弧の中 | 意味 |
+|---|---|
+| 宣言あり | 「まだ測れない」の宣言で覆えた |
+| 「Figma の作り直し」の宣言で覆っている | 作り直しと無関係な push なので覆えた（#147）。**違反はある** |
+| 宣言はあるが、覆えない ／ 宣言では覆えない | 違反か異常な終わり方。宣言を書いても関門は通らない |
+| 宣言はあるが、効いていない: 期限切れ など | 覆える段だが、宣言が無効 |
+| 宣言なし | 覆える段だが、宣言が無い |
+
+それまでは「宣言が書いてあるか」だけを見て、**関門が拒んだ段にも「違反を宣言で覆っている」と
+出していました。**この要約は完了報告にそのまま貼る決まりなので、止まった物を通ったと読み違えます。
 
 ## これは関門ではありません
 
 判定は変えません。**言うだけ**です（verify.sh は `|| true` で呼びます）。
-関門の判定は `not_yet_check.py` が持っています（#134 で中核の扱いを分けました）。
+関門の判定は `not_yet_check.py` の `judge()` が持っています（#134 で中核の扱いを分けました）。
+**ここは同じ `judge()` の結果を言葉にするだけ**で、覆えるかどうかを自分では決めません。
 
 終了コード: 0 = 言えた / 2 = 入力が無い・壊れていて言えない。**1 は出しません**（判定しないため）。
 
-入力: `--gate-file` … `<段の名前>\\t<終了コード>` を 1 行ずつ（verify.sh の全段）
+入力: `--gate-file` … `<段の名前>\\t<終了コード>` を 1 行ずつ（verify.sh の全段）。
+                        終了コードの無い行は飛ばさず、「控えが無い」と出します
       `--config`    … design/stages.json（「まだ測れない」の宣言を読む）。**渡さなければ宣言は無いものとして読みます**
 
 **2026-09-28 に変えたこと**: それまで `--config` に無いパスや壊れた JSON を渡されても、
@@ -45,6 +61,7 @@ planttalk（2026-09-19）で、`design_check.py` 違反 0・`swiftc -parse` 全�
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import re
 import sys
@@ -52,10 +69,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import not_yet_check as _ny
 import stage_run as _sr
 
-#: stage_check.py / not_yet_check.py と同じ見分け方
-COND_RX = re.compile(r"条件(\d+)")
+#: **関門と同じ物を使う**（写しを持つと、片方だけ直って食い違う）
+COND_RX = _ny.COND_RX
+KEY = _ny.KEY
 #: 条件の意味（gate/production-gate.md の表から。**ここが正ではない。**表を読み替えたら直す）
 MEANING = {
     "1": "禁止パターン 0・静的解析 0・テスト全通過",
@@ -65,41 +84,26 @@ MEANING = {
     "8": "検査が生きている — ルールが実際に発火する",
     "9": "見本と相互作用 — 形と数が Figma と一致",
 }
-KEY = "まだ測れない"
-
-
-def norm(s: str) -> str:
-    return re.sub(r"[\s（）()・:：/／、。.*`\"'\-—]+", "", str(s or ""))
 
 
 def read_gate(path: Path):
-    rows = []
-    for l in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if "\t" not in l:
-            continue
-        name, rc = l.rsplit("\t", 1)
-        try:
-            rows.append((name.strip(), int(rc.strip())))
-        except ValueError:
-            continue
-    return rows
+    """段の結果 [(名前, 終了コード)]。読み方は関門と同じ（コードが無ければ None。**黙って飛ばさない**）。"""
+    return _ny.parse_failed([l for l in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                             if l.strip()])
 
 
 def declared(conf_path: Path | None):
-    """宣言した段の名前（正規化済み）。**読めなければ None**（0 件と区別する）。
+    """「まだ測れない」の宣言。**読めなければ None**（0 件と区別する）。
 
-    `conf_path` が None なら宣言ファイルを持たない案件なので、空の集合を返す。
+    `conf_path` が None なら宣言ファイルを持たない案件なので、空の辞書を返す。
+    関門と同じ読み方なので、宣言の形が違う（辞書でない）ときも「読めない」になる。
     """
     if conf_path is None:
-        return set()
+        return {}
     try:
-        d = json.loads(conf_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
+        return _ny.load(conf_path)
+    except (OSError, ValueError, AttributeError):
         return None
-    if not isinstance(d, dict):
-        return None
-    decl = d.get(KEY) or {}
-    return {norm(k) for k in decl} if isinstance(decl, dict) else set()
 
 
 def read_details(path: Path | None):
@@ -123,28 +127,50 @@ def read_details(path: Path | None):
     return out
 
 
-def classify(rows, decl, details=None):
-    """条件番号 → [(段, 状態)]。状態は 4 つ。`details` があれば、確かめられなかった中身を添える。"""
+def wording(v: _ny.Verdict) -> str:
+    """落ちた段1つを、「どう終わったか（宣言で覆えたか）」の1行にする。"""
+    if v.rc is None:
+        how = "終了コードの控えが無く、合否が分からない"
+    elif v.rc == 2:
+        how = "確かめられなかった"
+    elif v.rc == 1:
+        how = "**確かめて違反**"
+    else:
+        how = f"**異常な終わり方（終了コード {v.rc}）**"
+    if v.kind == "declared":
+        return how + "（宣言あり）"
+    if v.kind == "rebuild":
+        return how + f"（「{_ny.REBUILD_KEY}」の宣言で覆っている）"
+    if v.kind == "undeclared":
+        return how + "（**宣言なし**）"
+    if v.kind == "invalid":
+        return how + f"（**宣言はあるが、効いていない: {v.short}**）"
+    return how + ("（**宣言はあるが、覆えない**）" if v.declared else "（宣言では覆えない）")
+
+
+def classify(rows, decl, details=None, conf_path=None, today=None, root=None):
+    """条件番号 → [(段, 状態, 判定)]。通過した段の判定は None。
+
+    `details` があれば、確かめられなかった中身を添える。
+    """
     out: dict[str, list] = {}
+    rows = [(name, rc) for name, rc in rows if COND_RX.search(name)]
+    judged = iter(_ny.judge([r for r in rows if r[1] != 0], decl, conf_path,
+                            today or dt.date.today(), root))
     for name, rc in rows:
-        conds = COND_RX.findall(name)
-        if not conds:
-            continue
-        has = norm(name) in decl
         if rc == 0:
-            state = "測って合格"
-        elif rc == 2:
-            state = "確かめられなかった（宣言あり）" if has else "確かめられなかった（**宣言なし**）"
-            if details and details.get(name):
-                state += f" — {details[name]}"
+            v, state = None, "測って合格"
         else:
-            state = "**違反を宣言で覆っている**" if has else "**確かめて違反**"
-        for c in conds:
-            out.setdefault(c, []).append((name, state))
+            v = next(judged)
+            state = wording(v)
+            if rc == 2 and details and details.get(name):
+                state += f" — {details[name]}"
+        for c in COND_RX.findall(name):
+            out.setdefault(c, []).append((name, state, v))
     return out
 
 
-def main(argv=None) -> int:
+def main(argv=None, today=None, root=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gate-file", type=Path)
     ap.add_argument("--config", type=Path, default=None)
@@ -171,34 +197,140 @@ def main(argv=None) -> int:
     if details is None:
         print(f"注意: 段の結果の控えを読めません: {a.result_file}。"
               f"「確かめられなかった」の中身（未実施か中断か）は付けずに出します", file=sys.stderr)
-    by = classify(rows, decl, details)
+    by = classify(rows, decl, details, a.config, today, root)
     if not by:
         print("**関門の条件（条件N）を名前に持つ段が 1 つもありません。**"
               "Figma との照合は、この結果からは何も言えません")
         return 0
     not_ok = []
     for c in sorted(by, key=int):
-        for name, state in by[c]:
+        for name, state, v in by[c]:
             short = COND_RX.sub("", name).replace("（:", "（").replace("（ ", "（")
             short = re.sub(r"（[^）]*）", "", short).strip() or name
             print(f"  条件{c}  {short:<18} {state}")
-            if state != "測って合格":
-                not_ok.append((c, state))
+            if v is not None:
+                not_ok.append((c, state, v))
     print()
     if not not_ok:
         print("  **Figma との照合: 関門の条件はすべて測って合格しています。**")
         return 0
     print("  **この結果が保証していないもの:**")
     seen = set()
-    for c, state in not_ok:
-        if c in seen:
+    for c, state, _ in not_ok:
+        if (c, state) in seen:         # 同じ条件でも、終わり方が違えば両方言う
             continue
-        seen.add(c)
+        seen.add((c, state))
         print(f"    条件{c}（{MEANING.get(c, '?')}）— {state}")
-    if any("違反" in st for _, st in not_ok):
-        print("  **「違反を宣言で覆っている」は、Figma と合っていないことが分かっている状態です。**"
-              "宣言は免除であって、一致ではありません")
+    if any(v.rc == 1 for _, _, v in not_ok):
+        print("  **「確かめて違反」は、Figma と合っていないことが分かっている状態です。**"
+              "宣言で覆っていても、免除であって一致ではありません")
+    if any(v.rc not in (None, 1, 2) for _, _, v in not_ok):
+        print("  **「異常な終わり方」は、最後まで確かめたと言えない状態です**（違反を 1 以外の番号で知らせる"
+              "道具のこともあります）。合っているとも、合っていないとも言えません。段の出力を見てください")
     return 0
+
+
+def _test_same_as_gate(tmp: Path) -> bool:
+    """**要約の文と、関門（not_yet_check.py）が実際に返す終了コードが食い違わないか**（2026-12-23）。
+
+    段を1つずつ両方に渡し、「覆えた」と言うのは関門が 0 のときだけか、を総当たりで見る。
+    """
+    import contextlib
+    import io
+    import subprocess
+    ng = []
+    today = dt.date(2026, 9, 19)
+    repo = tmp / "repo"
+    (repo / "design").mkdir(parents=True)
+    conf, lst = repo / "design" / "stages.json", tmp / "one.txt"
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "-c", "commit.gpgsign=false", *a], capture_output=True, check=True)
+    # 送り先が無いと、触ったファイルを読み切れず「作り直しと無関係」が一度も起きない
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp / "remote.git")], capture_output=True, check=True)
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "x")
+    git("remote", "add", "origin", str(tmp / "remote.git"))
+    git("push", "-q", "-u", "origin", "HEAD")
+
+    def both(line):
+        """(関門の終了コード, 要約の終了コード, 要約の文)"""
+        lst.write_text(line + "\n", encoding="utf-8", newline="\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()):
+            gate = _ny.run(lst, conf, today, root=repo)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = main(["--gate-file", str(lst), "--config", str(conf)], today, repo)
+        return gate, rc, buf.getvalue()
+
+    impl, fresh = "実装網羅（条件7: Figma にあるものは全部実装）", "鮮度（条件4: Figma 本体）"
+    repro, plain = "再現性の判定（条件5: 描画で別物）", "アプリアイコン"
+    good = {"why": "まだ無い", "reviewBy": "2026-10-31"}
+    marks = {None: None, "期限内": good, "期限切れ": {**good, "reviewBy": "2026-09-18"},
+             "理由なし": {"reviewBy": "2026-10-31"}, "日付でない": {**good, "reviewBy": "そのうち"},
+             "辞書でない": "あとで", "失効": {**good, "figmaSha256": {"design/none.json": "0"}},
+             "ハッシュの形": {**good, "figmaSha256": []}}
+    redo = {"why": "作り直した", "reviewBy": "2026-10-31"}
+    rebuilds = {None: None, "無関係": {**redo, _ny.REBUILD_PATHS: ["Sources/UI/"]},
+                "触れた": {**redo, _ny.REBUILD_PATHS: ["design/"]},
+                "期限切れ": {**redo, "reviewBy": "2026-09-18", _ny.REBUILD_PATHS: ["Sources/UI/"]}}
+    n, seen_ends = 0, set()
+    for name in (impl, fresh, repro, plain):
+        for mark, decl in marks.items():
+            for rb, rebuild in rebuilds.items():
+                conf.write_text(json.dumps({KEY: {} if decl is None else {name: decl},
+                                            **({_ny.REBUILD_KEY: rebuild} if rebuild else {})},
+                                           ensure_ascii=False), encoding="utf-8")
+                for code in ("0", "1", "2", "3", "127", "137", "-9", None):
+                    n += 1
+                    gate, rc, out = both(name if code is None else f"{name}\t{code}")
+                    where = f"{name[:4]}・{code}・宣言 {mark}・作り直し {rb}"
+                    if rc != 0:
+                        ng.append(f"{where}: 要約の終了コードが {rc}")
+                    if name == plain:               # 関門の条件ではない段は、要約に出さない
+                        if plain in out or "1 つもありません" not in out:
+                            ng.append(f"{where}: 条件ではない段を、Figma との照合として出した")
+                        continue
+                    if code == "0":                 # 通過した段は関門に渡らない。宣言の話もしない
+                        if "すべて測って合格" not in out or "宣言" in out:
+                            ng.append(f"{where}: 通過した段を、合格とだけ言わない")
+                        continue
+                    line = next((x for x in out.splitlines() if x.startswith("  条件")), "")
+                    seen_ends.add(line.rsplit("（", 1)[-1].split(":")[0])
+                    says = "（宣言あり）" in line or "の宣言で覆っている）" in line
+                    stops = [w for w in ("覆えない", "宣言なし", "効いていない") if w in line]
+                    if says != (gate == 0) or bool(stops) != (gate != 0):
+                        ng.append(f"**{where}: 関門は {gate} なのに、要約は「{line.strip()}」**")
+                    how = {"1": "確かめて違反", "2": "確かめられなかった", None: "合否が分からない"}.get(
+                        code, f"異常な終わり方（終了コード {code}）")
+                    if how not in line or ("違反" in line) != (code == "1"):
+                        ng.append(f"{where}: 終わり方を取り違えている: {line.strip()}")
+                    if code not in ("1", "2", None) and "最後まで確かめたと言えない" not in out:
+                        ng.append(f"{where}: 異常な終わり方の読み方を添えていない")
+                    if (code == "1") != ("合っていないことが分かっている状態" in out):
+                        ng.append(f"{where}: 「合っていないことが分かっている」を言う・言わないが逆")
+    if n != 4 * 8 * 4 * 8:
+        ng.append(f"総当たりの数が違う（{n}）")
+    # **6 通りの言い方が全部、実際に出たか。**出ていない言い方は、上の突き合わせが見ていない
+    if len(seen_ends) != 6:
+        ng.append(f"総当たりで出た言い方が 6 通りではない: {sorted(seen_ends)}")
+
+    # 宣言が効かない理由を言う・同じ条件の段が2つあれば両方言う・宣言の形が違えば関門と同じく止まる
+    conf.write_text(json.dumps({KEY: {impl: marks["期限切れ"]}}, ensure_ascii=False), encoding="utf-8")
+    if "効いていない: 期限切れ 2026-09-18" not in both(impl + "\t2")[2]:
+        ng.append("期限切れの宣言を、期限切れだと言わない")
+    tail = both(f"{impl}\t2\n部品（条件7: もう1つの段）\t1")[2].split("保証していないもの")[-1]
+    if "確かめられなかった" not in tail or "確かめて違反" not in tail.split("**「")[0]:
+        ng.append("同じ条件の2つ目の段が落ちたことを、まとめに出さない")
+    conf.write_text(json.dumps({KEY: [impl]}, ensure_ascii=False), encoding="utf-8")
+    if both(impl + "\t2")[:2] != (2, 2):
+        ng.append("宣言の形が違う（辞書でない）とき、関門は止まるのに要約は読めたことにした")
+    for x in ng[:12]:
+        print(f"self-test NG: {x}")
+    if len(ng) > 12:
+        print(f"self-test NG: ほか {len(ng) - 12} 件")
+    return not ng
 
 
 def self_test() -> int:
@@ -221,8 +353,10 @@ def self_test() -> int:
             return rc, buf.getvalue()
 
         rc, out = run([core + "\t1"])
-        if "違反を宣言で覆っている" not in out:
-            print("self-test NG: **違反を宣言で覆っているのに、そう言いません**"); ok = False
+        if "確かめて違反**（**宣言はあるが、覆えない**）" not in out or "覆っている" in out:
+            print("self-test NG: **関門が拒む違反を、宣言で覆えたように言っています**"); ok = False
+        if "合っていないことが分かっている状態" not in out:
+            print("self-test NG: 違反が、Figma と合っていない状態だと言いません"); ok = False
         if "保証していないもの" not in out:
             print("self-test NG: 保証していないものを出しません"); ok = False
         rc, out = run([core + "\t2"])
@@ -299,6 +433,7 @@ def self_test() -> int:
             rc = main(["--gate-file", str(gate), "--result-file", str(res)])
         if rc != 0 or "確かめられなかった" not in buf.getvalue() or "未実施" in buf.getvalue():
             print("self-test NG: 控えが読めないとき、条件ごとの表示まで止めました"); ok = False
+        ok = _test_same_as_gate(r) and ok
         if read_details(r / "ない.jsonl") is not None or read_details(None) != {}:
             print("self-test NG: 無い控えを「0 件」として読みました"); ok = False
     print("self-test: " + ("OK" if ok else "NG"))
@@ -306,4 +441,8 @@ def self_test() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # 関門（not_yet_check.py）と同じく、例外は「言えない」にする
+        print(f"例外で止まりました: {e}")
+        sys.exit(2)
