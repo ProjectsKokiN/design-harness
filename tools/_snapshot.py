@@ -105,6 +105,11 @@ def gitlinks(root):
     return out
 
 
+def under_any(rel, tops):
+    """`rel` が、`tops` のどれかそのものか、その中か。"""
+    return any(rel == t or rel.startswith(t.rstrip('/') + '/') for t in tops)
+
+
 def tree_state(root, skip=()):
     """`root`（リポジトリの一番上）の中身。`skip` は見ない相対パス（記録そのもの など）。"""
     root = Path(root)
@@ -117,7 +122,7 @@ def tree_state(root, skip=()):
         if row[0].islower() or row[0] == 'S':
             paths.add(row[2:])
     changed = {}
-    for rel in sorted(paths - set(links) - set(skip)):
+    for rel in sorted(p for p in paths - set(links) if not under_any(p, skip)):
         p = root / rel
         if p.is_dir() and not p.is_symlink():       # git に入れていない、別のリポジトリ
             changed[rel + '/'] = digest_of(files_state(p))
