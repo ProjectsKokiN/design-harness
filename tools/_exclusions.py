@@ -8,35 +8,47 @@
 宣言を求める。node_modules や組み立ての出力のように、git に入っていない物は要らない。
 
     "検査から除外": {
-      "web":         {"why": "別の仕組みの画面", "かわりの道具": "web/scripts/check-raw-values.mjs", "reviewBy": "2027-03-31"},
-      "lib/legacy/": {"why": "…", "かわりの段": "旧画面の点検", "reviewBy": "2027-03-31"},
+      "web":         {"why": "別の仕組みの画面", "かわりの道具": "node design/web/check-raw-values.mjs", "reviewBy": "2027-03-31"},
+      "lib/legacy/": {"why": "…", "かわりの道具": "python3 design/design_check.py --rules design/legacy.json --all", "reviewBy": "2027-03-31"},
       "lib/theme/":  {"why": "…", "かわりが要らない理由": "Figma から生成した物。生成器の段が見る", "reviewBy": "2027-03-31"}
     }
 
 鍵は、除外に書いた文字のまま（`ignore_for_file` は、そのファイルの相対パス）。
 
-**限界**: 代わりの検査が「回っていて、落ちたら検査全体が落ちる」ことまでを見る。隠したファイルの中身を本当に
-見ているかは、その検査の自己試験の仕事。
+**`かわりの道具` は、ここで実際に回す。**`stage_run.py` に渡し、結果の控えが「通過」のときだけ認める。違反なら
+この段が落ち、回せない・時間切れ・「確かめていない」の申告なら 2 になる。verify.sh や CI の書き方は読まない。
+2026-12-23 の監査で、行の文字から「回っていて、落ちたら全体が落ちる」を読む形は、落ちない書き方 24 通りを
+全部通していたため（`if` で受ける・`; echo` で終わる・呼ばれない関数の中 など）。`かわりの段` は同じ理由でやめた。
+
+**限界**: 隠したファイルの中身を本当に見ているかは、その検査の自己試験の仕事。0 件を見て 0 で終わる検査は、
+ここでは見分けられない。同じ検査が verify.sh の段にもあれば、2 回走る。
 """
 import importlib.util
 import json
+import os
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
+import stage_run
 from _gitenv import other_repo
 
 ENGINE = Path(__file__).resolve().parent.parent / 'engine' / 'design_check.py'
 KEY = '検査から除外'
-WAYS = ('かわりの段', 'かわりの道具', 'かわりが要らない理由')
-#: 終了コードを消す書き方。**`|| exit 1` のように落とす物は当たらない**
-SWALLOW = re.compile(r'\|\|\s*(?:true|:|echo|printf)(?:\s|$)|;\s*(?:true|:)\s*$|\|\|\s*exit\s+0\b')
-SHELL_NOTE = re.compile(r'^\s*(?:note|echo|printf|needs|after)(?:\s|$)')
-#: 1つの行の中で、道具を**回していない**部分（在るかを見るだけ・文を出すだけ）
-LOOKS = re.compile(r'^\s*(?:(?:if|elif|then|else)\s+)*!?\s*(?:\[|test|echo|printf)(?:\s|$)')
-STEP = re.compile(r'^\s*(step|note)\s+"([^"]+)"\s+(.*)$')
+WAYS = ('かわりの道具', 'かわりが要らない理由')
+OLD_WAY = 'かわりの段'
+#: 道具の前に書いてよい、動かす物。拡張子から選ぶこともできる（道具のパスだけを書いたとき）
+RUNNERS = {'node', 'python', 'python3', 'bash', 'sh', 'ruby'}
+BY_SUFFIX = {'.mjs': 'node', '.js': 'node', '.cjs': 'node', '.py': sys.executable, '.sh': 'bash', '.rb': 'ruby'}
+#: 検査をしないで終わる引数
+NOT_A_CHECK = re.compile(r'^--?(?:self[-_]?test|help|h|version|list|dry[-_]?run)$')
+#: 代わりの検査の中から、もう一度ここへ来たか（verify.sh を代わりに書いた など）
+INSIDE = 'HARNESS_EXCLUSION_RUN'
+TIMEOUT = 300
 
 
 class CannotTell(Exception):
@@ -92,68 +104,68 @@ def hidden(rules_path):
     return by_entry, by_file, root
 
 
-def calls(verify, ci_dir, logical_lines):
-    """**落ちたら全体が落ちる行**と、段の見出し。([行], {見出し: (関門か, その段の行)})。"""
-    lines, stages = [], {}
-
-    def gates(line):
-        return not (line.lstrip().startswith('#') or SHELL_NOTE.match(line) or SWALLOW.search(line))
-    if verify.exists():
-        for line in logical_lines(verify.read_text(encoding='utf-8', errors='replace')):
-            m = STEP.match(line)
-            if m:
-                stages[m.group(2)] = (m.group(1) == 'step' and gates(line), m.group(3))
-            if gates(line):
-                lines.append(line)
-    for y in sorted([*ci_dir.glob('*.yml'), *ci_dir.glob('*.yaml')]) if ci_dir and ci_dir.exists() else []:
-        # 1つの手順（`- name:`・`- run:` から次の `- ` まで）ごとに見る。落ちても続ける手順は代わりにならない
-        for block in re.split(r'(?m)^(?=\s*-\s)', y.read_text(encoding='utf-8', errors='replace')):
-            soft = re.search(r'(?m)^\s*-?\s*continue-on-error:\s*(?!false\b)\S', block)
-            body = [re.sub(r'^\s*-?\s*run:\s*[|>]?[-+]?\s*', '', x) for x in logical_lines(block)
-                    if not re.match(r'^\s*-?\s*(?:name|uses|if|with|env|id):', x)]
-            good = [x for x in body if x.strip() and gates(x)] if not soft else []
-            lines += good
-            name = re.search(r'(?m)^\s*-?\s*name:\s*(.+?)\s*$', block)
-            if name and body:
-                stages.setdefault(name.group(1).strip('"\''), (bool(good), '\n'.join(good)))
-    return lines, stages
-
-
-def runs_tool(line, tool):
-    """その行が `tool`（案件からの相対パス）を呼んでいるか。`cd` した先からの短い書き方も受け取る。"""
-    for part in re.split(r'&&|\|\||;', line):
-        if LOOKS.match(part):
-            continue
-        try:
-            words = shlex.split(part, comments=True)
-        except ValueError:
-            words = part.split()
-        for w in words:
-            w = re.sub(r'^(?:\$\{?\w+\}?/|\./)+', '', w.strip('();&|'))
-            if w and (w == tool or tool.endswith('/' + w)):
-                return True
-    return False
+def command_of(value, root, rules_path):
+    """宣言の文字を、回すコマンドにする。([引数], 断る理由)。**検査を回さない書き方は断る。**"""
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return None, '引用符が閉じていません'
+    runner = words.pop(0) if words and words[0] in RUNNERS else None
+    if not words:
+        return None, '道具のパスがありません'
+    tool, args = words[0].removeprefix('./'), words[1:]
+    if tool.startswith('-') or Path(tool).is_absolute() or '..' in Path(tool).parts or not (root / tool).is_file():
+        return None, (f'道具 {tool} がありません（書けるのは「案件からの相対パス 引数…」か、'
+                      f'その前に {"・".join(sorted(RUNNERS))} を付けた形だけです）')
+    idle = [a for a in args if NOT_A_CHECK.match(a)]
+    if idle:
+        return None, f'{" ".join(idle)} は、検査をしないで終わる引数です'
+    if Path(tool).name == 'design_check.py':
+        given = [b for a, b in zip(args, args[1:]) if a == '--rules'] + [a[len('--rules='):] for a in args if a.startswith('--rules=')]
+        if not given or any((root / g).resolve() == rules_path.resolve() for g in given):
+            return None, '除外している検査そのものです。別のルールで回すなら --rules を付けてください'
+    if runner in ('python', 'python3'):
+        runner = sys.executable
+    runner = runner or BY_SUFFIX.get(Path(tool).suffix)
+    return [*([runner] if runner else []), tool if runner else str(root / tool), *args], None
 
 
-def check(rules_path, verify, ci_dir, decls, stages_name, logical_lines, norm):
-    """(落とす文の一覧, 通ったときに見せる文の一覧)。"""
+def run_tool(command, root):
+    """代わりの検査を回し、結果の控えを返す。(控え, 出した文の終わり)。控えが無ければ CannotTell。"""
+    with tempfile.TemporaryDirectory() as td:
+        log = Path(td) / 'result.jsonl'
+        env = {k: v for k, v in os.environ.items() if k != stage_run.RESULT_ENV}
+        env[INSIDE] = '1'
+        r = subprocess.run([sys.executable, str(Path(stage_run.__file__).resolve()), '--name', '代わりの検査', '--timeout', str(TIMEOUT),
+                            '--result-file', str(log), '--', *command], cwd=root, env=env, capture_output=True,
+                           text=True, encoding='utf-8', errors='replace')
+        rows = stage_run.read_results(log) if log.is_file() else []
+    if len(rows) != 1:
+        raise CannotTell(f'代わりの検査（{shlex.join(command)}）の結果の控えがありません')
+    return rows[0], '\n'.join(f'      {x}' for x in (r.stdout + r.stderr).strip().splitlines()[-6:])
+
+
+def check(rules_path, decls, stages_name):
+    """(落とす文の一覧, 通ったときに見せる文の一覧, 確かめられなかった文の一覧)。**代わりの検査を実際に回す。**"""
     if not rules_path.is_file():
-        return [], []
+        return [], [], []
     by_entry, by_file, root = hidden(rules_path)
     if not isinstance(decls, dict):
-        return [f'  `{KEY}` は、除外の書き方を鍵にした辞書で書いてください'], []
-    errs, said = [], []
-    lines, stages = calls(verify, ci_dir, logical_lines)
-    labels = {norm(k): v for k, v in stages.items()}
+        return [f'  `{KEY}` は、除外の書き方を鍵にした辞書で書いてください'], [], []
+    errs, said, unsure, ran = [], [], [], {}
     for name, files in [*by_entry.items(), *((f, [f]) for f in by_file)]:
         what = (f'「{name}」の除外（検査の対象のファイル {len(files)} 件。例: {files[0]}）' if name in by_entry else
                 f'「{name}」の中の ignore_for_file（{"・".join(by_file[name])}）')
         d = decls.get(name)
         if not isinstance(d, dict):
             errs.append(f'  {what}に、**代わりの検査の宣言がありません**。\n'
-                        f'    除外を外すか、{stages_name} に書いてください（かわりの段・かわりの道具・かわりが要らない理由 の'
+                        f'    除外を外すか、{stages_name} に書いてください（かわりの道具・かわりが要らない理由 の'
                         f'どれか1つ）:\n      "{KEY}": {{{json.dumps(name, ensure_ascii=False)}: '
-                        '{"why": "外した理由", "かわりの道具": "代わりに見る検査のパス", "reviewBy": "YYYY-MM-DD"}}')
+                        '{"why": "外した理由", "かわりの道具": "代わりに見る検査のコマンド", "reviewBy": "YYYY-MM-DD"}}')
+            continue
+        if str(d.get(OLD_WAY, '')).strip():
+            errs.append(f'  {what}の宣言の「{OLD_WAY}」は使えません。段の名前だけでは、回って落ちるかを確かめられないためです。'
+                        'かわりの道具 に、その段が回しているコマンドを書いてください。')
             continue
         ways = [w for w in WAYS if str(d.get(w, '')).strip()]
         lack = [k for k in ('why', 'reviewBy') if not str(d.get(k, '')).strip()]
@@ -170,30 +182,27 @@ def check(rules_path, verify, ci_dir, decls, stages_name, logical_lines, norm):
             errs.append(f'  {what}の宣言は棚卸しの期限（{d["reviewBy"]}）を過ぎています。まだ除外が要るか確かめてください。')
             continue
         way, value = ways[0], str(d[ways[0]]).strip()
-        if way == 'かわりの段':
-            gate, body = labels.get(norm(value), (None, ''))
-            if gate is None:
-                errs.append(f'  {what}の代わりの段「{value}」が、{verify.name} にも CI にもありません。')
-            elif not gate:
-                errs.append(f'  {what}の代わりの段「{value}」は、**落ちても検査が落ちません**（note か、終了コードを消しています）。')
-            elif 'design_check.py' in body and '--rules' not in body:
-                errs.append(f'  {what}の代わりが、除外している検査そのものです（「{value}」）。除外したファイルは見ていません。')
+        if way == 'かわりの道具':
+            if os.environ.get(INSIDE):
+                raise CannotTell(f'代わりの検査の中から、同じ確かめがもう一度始まりました（{value}）')
+            command, why = command_of(value, root, rules_path)
+            if why:
+                errs.append(f'  {what}の代わりの検査「{value}」は使えません: {why}')
+                continue
+            key = tuple(command)
+            if key not in ran:
+                ran[key] = run_tool(command, root)
+            rec, tail = ran[key]
+            if rec.get('status') == 'pass':
+                said.append(f'{what} → {value}（回して、通りました）')
+            elif rec.get('status') == 'fail':
+                errs.append(f'  {what}の代わりの検査「{value}」が、**落ちました**（終了コード {rec.get("exit_code")}）:\n{tail}')
             else:
-                said.append(f'{what} → 段「{value}」')
-        elif way == 'かわりの道具':
-            tool = value.removeprefix('./')
-            if Path(tool).name == 'design_check.py':
-                errs.append(f'  {what}の代わりが、除外している検査そのものです（{tool}）。別のルールで回しているなら、かわりの段 に書いてください。')
-            elif Path(tool).is_absolute() or '..' in Path(tool).parts or not (root / tool).is_file():
-                errs.append(f'  {what}の代わりの道具 {tool} がありません。')
-            elif not any(runs_tool(x, tool) for x in lines):
-                errs.append(f'  {what}の代わりの道具 {tool} を、**{verify.name} も CI も回していません**'
-                            '（コメント・note・終了コードを消した行は数えません）。')
-            else:
-                said.append(f'{what} → {tool}')
+                unsure.append(f'  {what}の代わりの検査「{value}」で、**確かめられませんでした**'
+                              f'（{stage_run.REASON_JA.get(rec.get("reason"), rec.get("reason"))}）:\n{tail}')
         else:
             said.append(f'{what} → 代わりは要らない: {value}')
     for name in decls:
         if name not in by_entry and name not in by_file:
             errs.append(f'  `{KEY}` の「{name}」は、もう何も隠していません。宣言のほうが古くなっています。消してください。')
-    return errs, said
+    return errs, said, unsure
