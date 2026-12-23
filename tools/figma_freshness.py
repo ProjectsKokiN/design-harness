@@ -70,11 +70,11 @@ import re
 import os
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import figma_http  # 鍵を付ける通信は、ここだけが行う（#221）
 
 ROOT = Path(__file__).resolve().parent.parent
 #: 設定と案件の根（--config を読むと差し替わる）。**関係の判定に使う**
@@ -139,18 +139,30 @@ def get(url: str) -> dict:
               'トークンがセッションの記録に残った事故があります・2026-09-03）。',
               file=sys.stderr)
         raise SystemExit(2)
-    req = urllib.request.Request(url, headers={'X-Figma-Token': token})
     # **待ち時間の上限を必ず付ける。**（2026-09-20）
     # 付けていなかったため、通信が詰まった日に **`verify.sh` が止まったまま
     # 帰ってきませんでした**。押す前の関門がここに居るので、**押せなくなります。**
     # 落ちるのは構いません（2 で「確かめられなかった」と言えます）が、
     # **返ってこないのは関門として最悪**です。誰も何も判断できません。
+    #
+    # **通信は `figma_http.fetch_json()` だけが行います**（2026-12-23・#221）。
+    # 転送の拒否・先の確認（https・api.figma.com・読み取りだけ）・鍵の値の検査はそこに入っています。
+    # 失敗の文は部品が作ります。**元の例外の文は出しません**（鍵の値が入ることがあります）。
     try:
-        return json.load(urllib.request.urlopen(req, timeout=NET_TIMEOUT))
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        print(f'Figma に繋がりません（{NET_TIMEOUT} 秒で諦めました）: {e}', file=sys.stderr)
-        print('  **鮮度を確かめられませんでした。**回線が戻ってから回し直してください。',
-              file=sys.stderr)
+        return figma_http.fetch_json(url, token, NET_TIMEOUT)
+    except figma_http.FigmaHttpError as e:
+        if e.kind in ('timeout', 'network'):
+            print(f'Figma に繋がりません: {e}', file=sys.stderr)
+            print('  **鮮度を確かめられませんでした。**回線が戻ってから回し直してください。',
+                  file=sys.stderr)
+        elif e.later:   # 途中で切れた応答・回数の制限（429）・Figma の側の障害（500 番台）
+            print(f'Figma を読めませんでした: {e}', file=sys.stderr)
+            print('  **鮮度を確かめられませんでした。**設定の間違いではありません。時間を置いて回し直してください。',
+                  file=sys.stderr)
+        else:
+            print(f'Figma を読めませんでした: {e}', file=sys.stderr)
+            print('  **鮮度を確かめられませんでした。**回線の問題ではありません。上の理由を直してください。',
+                  file=sys.stderr)
         raise SystemExit(2)
 
 
@@ -736,9 +748,9 @@ def self_test() -> int:
     # 落ちるのは構いません（「確かめられなかった」と言えます）が、
     # **返ってこないのは関門として最悪**です。誰も何も判断できません。
     _keep_tok = os.environ.get('FIGMA_TOKEN')
-    _keep_open = urllib.request.urlopen
+    _keep_open = figma_http.fetch_json
     # **FILE_KEY も埋める。**埋めないと `get()` の先頭の「未設定なら 2」が先に返り、
-    # `urlopen` まで届きません（2026-09-20 に踏みました。SystemExit の値が 2 で
+    # 通信の部品まで届きません（2026-09-20 に踏みました。SystemExit の値が 2 で
     # 同じなので、**通ったように見えます**）
     _keep_key = globals()['FILE_KEY']
     globals()['FILE_KEY'] = 'K'
@@ -746,13 +758,15 @@ def self_test() -> int:
 
     _seen = {}
 
-    def _stuck(*a, **kw):
+    def _stuck(url, token, timeout):
         # **上限が渡されたかも見る。**例外の扱いだけ見ていると、
-        # `timeout=` を外しても試験が通ります（2026-09-20 に自分で踏みました）
-        _seen['timeout'] = kw.get('timeout')
-        raise TimeoutError('timed out')
+        # 上限を外しても試験が通ります（2026-09-20 に自分で踏みました）。
+        # 本当に返らない応答を時間切れにできるかは、figma_http.py の self-test が
+        # にせのサーバーで見ています（2026-12-23・#221）
+        _seen['timeout'] = timeout
+        raise figma_http.FigmaHttpError('timeout', f'Figma の応答が {timeout} 秒で返りませんでした')
 
-    urllib.request.urlopen = _stuck
+    figma_http.fetch_json = _stuck
     try:
         get('https://example.invalid/x')
         _rc = 0
@@ -761,14 +775,14 @@ def self_test() -> int:
     except Exception:
         _rc = 'そのまま上がった'
     finally:
-        urllib.request.urlopen = _keep_open
+        figma_http.fetch_json = _keep_open
         globals()['FILE_KEY'] = _keep_key
         if _keep_tok is None:
             os.environ.pop('FIGMA_TOKEN', None)
         else:
             os.environ['FIGMA_TOKEN'] = _keep_tok
     cases.append(('通信が詰まったら 2 で諦める（帰ってこないのが最悪）', _rc == 2))
-    cases.append(('urlopen に待ち時間の上限を渡している', _seen.get('timeout') == NET_TIMEOUT))
+    cases.append(('通信の部品に待ち時間の上限を渡している', _seen.get('timeout') == NET_TIMEOUT))
 
     # ── **変わったセットが、いまの作業と関係あるか**（#138・2026-09-24）─────
     # 実害: 作業と無関係な 4 セットで push が止まり、取り直しに約 25 分かかった。
@@ -1580,7 +1594,6 @@ def self_test() -> int:
                       run_main({'$meta': {'restDigests': {}},
                                 'componentSets': {}}) == 1))
 
-    ng = [name for name, ok in cases if not ok]
     # ── read_styles: **網に触らず**通す（ここが一番大きい未通過の塊）──────
     g4 = globals()
     keep4 = {k: g4.get(k) for k in ('get', 'STYLES_EXPORT', 'DESCS_EXPORT',
@@ -1633,6 +1646,102 @@ def self_test() -> int:
         if keep_tok is not None:
             os.environ['FIGMA_TOKEN'] = keep_tok
 
+    # ── 鍵を付ける通信の守り（#221）。**にせのサーバーと、にせの値だけ**で見る ──────
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    FAKE = 'FAKE-TOKEN-not-real-0003'
+    hits = []
+
+    class _Fake(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+    srv = HTTPServer(('127.0.0.1', 0), _Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    g5 = globals()
+    keep5 = g5['FILE_KEY'], os.environ.get('FIGMA_TOKEN'), figma_http.fetch_json
+    g5['FILE_KEY'] = 'K'
+
+    def stopped(url):
+        """get を呼んで（終了コード, 標準エラー）。例外がそのまま上がったら、その種類を返す。"""
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                get(url)
+            return 0, err.getvalue()
+        except SystemExit as e:
+            return e.code, err.getvalue()
+        except Exception as e:   # noqa: BLE001
+            return f'そのまま上がった（{type(e).__name__}）', err.getvalue()
+
+    # **この節の先は、どれもにせのサーバー（127.0.0.1）です。**守りが壊れていても
+    # （get が自分で通信するようになっても）、にせの値が本物の Figma へ届かないようにするためです
+    local = f'http://127.0.0.1:{srv.server_port}/v1/files/K'
+    cases.append(('自己試験のあいだ、外への通信が塞がっている', figma_http.network_is_closed()))
+    try:
+        # 1) 通信は部品に渡す（先・鍵・待ち時間の上限）。自分では通信しない
+        calls = []
+        figma_http.fetch_json = lambda url, tok, timeout: calls.append((url, tok, timeout)) or {'ok': 1}
+        os.environ['FIGMA_TOKEN'] = FAKE
+        cases.append(('get が、先・鍵・待ち時間の上限を部品に渡している（自分では通信しない）',
+                      get(local) == {'ok': 1} and calls == [(local, FAKE, NET_TIMEOUT)] and not hits))
+        figma_http.fetch_json = keep5[2]
+
+        # 2) 許可していない先（Figma でないサーバー）へは、鍵を送らない
+        rc, text = stopped(local)
+        cases.append((f'**許可していない先へ通信しない**（rc={rc}・通信 {len(hits)}）',
+                      rc == 2 and not hits and FAKE not in text and '回線の問題ではありません' in text))
+
+        # 3) 鍵の値がおかしいときは、通信の前に 2 で止まる。**値も長さも出さない**
+        # 先はにせのサーバーに向ける（守りが壊れていても、にせの値が本物の Figma へ届かないように）
+        for label, bad in (('改行', FAKE + '\nX-Evil: 1'), ('末尾の CR', FAKE + '\r'), ('空白', FAKE + ' ')):
+            os.environ['FIGMA_TOKEN'] = bad
+            rc, text = stopped(local)
+            cases.append((f'鍵に{label}があれば、鍵の値が理由だと言って 2 で止まる（rc={rc}）',
+                          rc == 2 and '鍵の値' in text))
+            cases.append((f'**鍵に{label}があるときの文に、値・長さ・トレースバックを出さない**',
+                          FAKE not in text and str(len(FAKE)) not in text and str(len(bad)) not in text
+                          and 'Traceback' not in text))
+        cases.append((f'鍵の値がおかしいときに通信しない（通信 {len(hits)}）', not hits))
+
+        # 4) 部品の失敗は、どれも 2（確かめられなかった）で受ける
+        os.environ['FIGMA_TOKEN'] = FAKE
+        # 次にすることの文は3通り。**直せない物（回数の制限・Figma の側の障害・途中で切れた応答）に「直してください」と言わない**
+        FIX, LATER, LINE = '上の理由を直してください', '時間を置いて回し直してください', '回線が戻ってから回し直してください'
+        for kind, status, word, todo in (
+                ('redirect', 302, '読めませんでした', FIX), ('http', 403, '読めませんでした', FIX),
+                ('http', 404, '読めませんでした', FIX), ('http', 429, '読めませんでした', LATER),
+                ('http', 500, '読めませんでした', LATER), ('http', 503, '読めませんでした', LATER),
+                ('broken', None, '読めませんでした', LATER), ('body', None, '読めませんでした', FIX),
+                ('request', None, '読めませんでした', FIX), ('unexpected', None, '読めませんでした', FIX),
+                ('timeout', None, '繋がりません', LINE), ('network', None, '繋がりません', LINE)):
+            def boom(url, tok, timeout, kind=kind, status=status):
+                raise figma_http.FigmaHttpError(kind, f'にせの失敗（{kind}）', status=status)
+            figma_http.fetch_json = boom
+            rc, text = stopped(local)
+            cases.append((f'部品の失敗（{kind}・{status}）で、次にすることを取り違えない',
+                          [t for t in (FIX, LATER, LINE) if t in text] == [todo]))
+            cases.append((f'部品の失敗（{kind}・{status}）を 2 で受ける（rc={rc}）',
+                          rc == 2 and f'にせの失敗（{kind}）' in text and word in text and FAKE not in text
+                          and not hits))
+    finally:
+        figma_http.fetch_json = keep5[2]
+        g5['FILE_KEY'] = keep5[0]
+        if keep5[1] is None:
+            os.environ.pop('FIGMA_TOKEN', None)
+        else:
+            os.environ['FIGMA_TOKEN'] = keep5[1]
+        srv.shutdown()
+        srv.server_close()
+
+    ng = [name for name, ok in cases if not ok]
     print(f'[figma_freshness] selftest {len(cases) - len(ng)}/{len(cases)} 件パス')
     for name in ng:
         print(f'  NG: {name}', file=sys.stderr)
@@ -1925,7 +2034,8 @@ def main() -> int:
 
 def _check() -> int:
     if '--selftest' in sys.argv or '--self-test' in sys.argv:
-        return self_test()
+        with figma_http.closed_network():   # にせの鍵が、環境のプロキシへ向かわないように
+            return self_test()
     if '--vocab-check' in sys.argv:
         return vocab_check()
     if '--has-token' in sys.argv:

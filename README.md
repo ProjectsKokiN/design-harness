@@ -23,6 +23,7 @@
 | `tools/token_role_check.py` | 色のトークンを Figma の用途（scopes・役割の名前）と、Figma に実在する文字色 × 面の組み合わせで使っているか（CSS）。`--emit-flutter` で Flutter の用途の規則を Figma から生成し、`--check-flutter` で古くなっていないかを見る（候補3） |
 | `tools/export_frames_rest.py` | 画面の書き出しを Figma の REST API から作る（`export_frames.js` と同じ行の形）。use_figma の1回の戻り（約18KB）を通らないので、大きい画面もファイルへ直接書ける。`--compare-hashes` で器の行と全行を照合する（#179） |
 | `tools/export_components_rest.py` | 部品の書き出しを REST から作る（`export_components.js` と同じ形・セットの置き場所つき）。外したセットの置き場所も実測し、`--previous` から鮮度の記録（restDigests・bodyHash）を引き継ぐ（#185） |
+| `tools/figma_http.py` | Figma の鍵を付けた読み取りを、許可した先（https・`api.figma.com`・`/v1/` の下）と読み取り（GET）だけに限る。転送は全部拒否し、鍵の値に空白・改行・制御文字があれば通信の前に止める。失敗の文に鍵・元の例外の文・応答の本文を出さない。`--check-callers` は、鍵を付ける通信がこの道具の外に無いかを見る（#221） |
 | `tools/mode_consistency_check.py` | 画面の中で、同じ名前のモード（SP など）を持つコレクションどうしが別のモードになっている節点を報せる。書き出しの `modes=`（節点に明示したモード）を親から受け継いで見る（#191） |
 | `tools/figma_raw_values.py` | Figma の中で変数・スタイルに結ばれていない色・角丸・余白・線の太さ・文字を並べる**報せ**（実装の合否には使わない）。意図した直値は Figma の節点の印（`harness`/`raw`）で外す（候補6） |
 | `tools/design_coverage.py` | デザイナー本人が見た画面の割合。本人が会話で言ったら `--record` で記録し、見た目のファイルが変わると未判断に戻る（候補10） |
@@ -90,6 +91,7 @@
 | `tools/token_query.py` | 値からトークン名の逆引き |
 | `vocab/_vocab.json` | status / blockedBy / origin の語彙の正本 |
 | `attack/engine_attack_test.py` | エンジンの妨害テスト（全機能に「落ちるケース」を持つ） |
+| `attack/figma_http_break_test.py` | **Figma の鍵の守りを1つずつ壊し、self-test が落ちることを見る**（#221）。壊し方の一覧を持つ。写しで行い、外への通信は塞ぐ。守りを変えたら、壊し方も足す |
 | `attack/verify_template_test.py` | **統合検査の元ファイルを、道具を全部作り物にした案件で丸ごと回す**（2026-09-28）。段の判定・「これから直す段」の要約・出口を見る。それまで回す試験が無く、#139 の取り込みで 3 つ抜けていた（quick の出口で要約が出ない・名前の一部で予告扱い・合う段の無い予告を黙る） |
 | `tools/figma_freshness.py --vocab-check` | **読むべきプロパティの一覧（分母）に穴が無いか**（#86。ハッシュの項目と突き合わせ、棚卸しの期限も見る。分母に穴があると「読めていない0件」が嘘になる） |
 | `tools/machine_scope.py --check-paths` | **担当の宣言が実体を指しているか**（#80。改名でずれると静かに担当なしになる。これから作るものは `$これから作る` に理由つきで） |
@@ -309,6 +311,40 @@ git -C design/harness pull origin main
 
 **この宣言があるときだけ、その段の `measuredBy` を求めません**
 （どこでも測らないのが、まさに言いたいことなので）。
+
+## Figma の鍵を付ける通信は、1 か所だけ（2026-12-23・#221）
+
+鍵（`X-Figma-Token`）を付けて通信するのは **`tools/figma_http.py` の `fetch_json()` だけ**です。
+`export_frames_rest.py`・`export_components_rest.py`・`figma_freshness.py` は、そこを通して読みます。
+
+**なぜ**: それまでは 2 か所が `urlopen` をそのまま呼んでいました。にせのサーバーとにせの値で確かめると、
+別の host:port への転送（302）の先にも鍵が付いたまま送られ、鍵の値に改行があると
+例外の文に**鍵の値がそのまま出ました**（`.env` の行末が CRLF だと、値の末尾に改行が付きます）。
+
+| 守り | 中身 |
+|---|---|
+| 鍵の値の検査 | 空・空白・改行・制御文字・ASCII でない文字があれば、通信の前に止める。文に値も長さも出さない |
+| 通信の直前の確認 | `https`・`api.figma.com`・`/v1/` の下・読み取り（GET）だけ |
+| 転送の拒否 | 301・302・303・307・308 を全部拒否する。同じホストへの転送も追わない |
+| 例外の受け方 | 失敗は `FigmaHttpError` にまとめ、種類と HTTP の番号だけを言う。元の例外の文・応答の本文は出さない |
+| 次にすることの言い分け | 途中で切れた応答・429・500 番台は、使う人が直せない失敗（`FigmaHttpError.later`）。鮮度の道具は「時間を置いて回し直してください」と言う（終了コードは 2 のまま） |
+| 自己試験のあいだの通信 | `closed_network()` が、127.0.0.1 のほかへの通信を塞ぐ。守りが壊れていても、にせの鍵が環境のプロキシや本物の Figma へ向かわない |
+
+**道具を足すときは、自分で通信を始めないでください。** `python3 tools/figma_http.py --check-callers` が、
+`tools/`・`engine/`・`shims/` の直下の `.py` にある `urlopen`・`http.client`・鍵のヘッダーの直書きを落とします（CI の段）。
+
+**拾うのは、うっかり素直に書いた通信だけです。「0 件＝ほかに通信が無い」ではありません。** 拾えないもの:
+
+- 見ない場所: 上の3つの下のフォルダ・`attack/`・`exporters/`・`ci/`・`fingerprint/`・案件の側の道具・`.mjs`・`.sh`
+- `"X-Figma-Token: …"` のように値まで続けた文字列（curl の `-H`・f 文字列）と、`Authorization: Bearer`
+- `subprocess`・`os.system` で呼ぶ curl、`urlretrieve`、`socket` と `ssl`
+- `figma_http.py` の守りを外す書き方（`_policy` を位置引数や `**kw` で渡す・`check_request` の差し替え・`_opener` の直使い）
+
+逆に、Figma と関係ない `urlopen` なども落とします。見逃してもらう印はありません。
+
+読む先を足すときは `python3 tools/figma_http.py --check-url <URL>` で、許可されるかを先に確かめられます。
+
+**いまの方式は個人アクセストークンだけです。** OAuth の読み取りは main にありません。
 
 ## ハーネスの中身を守る段は、**ハーネスの外に置く**（2026-09-09）
 
