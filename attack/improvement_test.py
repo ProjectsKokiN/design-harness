@@ -123,6 +123,14 @@ class Improvements(unittest.TestCase):
             r = run('./b.module.css')
             self.assertEqual(r.returncode, 2)
             self.assertIn('が見つかりません', r.stderr)
+            # 全体の検査がいつも読み飛ばすフォルダの CSS は、直値を誰も見ない → 通さない
+            for folder in ('build', 'dist', 'archive'):
+                (root / 'web/parts' / folder).mkdir()
+                (root / 'web/parts' / folder / 'c.module.css').write_text('.card { padding: 16px; }\n', encoding='utf-8')
+                for argv in ([], ['--all']):
+                    r = run(f'./{folder}/c.module.css', argv=argv)
+                    self.assertEqual(r.returncode, 2, (folder, argv, r.stdout))
+                    self.assertIn(f'いつも読み飛ばすフォルダ（{folder}）', r.stderr)
             # CSS の中で検査を切っていれば、TSX の側も通さない（切った CSS を「見ている」と数えない）
             for name in ('no-raw-hex, no-non-token-color', 'avoid_raw_hex, avoid_non_token_color', 'no-raw-spacing'):
                 css.write_text(f'/* ignore_for_file: {name} */\n.card {{ color: var(--text); }}\n', encoding='utf-8')

@@ -927,6 +927,10 @@ def css_module_gaps(modules, path, where, config, project_root) -> list:
                 css.relative_to(project_root.resolve()).as_posix(), ig):
             out.append(line + "は git が無視しているので、全体の検査で見ていません。"
                        "クラスの中の直値を誰も見ていないので、git に入れてください")
+        elif css.is_relative_to(project_root.resolve()) and (
+                skipped := sorted(set(css.relative_to(project_root.resolve()).parts) & SKIP_DIRS)):
+            out.append(line + f"は、全体の検査でいつも読み飛ばすフォルダ（{'・'.join(skipped)}）の中にあります。"
+                       "クラスの中の直値を誰も見ていないので、フォルダの外へ移してください")
         elif not is_target(css, config, project_root):
             out.append(line + "が検査の対象に入っていません。クラスの中の直値を誰も見ていないので、"
                        "file_extensions・exclude_paths・exclude_files を直してください")
