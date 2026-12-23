@@ -8,6 +8,43 @@
 
 ---
 
+## 2026-12-23（MacBook Air）開いている Issue の1回目（#245・#238 と、監査で残した3件）
+
+### 作業概要
+
+- **worktree からの push で、submodule ではなく案件の HEAD を読む問題**（前の項目の「残っている所」）: 雛形の「ハーネスの中身」の段と、`pin_check`・`shared_check`・`issue_sync`・`stage_check`・`ci_path_check`・`staleness_check`・`hollow_check` が別のリポジトリを見るときだけ、場所を変える `GIT_` の変数を外します（`_gitenv.other_repo()`）。`attack/other_repo_git_env_test.py` が、変数を渡した場合と本物の worktree からの push で確かめます
+- **`vocab/figma-properties.json` の見直し**（期限 2026-12-31）: 公式の型定義（plugin-typings 1.143.0）の 180 個と照らし、足りない欄を足して、読まない物には理由を書きました。次の期限は 2027-06-30 です。`figma_freshness.py --vocab-check --typings <ファイル>` で、次の見直しも同じように照らせます
+- **#245**: 発火ログ（`design/.harness_log.jsonl`）が git に追跡されているか、無視されていないときは、書かずに直し方を言います。検査の前後で `git status` が変わりません。無視している案件の記録は今までどおりです
+- **#238**: React の検査が CSS Modules の className（条件・配列・テンプレート・clsx も）と、部品が受けた props を読みます。正体の分からないスプレッドは今までどおり未解析に残し、直値は出します。CSS Modules のファイルが検査の対象に入っていなければ通しません。文科省の画面 269 本に当てると（読むだけ）、未解析が 1010 → 50 件、直値の違反は 2 件のままで、消えた違反は 0 件でした
+- **`export_frames_rest.py --compare-hashes`**: 空の一覧と、一覧に無い画面があるときに「すべて一致」と言っていました。終了 2 で「比べていません」と言います。`--compare` も両方とも空なら同じです
+
+### 同名で中身が違う5種の仕分け（`duplication_check` が終了 1 になる原因）
+
+宣言（`duplication.json`）も案件のファイルも変えていません。読んだだけです。
+
+| ファイル | 違いの原因 | 仕分け |
+|---|---|---|
+| `machine_tasks_check.py`（aub・planttalk） | 中身は同じ。置き場所が違うための階層の数と、説明の1行だけ | **揃えれば済む。** 共有層に回収し、受信箱の場所を引数にする |
+| `verify.py`（aub・FlashEnglish） | aub は共有層の `gen_verify.py` を呼ぶ入口。FlashEnglish は自前の実装 | **揃えれば済む。** FlashEnglish の台帳は生成器と過不足が無いので入口にできる見込み（回しての確認は未検証）。レジストリの版を出す案内は自前にしか無い |
+| `export_io.py`（aub・FlashEnglish） | aub は土台を `gen_io.py` から読む。FlashEnglish は土台も自前で、`--check`・断り書き・レジストリとの振り分けを持つ | **土台は揃える。残りは違ってよい。** 揃えても同名で中身は違うので、宣言は要る |
+| `figma_names.py`（aub・FlashEnglish） | 規則はどちらも共有層を読む。FlashEnglish には面の名前の付け方が足してある | **違ってよい。** `duplication.json` の「FlashEnglish はまだ自前」は古い（2026-09-02 に寄せた） |
+| `gen_components.py`（FlashEnglish・planttalk） | 名前が同じだけで別の仕事（変異表を畳む／レジストリの生成器を呼ぶ） | **違ってよい** |
+
+### 戻したもの
+
+無し。
+
+### 途中・引き継ぎ
+
+GitHub への push・PR・Issue の更新はしていません。Windows・GitHub の CI・ブラウザの試験では確かめていません。
+
+- 案件の側で要る作業: 文科省は発火ログを追跡から外す（`git rm --cached` と `.gitignore`。外すまで記録は増えません）。文科省の `web` の除外を外すかは案件の判断で、外すなら `file_extensions` に `.tsx` を足し、残る未解析 50 件を直すか宣言します。ピンを上げた案件は `notcaptured.json` を作り直します（読むべき欄が増えたため）。雛形の「ハーネスの中身」の段は、案件の `verify.sh` に取り込むまで効きません
+- #238 の本文にある「除外したら、代わりの検査があることを `stage_check` が確かめる」は入れていません
+- React の検査が見ない所: 部品の props に JSX 以外から渡した className・style、`defaultProps`。`style` の条件分岐は、今までどおり未解析に残ります
+- Figma の REST の公式資料に無い値（GLASS・SHADER・SPACE_EVENLY など）は、実物の応答で確かめていません（一覧に「未検証」と書いてあります）
+
+---
+
 ## 2026-12-23（MacBook Air）自己試験が、案件の本物のリポジトリを変える問題の直し
 
 ### 作業概要
