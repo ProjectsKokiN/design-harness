@@ -63,6 +63,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
 TEMPLATE = HERE.parent / "ci" / "verify.sh.template"
 
 STUB = '''import os, sys
@@ -364,6 +365,8 @@ class Variant:
 
 
 def main(argv=None):
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     # shell の `&` や nohup で起こされると SIGINT・SIGHUP が「無視」で引き継がれ、
     # 途中で止める試験が、止まるのを待ち続ける（道具は無視を尊重する）。既定に戻してから回す
     for name in ("SIGINT", "SIGHUP", "SIGTERM"):

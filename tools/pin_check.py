@@ -199,6 +199,8 @@ def main(argv=None):
 
 def self_test():
     """合成したリポジトリで確かめる。**ネットワークは使わない。**"""
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
 

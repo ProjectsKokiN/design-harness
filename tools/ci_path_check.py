@@ -597,6 +597,8 @@ def check_links(root, allow_path=None):
 
 def self_test():
     """この検査自身の妨害テスト（落ちるケースを1つ持つ）。"""
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
     # **NG の理由を覚える。** `stage_check` は self-test の stdout の**最終行だけ**を

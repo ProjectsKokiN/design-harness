@@ -831,6 +831,8 @@ def shutil_rmtree(p):
 
 
 def self_test():
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
     conf = {"machines": {"MacBook Air": ["lib/ui/", "design/"],

@@ -134,6 +134,8 @@ def check(root: Path, want=".githooks", hook="pre-push"):
 
 def self_test():
     """**設定を外したら落ちること**が本体（妨害テスト）。"""
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
 

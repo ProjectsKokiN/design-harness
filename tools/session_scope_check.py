@@ -218,6 +218,8 @@ def main(argv=None) -> int:
 
 
 def self_test() -> int:
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
     with tempfile.TemporaryDirectory() as td:

@@ -386,6 +386,8 @@ def run(stages_file: Path, conf_path: Path, today: dt.date | None = None, root=N
 
 
 def self_test() -> int:
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     bad = []
 

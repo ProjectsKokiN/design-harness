@@ -291,6 +291,8 @@ def check(root: Path, names: set[str] | None = None) -> tuple[list[str], int]:
 
 
 def self_test() -> int:
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     ok = True
 
     def check_case(name, text, want):

@@ -35,6 +35,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
 TEMPLATE = HERE.parent / "ci" / "verify.sh.template"
 BEGIN = "# --- ハーネスの中身が、記録されたピンと一致しているか"
 
@@ -69,6 +70,8 @@ def run_guard(guard: str, cwd: Path):
 
 
 def main(argv=None):
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     exe = shutil.which("git")
     if not exe:
         print("git がありません。**確かめられないので落とします**", file=sys.stderr)

@@ -150,6 +150,8 @@ def check(paths, root: Path):
 
 def self_test():
     """**素性の無い名前で落ちること**が本体（妨害テスト）。"""
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
 

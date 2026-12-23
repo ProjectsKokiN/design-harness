@@ -26,6 +26,8 @@ def inspect(root):
 
 
 def self_test():
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

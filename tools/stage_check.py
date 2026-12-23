@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import without_git
 
 HERE = Path(__file__).resolve().parent
 STEP_RX = re.compile(r'^\s*(?:step|note)\s+"([^"]+)"\s+(.*)$')
@@ -886,9 +887,13 @@ def in_parallel(fn, items, jobs):
 
 
 def selftest_env(environ=None):
-    """道具の自己検査を起こすときの環境（純粋関数）。検査の控えの置き場などを外した写し。"""
+    """道具の自己検査を起こすときの環境（純粋関数）。検査の控えの置き場などを外した写し。
+
+    git がフックに渡す `GIT_DIR` なども外す（2026-12-23）。共有層の道具は自分でも外すが、
+    **案件が自分で書いた道具は外していないかもしれない**ので、起こす側でも守る（`_gitenv.py`）。
+    """
     src = os.environ if environ is None else environ
-    return {k: v for k, v in src.items() if k not in SELFTEST_ENV_DROP}
+    return {k: v for k, v in without_git(src).items() if k not in SELFTEST_ENV_DROP}
 
 
 def self_test_coverage(tool_path):
@@ -947,7 +952,8 @@ def self_test_coverage(tool_path):
     # **計測そのものが嘘をついていた形**で、この段が捕まえるはずのものだった。
     prev = sys.gettrace()
     # この中で回す自己検査にも、検査の控えの置き場を見せない（selftest_env と同じ理由）
-    held = {k: os.environ.pop(k) for k in SELFTEST_ENV_DROP if k in os.environ}
+    keep = selftest_env()
+    held = {k: os.environ.pop(k) for k in list(os.environ) if k not in keep}
     sys.settrace(tr)
     try:
         with _ctx.redirect_stdout(_io.StringIO()), _ctx.redirect_stderr(_io.StringIO()):
@@ -2290,6 +2296,8 @@ def main(argv=None):
 
 
 def self_test():
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import tempfile
     ok = True
     with tempfile.TemporaryDirectory() as td:
@@ -2375,6 +2383,7 @@ def self_test():
         # ── **道具の自己検査に、検査の控えの置き場を渡さない**（2026-12-23 の監査）──
         # 渡すと、`stage_run.py` の自己検査の作り物の段が本物の控えに書かれ、
         # 全部の段が通っている検査が落ちる。子として起こす道と、網羅を測る道の両方で見る
+        hidden = SELFTEST_ENV_DROP + ("GIT_DIR",)       # git がフックに渡す変数も、同じ2つの道で渡さない
         env_tools = base / "tools_env"; env_tools.mkdir()
         (env_tools / "stage_check.py").write_text((tools / "stage_check.py").read_text(encoding="utf-8"),
                                                   encoding="utf-8")
@@ -2382,7 +2391,7 @@ def self_test():
         (env_tools / "envtool.py").write_text(
             "import os, sys\ndef self_test():\n"
             f"    with open({str(seen)!r}, 'a', encoding='utf-8') as f:\n"
-            f"        f.write(','.join(k for k in {SELFTEST_ENV_DROP!r} if k in os.environ) + '\\n')\n"
+            f"        f.write(','.join(k for k in {hidden!r} if k in os.environ) + '\\n')\n"
             "    return 0\n"
             "if __name__ == '__main__':\n    sys.exit(self_test())\n", encoding="utf-8")
         env_v = base / "verify_env.sh"
@@ -2390,12 +2399,12 @@ def self_test():
                          'step "同じ道具の段" "$PY" "$HARNESS/tools/envtool.py" --x\n' + _STAGES_LINE,
                          encoding="utf-8")
         outer = str(base / "outer")
-        held_env = {k: os.environ.get(k) for k in SELFTEST_ENV_DROP}
-        for k in SELFTEST_ENV_DROP:
+        held_env = {k: os.environ.get(k) for k in hidden}
+        for k in hidden:
             os.environ[k] = outer
         try:
             rc_env = main(["--verify", str(env_v), "--tools", str(env_tools), "--readme", str(readme)])
-            kept = all(os.environ.get(k) == outer for k in SELFTEST_ENV_DROP)
+            kept = all(os.environ.get(k) == outer for k in hidden)
         finally:
             for k, val in held_env.items():
                 if val is None:
@@ -2413,6 +2422,9 @@ def self_test():
         if selftest_env({"A": "1", "HARNESS_RESULT_FILE": "x", "HARNESS_STAGE_REPORT": "y",
                          "HARNESS_RUN_DIR": "z"}) != {"A": "1"}:
             print("self-test NG: 自己検査に渡す環境から、控えの置き場を外していない"); ok = False
+        if selftest_env({"GIT_DIR": "x", "GIT_INDEX_FILE": "y", "GIT_CONFIG_COUNT": "1",
+                         "GIT_AUTHOR_NAME": "t"}) != {"GIT_AUTHOR_NAME": "t"}:
+            print("self-test NG: **自己検査に渡す環境から、リポジトリの場所を変える GIT_ の変数を外していない**"); ok = False
 
         # ── **並べて回しても、順に回したときと同じ結果になる**（2026-12-23）─────────
         many = base / "tools_many"; many.mkdir()

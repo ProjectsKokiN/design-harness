@@ -179,6 +179,8 @@ def main(argv=None):
 
 
 def self_test():
+    from _gitenv import isolate
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     import contextlib
     import io
     import os
