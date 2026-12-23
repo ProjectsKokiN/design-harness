@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 from _gitenv import other_repo
 from _submodules import is_inside, submodule_paths
-from duplication_check import permanent_problem
+from duplication_check import permanent_problem, scope_problems
 
 MARK = "harness-finding"
 MARK_RX = re.compile(rf"<!--\s*{MARK}:\s*(.+?)\s*-->")
@@ -152,8 +152,11 @@ def findings(root: Path, extra_globs=()):
                     # 直す場所が共有層なら、Issue は共有層に立てる
                     "blockedBy": e.get("blockedBy"),
                     "issue": e.get("issue"),
-                    # 期限なしと決めた宣言。書き方が半端なら期限なしとは読まない（duplication_check と同じ判定）
-                    "permanent": "permanent" in e and permanent_problem(e) is None,
+                    # 期限なしと決めた**複製の宣言**（`roots` を持つ設定の `allow`）だけ。ほかの宣言は、同じ印が
+                    # あっても課題のまま（期限をやめると決めたのは複製だけ・2026-12-23 の監査）。
+                    # 書き方が半端なら期限なしとは読まない（duplication_check と同じ判定）
+                    "permanent": ("permanent" in e and key == "allow" and isinstance(doc.get("roots"), list)
+                                  and permanent_problem(e) is None and not scope_problems(e)),
                     "_path": None, "_list": key, "_idx": v.index(e)})
     return out
 
@@ -523,13 +526,20 @@ def self_test():
 
         # 期限なしの許し（2026-12-23）。**半端な書き方は課題のまま**
         by = "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）"
-        for label, extra, want in (("正しい期限なし", {"permanent": True, "decidedBy": by}, False),
-                                   ("決めた人が無い", {"permanent": True}, True),
-                                   ("文字の true", {"permanent": "true", "decidedBy": by}, True),
-                                   ("期限の書き忘れ", {}, True)):
+        ok = {"permanent": True, "decidedBy": by, "files": ["a/p", "b/p"]}
+        dup = {"roots": ["~/dev/a", "~/dev/b"]}
+        for label, key, conf, extra, want in (
+                ("正しい期限なし", "allow", dup, ok, False),
+                ("決めた人が無い", "allow", dup, {"permanent": True, "files": ok["files"]}, True),
+                ("文字の true", "allow", dup, {**ok, "permanent": "true"}, True),
+                ("ファイルが無い", "allow", dup, {"permanent": True, "decidedBy": by}, True),
+                ("期限の書き忘れ", "allow", dup, {}, True),
+                # **複製の宣言のほかでは、期限なしの印は効かない**
+                *((f"複製でない {k}", k, {}, ok, True) for k in LIST_KEYS),
+                *((f"複製の設定の中の {k}", k, dup, ok, True) for k in LIST_KEYS if k != "allow")):
             pdir = root / "perm"
             pdir.mkdir(exist_ok=True)
-            (pdir / "p.json").write_text(json.dumps({"allow": [{"name": "p", "why": "案件ごとに違ってよい", **extra}]}),
+            (pdir / "p.json").write_text(json.dumps({**conf, key: [{"name": "p", "why": "案件ごとに違ってよい", **extra}]}),
                                          encoding="utf-8")
             check(is_open(findings(pdir)[0], 30) is want, f"{label}: 課題かどうかの判定が違う")
         (pdir / "p.json").unlink()
