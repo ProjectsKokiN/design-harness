@@ -31,6 +31,7 @@ git は worktree からの push で、フックに `GIT_DIR` などを渡しま�
 """
 import os
 import subprocess
+import unicodedata
 from pathlib import Path
 
 #: **リポジトリの場所を変えない物だけ残す**（名前・日付・設定ファイルの指定・通信の道具）。ほかの `GIT_` は外す。
@@ -71,6 +72,37 @@ def dirties_tree(path) -> bool:
     except OSError:
         return False
     return r.returncode == 1      # 0 = 無視していて追跡もしていない / 1 = それ以外 / 128 = リポジトリの外
+
+
+def _git_paths(root, *args):
+    """`git ls-files` の結果（NFC にそろえた相対パス）。リポジトリの外・git が無い・失敗したら `None`。"""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", *args], capture_output=True, env=other_repo())
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    return {unicodedata.normalize("NFC", os.fsdecode(p)) for p in r.stdout.split(b"\0") if p}
+
+
+def ignored_paths(root):
+    """`root` の下で git が無視している物。フォルダごと無視なら `ig/` の形。**追跡している物は入らない。**
+
+    `None` は「git に聞けなかった」。呼ぶ側は、空（無視している物が無い）と読み替えてよい（多めに見る側に倒れる）。
+    """
+    return _git_paths(root, "--others", "--ignored", "--exclude-standard", "--directory")
+
+
+def untracked_paths(root):
+    """`root` の下の、まだ git に入れていない（無視もしていない）ファイル。聞けなければ `None`。"""
+    return _git_paths(root, "--others", "--exclude-standard")
+
+
+def in_paths(rel: str, paths) -> bool:
+    """相対パス `rel` が `ignored_paths` の中にあるか（上のフォルダごと無視も含む）。"""
+    rel = unicodedata.normalize("NFC", rel)
+    parts = rel.split("/")
+    return rel in paths or any("/".join(parts[:i]) + "/" in paths for i in range(1, len(parts)))
 
 
 def isolate() -> None:

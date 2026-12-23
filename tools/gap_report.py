@@ -96,15 +96,16 @@ def _decl(config, key):
     return f"（宣言 {v}）" if isinstance(v, int) else ""
 
 
-def scan_project(engine, config, project_root, analysis=None):
-    """実コードを走査し、ルールごとの発火件数と除外の一覧を返す。"""
+def scan_project(engine, config, project_root, analysis=None, unseen=None):
+    """実コードを走査し、ルールごとの発火件数と除外の一覧を返す。`unseen` に、git が無視していて見ない対象を足す。"""
     hits, ignored, read = {}, [], 0
     for rule in config.get("rules", []):
         if rule.get("id"):
             hits.setdefault(rule["id"], 0)
-    for path in sorted(project_root.rglob("*")):
-        if set(path.relative_to(project_root).parts) & engine.SKIP_DIRS:
-            continue
+    files, git_ignored = engine.project_files(config, project_root)
+    if unseen is not None:
+        unseen.extend(git_ignored)
+    for path in files:
         _, _, obs, state = engine.scan_path(path, config, project_root, {})
         if state is not True:
             continue
@@ -310,8 +311,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
-    analysis = []
-    hits, ignored, read = scan_project(engine, config, base, analysis)
+    analysis, unseen = [], []
+    hits, ignored, read = scan_project(engine, config, base, analysis, unseen)
     # 自分自身の空振りを先に潰す。読んだファイルが0なら、以下の「0件」は
     # 全部「見ていない」であって「綺麗」ではない（この道具が一番やりがちな嘘）
     if read == 0:
@@ -361,6 +362,10 @@ def main(argv=None):
         scope_note = '生値検査の確認範囲のみ・別記の未検証範囲を除く' if analysis else 'コードが綺麗という意味'
         lines.append(f"- 発火0だが種で発火を確認済み（{len(proven_clean)}件・"
                      f"{scope_note}）: " + " / ".join(proven_clean))
+
+    if unseen:
+        lines.append(f"- **git が無視しているので見ていないファイル（{len(unseen)}件）**: "
+                     + " / ".join(unseen[:10]) + (f" ほか{len(unseen) - 10}件" if len(unseen) > 10 else ""))
 
     if ignored:
         lines.append(f"- **検査から除外した箇所（{len(ignored)}件）**")
@@ -599,6 +604,25 @@ def self_test():
             print(f"self-test NG: ルールが増えただけで止まった（{rc6}）"); ok = False
         if "増えています" not in out6:
             print("self-test NG: 増えた注意が報告に出ていない"); ok = False
+
+        # 対象のファイルが大きく増えても、注意つきで報告を出す（#226）。git が無視する物は数えず、名指しする
+        import os
+        import subprocess
+        from _gitenv import without_git
+        for i in range(8):
+            (root / "lib" / f"more{i}.dart").write_text("var x = 1;\n", encoding="utf-8")
+        (root / "lib" / "out.gen.dart").write_text("var x = 1;\n", encoding="utf-8")
+        (root / ".gitignore").write_text("*.gen.dart\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(root)], check=True, env=without_git(os.environ))
+        rc7, out7, wrote7 = with_decl(expected_targets=1)
+        if rc7 != 0 or not wrote7 or "対象が 9 件に増えています" not in out7:
+            print(f"self-test NG: 対象が増えたときに、注意つきの報告にならない（{rc7}）"); ok = False
+        if "見ていないファイル（1件）**: lib/out.gen.dart" not in out7:
+            print("self-test NG: git が無視しているので見ていないファイルを言わない"); ok = False
+        if with_decl(expected_targets=0)[0] != 2:
+            print("self-test NG: 宣言が 0 なのに報告を出した"); ok = False
+        for i in range(8):
+            (root / "lib" / f"more{i}.dart").unlink()
         rulesp.write_text(json.dumps(rules), encoding="utf-8")
 
         # 走査が空振りしたら落ちること（この道具自身の嘘を潰す）

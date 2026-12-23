@@ -262,6 +262,110 @@ def main():
         expect_exit=0, expect_in=["上げてください"],
         label="expected_targets: 増えたら注意（落とさない）")
 
+    # --- 件数がずれても、中身の違反は全部出す（#226・2026-12-23）---------------
+    # 増えたら知らせるだけ（本人の答え「増えたら知らせる」）。それまでは6件以上で止まり、違反も隠れていた
+    many = {f"lib/extra/x{i}.dart": GOOD for i in range(12)}
+    run({**RULES, "expected_targets": 1}, {"lib/a.dart": GOOD, **many}, args=["--all"], stdin="",
+        expect_exit=0, expect_in=["増えています", "12 件多い", "いまの内訳: lib/extra 12 / lib 1", "exclude_paths に足して",
+                                  "対象は宣言より 12 件多いです"],
+        label="expected_targets: 大きく増えても止めず、どこが増えたかを言う")
+    run({**RULES, "expected_targets": 1}, {"lib/a.dart": BAD, **many}, args=["--all"], stdin="",
+        expect_exit=2, expect_in=["増えています", "lib/a.dart", "no-raw-color"],
+        label="expected_targets: 増えていても違反は止める")
+    run({**RULES, "expected_targets": 9}, {"lib/a.dart": BAD, "lib/b.dart": BAD}, args=["--all"], stdin="",
+        expect_exit=2, expect_in=["下回りました", "lib/a.dart", "lib/b.dart"],
+        label="expected_targets: 減ったときも違反を全部出す")
+    # 床にならない宣言は通さない（true は数の 1 として読めてしまう）
+    for key in ("expected_targets", "expected_rules"):
+        for v in (0, -1, True, False, "1", "", None, 1.0, []):
+            run({**RULES, key: v}, {"lib/a.dart": GOOD}, args=["--all"], stdin="",
+                expect_exit=2, expect_in=[key, "1 以上の数"], label=f"{key}: {v!r} を通さない")
+    run({**RULES, "expected_targets": 0}, {"lib/a.dart": BAD}, args=["--all"], stdin="",
+        expect_exit=2, expect_in=["1 以上の数", "lib/a.dart"], label="宣言が読めないときも違反を出す")
+    # ルールが足りないときだけは、違反を出さない（除外も欠けていて、まちがいの違反が並ぶため）
+    run({**RULES, "expected_rules": 99}, {"lib/a.dart": BAD}, args=["--all"], stdin="",
+        expect_exit=2, expect_in=["expected_rules: 99"], expect_not_in=["lib/a.dart"],
+        label="ルールが足りないときは、まちがいうる違反を並べない")
+    run({**RULES, "rules": RULES["rules"] + [{"id": "never", "severity": "error", "pattern": "x", "extensions": [".zzz"],
+                                              "paths": ["lib/theme/"]}]},
+        {"lib/a.dart": BAD}, args=["--all"], stdin="", expect_exit=2, expect_in=["一度も走らない", "lib/a.dart"],
+        label="走らないルールがあっても違反を出す")
+
+    # git が無視する物は数えない。追跡している物・まだ入れていないだけの物は数える
+    with tempfile.TemporaryDirectory() as td:
+        root, other = Path(td).resolve() / "p", Path(td).resolve() / "other"
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+        def g(*a, at=root):
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=at, env=clean,
+                           capture_output=True, check=True)
+
+        def put(rel, text, at=root):
+            (at / rel).parent.mkdir(parents=True, exist_ok=True)
+            (at / rel).write_text(text, encoding="utf-8")
+
+        def scan_all(name, code, has=(), hasnt=(), at=root, **extra):
+            engine_env = {**clean, **extra, "HARNESS_SOURCE": "test"}
+            r = subprocess.run([sys.executable, str(ENGINE), "--rules", str(at / "design/rules.json"), "--all"],
+                               input="", capture_output=True, text=True, encoding="utf-8", cwd=at, env=engine_env)
+            out = r.stdout + r.stderr
+            ng = ([f"exit {r.returncode}（期待 {code}）"] if r.returncode != code else []) \
+                + [f"出力に「{s}」が無い" for s in has if s not in out] + [f"出力に「{s}」がある" for s in hasnt if s in out]
+            FAILED.append((name, ng, out[-600:])) if ng else PASSED.append(name)
+
+        put("design/rules.json", json.dumps({**RULES, "expected_targets": 3}))
+        put(".gitignore", ".vercel/\n*.gen.dart\n")
+        put("lib/a.dart", GOOD)
+        put("lib/kept.gen.dart", GOOD)          # 無視の決まりに当たるが、追跡している
+        put(".vercel/deep/kept.dart", GOOD)     # 無視のフォルダの中で、追跡している
+        put("other/x", "", at=Path(td))
+        g("init", "-q"); g("add", "-A"); g("add", "-f", "lib/kept.gen.dart", ".vercel/deep/kept.dart"); g("commit", "-qm", "x")
+        g("init", "-q", at=other)
+        g("clone", "-q", str(root), str(Path(td).resolve() / "copy"))
+        for i in range(8):
+            put(f".vercel/out{i}.dart", BAD)
+        put("lib/ガ.gen.dart", BAD)
+        scan_all("無視: 書き出し先があっても件数は変わらない", 0, ["3 ファイルを", "見ていない 9 ファイル"], ["増えています"])
+        scan_all("無視: 同じ版の写しと同じ件数", 0, ["3 ファイルを"], ["見ていない"], at=Path(td).resolve() / "copy")
+        scan_all("無視: ほかのリポジトリの変数があっても同じ", 0, ["3 ファイルを", "見ていない 9 ファイル"],
+                 GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other))
+        put("lib/new.dart", BAD)
+        scan_all("無視: まだ git に入れていない物は見て、名指しする", 2,
+                 ["まだ git に入れていない物（1 件）: lib/new.dart", "no-raw-color"])
+        put("lib/new.dart", GOOD)
+        for rel in ("lib/kept.gen.dart", ".vercel/deep/kept.dart"):
+            put(rel, BAD)
+            scan_all(f"無視: 追跡している物の違反は止める（{rel}）", 2, [rel, "no-raw-color"])
+            put(rel, GOOD)
+        (root / "lib/new.dart").write_bytes(b"\xff\xfe\x00")
+        put("lib/a.dart", BAD)
+        scan_all("読めないファイルがあっても違反を出す", 2, ["読めないファイル", "new.dart", "no-raw-color"])
+        (root / "lib/new.dart").unlink()
+        put("lib/a.dart", GOOD)
+        put(".gitignore", "*.dart\n")
+        g("rm", "-rq", "--cached", "lib", ".vercel")
+        scan_all("無視: 全部を無視したら、空振りとして落ちる", 2, ["下回りました", "中身を読んだファイルが 0"])
+        (root / ".git/HEAD").write_text("こわれた\n", encoding="utf-8")
+        scan_all("無視: git に聞けないときは、多めに見て、そう言う", 2, ["git に無視の一覧を聞けませんでした", "no-raw-color"])
+
+    # 無視している CSS Modules を TSX が読んでいたら、誰も中身を見ない（#238 の抜けを作らない）。
+    # TSX の解析には node が要るので、判定の関数を直に呼ぶ
+    css_conf = {"file_extensions": [".tsx", ".css"], "rules": [
+        {"id": "css", "severity": "error", "pattern": "#[0-9a-f]{6}", "extensions": [".css"]}]}
+    for ignore, want in (("", 0), ("*.module.css\n", 1)):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "v.module.css").write_text(".a { color: #ff0000; }\n", encoding="utf-8")
+            (root / ".gitignore").write_text(ignore, encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            got = engine.css_module_gaps([{"from": "./v.module.css", "line": 1}], root / "v.tsx", "v.tsx", css_conf, root)
+            name = f"CSS Modules: {'無視している物は、見ていないと言う' if ignore else '無視していない物は通す'}"
+            if len(got) == want and all("git が無視している" in x for x in got):
+                PASSED.append(name)
+            else:
+                FAILED.append((name, [f"{len(got)} 件（期待 {want}）"], str(got)))
+
     # --- 発火ログ -----------------------------------------------------------
     # HARNESS_SOURCE=test では書かない（QnD: ログの77%がテストで埋まった）
     with tempfile.TemporaryDirectory() as td:

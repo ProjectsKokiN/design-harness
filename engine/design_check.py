@@ -810,6 +810,45 @@ def scan_path(path, config, project_root, hooks):
     return errors, warns, obs, True
 
 
+#: git が無視している物（1回の検査で git に聞くのは1度だけ）。`{案件の場所: 相対パスの集まり}`
+_IGNORED = {}
+
+
+def ignored_by_git(project_root) -> set:
+    """git が無視している物。**聞けなければ空**（多めに見る側に倒す）。リポジトリなのに聞けないときは言う。"""
+    root = Path(project_root).resolve()
+    if root not in _IGNORED:
+        got = _gitenv.ignored_paths(root)
+        if got is None and any((d / ".git" / "HEAD").is_file() or (d / ".git").is_file() for d in (root, *root.parents)):
+            print("デザインハーネス注意: git に無視の一覧を聞けませんでした。無視している物も数えています。",
+                  file=sys.stderr)
+        _IGNORED[root] = got or set()
+    return _IGNORED[root]
+
+
+def project_files(config, project_root):
+    """全体の検査で見るファイルと、git が無視しているので見ない対象（相対パス）を返す。
+
+    **design_check と gap_report の両方がここを呼ぶ**（数え方が2つあると、件数が食い違う）。
+
+    git が無視する物は数えない（#226・2026-12-23）。書き出し先（`.vercel/` など）の有無で件数が揺れ、
+    同じ版でも作業ツリーと写しで合わなかった。追跡している物は、無視の決まりに当たっても見る。
+    まだ git に入れていないだけの物も見る（新しい画面かもしれない）。
+    """
+    ig = ignored_by_git(project_root)
+    files, ignored = [], []
+    for path in sorted(project_root.rglob("*")):
+        rel = path.relative_to(project_root)
+        if set(rel.parts) & SKIP_DIRS:
+            continue
+        if ig and _gitenv.in_paths(rel.as_posix(), ig):
+            if path.is_file() and is_target(path, config, project_root):
+                ignored.append(rel.as_posix())
+            continue
+        files.append(path)
+    return files, ignored
+
+
 def css_module_gaps(modules, path, where, config, project_root) -> list:
     """className が指す CSS Modules のファイルが、**この検査の対象に入っているか**（#238・2026-12-23）。
 
@@ -834,7 +873,12 @@ def css_module_gaps(modules, path, where, config, project_root) -> list:
                     and css.suffix in (r.get("extensions") or config.get("file_extensions") or [])
                     and (not r.get("paths") or any(s in css.as_posix() for s in r["paths"]))
                     for r in config.get("rules", []))
-        if not ruled or not is_target(css, config, project_root):
+        ig = ignored_by_git(project_root)
+        if css.is_relative_to(project_root.resolve()) and _gitenv.in_paths(
+                css.relative_to(project_root.resolve()).as_posix(), ig):
+            out.append(line + "は git が無視しているので、全体の検査で見ていません。"
+                       "クラスの中の直値を誰も見ていないので、git に入れてください")
+        elif not ruled or not is_target(css, config, project_root):
             out.append(line + "が検査の対象に入っていません。クラスの中の直値を誰も見ていないので、"
                        "file_extensions・exclude_paths・CSS に当たるルールを直してください")
     return out
@@ -890,11 +934,43 @@ def fail_config(rules_path):
     return 2
 
 
-#: ラチェットの宣言と実測のずれを、どこまで注意で許すか（2026-09-06・#82）。
+#: **ルール数**の宣言と実測のずれを、どこまで注意で許すか（2026-09-06・#82）。対象のファイル数には使わない（#226）。
 #: **増えた側を放置すると、その差ぶんは黙って減っても捕まりません**（減少検知の
 #: 有効幅が、宣言を上げ忘れた分だけ静かに削れる）。少しの増加は日常なので注意にとどめ、
 #: 離れたら落とす。**0 にすると部品を1つ足すたびに宣言の更新が要る**ので、幅を持たせた
 RATCHET_SLACK = 5
+
+
+def declared_count(config, key):
+    """件数の宣言を読む。(数, None) / 宣言なし (None, None) / 読めない (None, 理由)。
+
+    **0・負・空・真偽値・文字は、床が無いのと同じ**なので通さない（`true` は数の 1 として読めてしまう）。
+    """
+    if key not in config:
+        return None, None
+    v = config[key]
+    if type(v) is int and v > 0:
+        return v, None
+    return None, (f"デザインハーネス異常: rules.json の {key} が {json.dumps(v, ensure_ascii=False)} です。\n"
+                  f"  1 以上の数を書いてください（これでは、減っても気づけません）。")
+
+
+def growth_note(files, project_root):
+    """対象が増えたとき、**何が増えたかを見分ける材料**を出す（対象外のはずの物が黙って混ざらないように）。"""
+    rels = [f.relative_to(project_root) for f in files]
+    dirs = {}
+    for r in rels:
+        d = "/".join(r.parts[:-1][:2]) or "（直下）"
+        dirs[d] = dirs.get(d, 0) + 1
+    top = sorted(dirs.items(), key=lambda kv: (-kv[1], kv[0]))
+    lines = ["  いまの内訳: " + " / ".join(f"{d} {n}" for d, n in top[:12])
+             + (f" / ほか {len(top) - 12} か所" if len(top) > 12 else "")]
+    new = _gitenv.untracked_paths(project_root) or set()
+    new = [r.as_posix() for r in rels if _gitenv.in_paths(r.as_posix(), new)]
+    if new:
+        lines.append(f"  まだ git に入れていない物（{len(new)} 件）: " + " / ".join(new[:10])
+                     + (f" / ほか {len(new) - 10} 件" if len(new) > 10 else ""))
+    return "\n".join(lines)
 
 
 def ratchet(config, scanned=None):
@@ -914,12 +990,17 @@ def ratchet(config, scanned=None):
     この道具の出力は完了レポートの冒頭にそのまま貼る決まりなので、
     **限界の報告書そのものが壊れた数字を出していた。**
 
+    **対象のファイルが増えたら知らせるだけ、減ったら落とす**（#226・2026-12-23 ユーザー確定。
+    原文: 「増えたら知らせる」）。宣言を上げないままだと、その差ぶんは減っても気づけないので、毎回言う。
+
     scanned に None を渡すと、ルール数だけを見る（走査の前に呼ぶため）。
     戻り値は (異常の文言, 注意の文言)。
     """
     errs, warns = [], []
-    exp_rules = config.get("expected_rules")
-    if isinstance(exp_rules, int):
+    exp_rules, bad = declared_count(config, "expected_rules")
+    if bad:
+        errs.append(bad)
+    if exp_rules is not None:
         n = len(config.get("rules", []))
         if n < exp_rules:
             errs.append(f"デザインハーネス異常: 読み込めたルールが {n} 件で、"
@@ -944,43 +1025,45 @@ def ratchet(config, scanned=None):
             else:
                 warns.append(f"デザインハーネス注意: {msg}")
 
-    expected = config.get("expected_targets")
-    if not isinstance(expected, int):
+    expected, bad = declared_count(config, "expected_targets")
+    if bad:
+        errs.append(bad)
+    elif expected is None:
         # **宣言が無いのは床が無いのと同じ**（2026-09-06・#82）。走査対象が静かに
         # 減っても捕まりません。落とすと既存の案件が止まるので、まず名指しします
         warns.append(f"デザインハーネス注意: rules.json に expected_targets がありません"
                      f"（いま {scanned} 件）。**床が無いので、走査対象が静かに減っても"
                      f"捕まりません。** いまの値を書いてください")
-    if isinstance(expected, int) and scanned is not None:
+    if expected is not None and scanned is not None:
         if scanned < expected:
             errs.append(f"デザインハーネス異常: 中身を読んだファイルが {scanned} 件で、"
                         f"宣言（expected_targets: {expected}）を下回りました。\n"
                         f"  除外の書き方などで検査対象が黙って減っています"
                         f"（qnd 2026-08-28: 除外1語で19ファイル減っても緑だった）。\n"
+                        f"  git が無視する物は数えません（.gitignore に足した・git に入れ忘れた物も減ります）。\n"
                         f"  意図した減少なら rules.json の expected_targets を"
                         f"下げてください（差分が git に残ります）。")
         elif scanned > expected:
-            gap = scanned - expected
-            msg = (f"対象が {scanned} 件に増えています。"
-                   f"rules.json の expected_targets（{expected}）を上げてください。")
-            if gap > RATCHET_SLACK:
-                errs.append(f"デザインハーネス: {msg}\n"
-                              f"  **宣言と実測が {gap} 件離れています**"
-                              f"（許すのは {RATCHET_SLACK} 件まで）。"
-                              f"その差ぶんは黙って減っても捕まりません。")
-            else:
-                warns.append(f"デザインハーネス注意: {msg}")
+            warns.append(f"デザインハーネス注意: 対象が {scanned} 件に増えています"
+                         f"（宣言 {expected}・{scanned - expected} 件多い）。\n"
+                         f"  見る物が増えたのなら、rules.json の expected_targets を上げてください。"
+                         f"上げるまで、その差ぶんは減っても気づけません。\n"
+                         f"  対象外のはずの物が混ざったのなら、exclude_paths に足してください。")
     return errs, warns
 
 
 def run_all(config, rules_path, project_root, hooks, log_path):
-    """全走査。読んだ数と対象外の数を必ず出す（空振り検知・QnD）。"""
+    """全走査。読んだ数と対象外の数を必ず出す（空振り検知・QnD）。
+
+    **件数の異常・読めないファイル・走らないルールがあっても、中身の違反まで全部出してから落ちる**
+    （#226。それまでは件数の異常だけを出して止まり、違反が隠れていた）。例外は**ルールが足りないとき**だけ。
+    除外も一緒に欠けていて、出る違反が全部まちがいになりうるため（2026-09-03・FlashEnglish で 119 件）。
+    """
     errors_total, warns_total = [], []
-    scanned, skipped, unread = 0, 0, []
+    read, skipped, unread = [], 0, []
     analysis = []
-    for path in sorted(project_root.rglob("*")):
-        if set(path.relative_to(project_root).parts) & SKIP_DIRS:
-            continue
+    files, ignored = project_files(config, project_root)
+    for path in files:
         errs, warns, obs, state = scan_path(path, config, project_root, hooks)
         if state is None:
             skipped += 1
@@ -988,7 +1071,7 @@ def run_all(config, rules_path, project_root, hooks, log_path):
         if isinstance(state, str):
             unread.append(state)
             continue
-        scanned += 1
+        read.append(path)
         errors_total.extend(errs)
         warns_total.extend(warns)
         analysis.extend(o for o in obs if o.get("kind") == "react-analysis")
@@ -998,24 +1081,31 @@ def run_all(config, rules_path, project_root, hooks, log_path):
     for line in react_web_check.summary(analysis):
         print(line)
 
+    scanned = len(read)
     errs, warns = ratchet(config, scanned)
     for w in warns:
         print(w, file=sys.stderr)
+    expected = declared_count(config, "expected_targets")[0]
+    grown = scanned - expected if expected is not None else 0
+    if grown > 0:
+        print(growth_note(read, project_root), file=sys.stderr)
     if errs:
         print("\n".join(errs), file=sys.stderr)
-        return 2
+        if len(config.get("rules", [])) < (declared_count(config, "expected_rules")[0] or 0):
+            return 2
+    broken = bool(errs)      # 検査の土台の異常。違反を出し終えてから落とす
 
     if scanned == 0:
         print("デザインハーネス異常: 中身を読んだファイルが 0 です。"
               "走査が空振りしています（対象外 "
-              f"{skipped} 件）。file_extensions と project_root を確認してください。",
+              f"{skipped} 件 / git が無視 {len(ignored)} 件）。file_extensions と project_root を確認してください。",
               file=sys.stderr)
-        return 2
+        broken = True
     if unread:
         print("デザインハーネス異常: 読めないファイルがあります（検査されていません）:",
               file=sys.stderr)
         print("\n".join(f"  {u}" for u in unread), file=sys.stderr)
-        return 2
+        broken = True
 
     dead, notes = crushed_scopes(config)
     if notes:
@@ -1024,8 +1114,12 @@ def run_all(config, rules_path, project_root, hooks, log_path):
     if dead:
         print("デザインハーネス異常: 一度も走らないルールがあります:", file=sys.stderr)
         print("\n".join(dead), file=sys.stderr)
-        return 2
+        broken = True
 
+    counts = f"対象外 {skipped} ファイル"
+    if ignored:
+        counts += f" / git が無視しているので見ていない {len(ignored)} ファイル: " + "、".join(ignored[:5]) \
+                  + (f" ほか {len(ignored) - 5} 件" if len(ignored) > 5 else "")
     if errors_total:
         print("デザインハーネス違反を検出しました。代替案に従って修正してください。",
               file=sys.stderr)
@@ -1033,15 +1127,19 @@ def run_all(config, rules_path, project_root, hooks, log_path):
         if warns_total:
             print("\n注意（warn）:", file=sys.stderr)
             print("\n".join(warns_total), file=sys.stderr)
-        print(f"\n（中身を読んだ {scanned} ファイル / 対象外 {skipped} ファイル）",
-              file=sys.stderr)
+        print(f"\n（中身を読んだ {scanned} ファイル / {counts}）", file=sys.stderr)
         return 2
     if warns_total:
         print("デザインハーネス注意（warn）:", file=sys.stderr)
         print("\n".join(warns_total), file=sys.stderr)
+    if broken:
+        print(f"デザインハーネス: 読めた {scanned} ファイルに違反はありませんが、上の異常があるので合格にしません。"
+              f"（{counts}）", file=sys.stderr)
+        return 2
     rule_n = len(config.get("rules", []))
     print(f"デザインハーネス: {scanned} ファイルを {rule_n} ルールで検査。違反なし。"
-          f"（対象外 {skipped} ファイル / warn {len(warns_total)} 件）")
+          f"（{counts} / warn {len(warns_total)} 件）"
+          + (f" 対象は宣言より {grown} 件多いです。" if grown > 0 else ""))
     return 0
 
 
