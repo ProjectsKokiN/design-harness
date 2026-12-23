@@ -67,6 +67,7 @@ def _harness_sibling(name, folder):
 
 
 react_web_check = _harness_sibling("react_web_check", Path(__file__).resolve().parent)
+_gitenv = _harness_sibling("_gitenv", _TOOLS)
 
 # Windows の cp932 端末でも、UnicodeEncodeError で検査ごと落ちない・
 # 日本語が「?」に潰れない、の両方を満たす（FlashEnglish 2026-08-24 ＋
@@ -808,11 +809,23 @@ def scan_path(path, config, project_root, hooks):
     return errors, warns, obs, True
 
 
+#: 記録を書かなかった場所（1回の検査で git に聞くのは1度だけ）。`{場所: 書くと作業ツリーが汚れるか}`
+_LOG_DIRTIES = {}
+
+
 def write_observations(log_path, observations):
     """発火ログ（仕組改善層）。マシンごとの記録なので git 管理しない。
     書けなくても検査は止めない。test 実行では書かない（QnD 2026-08-25:
-    ログの77%が attack_test の一時ファイルで埋まり棚卸しが読めなかった）。"""
+    ログの77%が attack_test の一時ファイルで埋まり棚卸しが読めなかった）。
+
+    **git が追跡している（または無視していない）なら書きません**（#245・2026-12-23）。検査を回すだけで
+    作業ツリーが汚れ、記録が commit に混ざるためです（文科省の案件で1回に 16,514 行）。
+    書かなかったことは、全体の検査の最後に言います（`log_note`）。"""
     if not observations or LOG_SOURCE == "test":
+        return
+    if log_path not in _LOG_DIRTIES:
+        _LOG_DIRTIES[log_path] = _gitenv.dirties_tree(log_path)
+    if _LOG_DIRTIES[log_path]:
         return
     try:
         with log_path.open("a", encoding="utf-8") as f:
@@ -822,6 +835,15 @@ def write_observations(log_path, observations):
                 f.write(json.dumps(o, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def log_note(log_path):
+    """記録を書かなかったら、直し方を言う。**黙って止めると、集計が古いまま気づけない。**"""
+    if _LOG_DIRTIES.get(log_path):
+        print(f"デザインハーネス注意: 発火ログ（{log_path.name}）に記録していません。\n"
+              "  git が追跡しているか、無視していないので、書くと検査のたびに作業ツリーが汚れます。\n"
+              f"  .gitignore に {log_path.name} を足し、追跡していれば git rm --cached で外してください。",
+              file=sys.stderr)
 
 
 # --------------------------------------------------------------------------
@@ -940,6 +962,7 @@ def run_all(config, rules_path, project_root, hooks, log_path):
         warns_total.extend(warns)
         analysis.extend(o for o in obs if o.get("kind") == "react-analysis")
         write_observations(log_path, obs)
+    log_note(log_path)
 
     for line in react_web_check.summary(analysis):
         print(line)

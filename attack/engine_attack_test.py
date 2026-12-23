@@ -290,6 +290,45 @@ def main():
         else:
             FAILED.append(("発火ログ", ["hook で書かれていない"], ""))
 
+    # **検査の前後で git status が変わらない**（#245・2026-12-23）。文科省の案件で、追跡している記録に
+    # 1回で 16,514 行が増え、commit に混ざった。違反は今までどおり出ることも一緒に見る
+    for how in ("追跡している", "無視していない", "無視している"):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            d = root / "design"
+            (root / "lib").mkdir()
+            d.mkdir()
+            log = d / ".harness_log.jsonl"
+            (d / "rules.json").write_text(json.dumps(RULES), encoding="utf-8")
+            (root / "lib/a.dart").write_text(BAD, encoding="utf-8")
+            if how == "追跡している":
+                log.write_text("{}\n", encoding="utf-8")
+            if how == "無視している":
+                (root / ".gitignore").write_text(".harness_log.jsonl\n", encoding="utf-8")
+            clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+            def git(*a):
+                return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, env=clean,
+                                      capture_output=True, text=True, encoding="utf-8", check=True).stdout
+            git("init", "-q"); git("add", "-A"); git("commit", "-qm", "x")
+            # 押す前のフックと同じ変数があっても同じ（場所の変数で、無視の決まりを読み違えない）
+            for extra in ({}, {"GIT_DIR": str(root / ".git")}):
+                for mode, args, data in (("全体", ["--all"], ""), ("保存時", [], json.dumps(file_input("lib/a.dart")))):
+                    r = subprocess.run([sys.executable, str(ENGINE), "--rules", str(d / "rules.json"), *args],
+                                       input=data, capture_output=True, text=True, encoding="utf-8", cwd=root,
+                                       env={**clean, **extra, "HARNESS_SOURCE": "hook"})
+                    ng = []
+                    if git("status", "--porcelain", "-uall"):
+                        ng.append("検査を回しただけで作業ツリーが汚れた")
+                    if r.returncode != 2:
+                        ng.append(f"違反があるのに終了コード {r.returncode}")
+                    if (how == "無視している") != ('"kind": "hit"' in (log.read_text(encoding="utf-8") if log.exists() else "")):
+                        ng.append("記録を書く・書かないが逆")
+                    if mode == "全体" and ("記録していません" in r.stderr) != (how != "無視している"):
+                        ng.append("書かなかったことを言う・言わないが逆")
+                    name = f"発火ログ: {how}・{mode}{'・GIT_DIR あり' if extra else ''}"
+                    FAILED.append((name, ng, r.stderr[:300])) if ng else PASSED.append(name)
+
     # --- extends の鎖（2026-08-29。A層→B層→C層の3段を組んだ時点で発覚）--------
     # それまで extends は1段しか読まず、親の extends が黙って無視されていた。
     # 414 を3層に組んだ結果、A層の no-raw-color / no-raw-fontsize が消えた。

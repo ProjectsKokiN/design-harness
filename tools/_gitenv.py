@@ -30,6 +30,8 @@ git は worktree からの push で、フックに `GIT_DIR` などを渡しま�
 再発は `attack/selftest_git_env_test.py` が見ます（変数を付けて全部の自己試験を回す）。
 """
 import os
+import subprocess
+from pathlib import Path
 
 #: **リポジトリの場所を変えない物だけ残す**（名前・日付・設定ファイルの指定・通信の道具）。ほかの `GIT_` は外す。
 #: 外す名前を並べる形にしないのは、git が変数を足したときに、黙って漏れるため
@@ -55,6 +57,20 @@ def other_repo(environ=None) -> dict:
     """別のリポジトリを見る git に渡す環境。**場所の変数だけ**外す（名前・設定・通信の指定は残す）。"""
     env = os.environ if environ is None else environ
     return {k: v for k, v in env.items() if k.upper() not in LOCATION}
+
+
+def dirties_tree(path) -> bool:
+    """このファイルに書くと、`git status` に出るか（git が追跡している、または無視していない）。
+
+    git のリポジトリの外・git が無いときは `False`（汚す作業ツリーが無い）。
+    """
+    path = Path(path)
+    try:
+        r = subprocess.run(["git", "-C", str(path.parent), "check-ignore", "-q", "--", path.name],
+                           capture_output=True, env=other_repo())
+    except OSError:
+        return False
+    return r.returncode == 1      # 0 = 無視していて追跡もしていない / 1 = それ以外 / 128 = リポジトリの外
 
 
 def isolate() -> None:

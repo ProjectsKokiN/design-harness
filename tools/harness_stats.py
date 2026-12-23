@@ -57,6 +57,7 @@ import argparse
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -65,6 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import dirties_tree, isolate
 
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parent / "engine" / "design_check.py"
@@ -189,7 +191,13 @@ def main(argv=None) -> int:
         print(f"発火ログがありません: {log}\n"
               f"  違反が一度も無いのか、このマシンで hook が動いていないのか、区別できません。"
               f"**0 件は『綺麗』ではなく『見ていない』です**", file=sys.stderr)
+        if dirties_tree(log):
+            print("  なお、git が無視していないので、検査は記録を書きません（.gitignore に "
+                  f"{log.name} を足してください・#245）", file=sys.stderr)
         return 2
+    if dirties_tree(log):
+        print(f"注意: {log.name} は git が追跡しているか無視していないので、**検査は新しい記録を足していません**（#245）。\n"
+              "  下は古い記録です。.gitignore に足し、追跡していれば git rm --cached で外してください。", file=sys.stderr)
 
     stats, stamps, n_lines, n_scan = aggregate(
         log.read_text(encoding="utf-8").splitlines())
@@ -241,6 +249,7 @@ def main(argv=None) -> int:
 
 def self_test() -> int:
     """偽の案件を作って、**説明どおりの呼び方**で回す。"""
+    isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
     ok = True
 
     def check(cond, msg):
@@ -337,7 +346,16 @@ def self_test() -> int:
         (design / ".harness_log.jsonl").rename(design / "log.bak")
         rc, text = run(["--design", str(design)])
         check(rc == 2 and "区別できません" in text, f"ログが無いのに 2 で止まらない（rc={rc}）")
+        # 4b. git が無視していない → 増えていないことを言う（古い記録を「いまの記録」と読ませない・#245）
+        subprocess.run(["git", "init", "-q", str(root)], capture_output=True)
+        rc, text = run(["--design", str(design)])
+        check(rc == 2 and "検査は記録を書きません" in text, f"記録が無い理由に、git の無視を挙げない: {text[-200:]}")
         (design / "log.bak").rename(design / ".harness_log.jsonl")
+        rc, text = run(["--design", str(design)])
+        check(rc == 0 and "新しい記録を足していません" in text, f"記録が増えていないことを言わない（rc={rc}）")
+        (root / ".gitignore").write_text(".harness_log.jsonl\n", encoding="utf-8")
+        rc, text = run(["--design", str(design)])
+        check(rc == 0 and "新しい記録を足していません" not in text, f"無視しているのに注意を出した（rc={rc}）")
 
         # 5. ルールの一覧を読めない → 表は出すが 2（一度も当たっていないルールを出せない）
         (design / "rules.json").write_text("{壊れた", encoding="utf-8")

@@ -633,6 +633,10 @@ verify.sh を使わずに回すときは、`stage_run.py --serve '<コマンド>
 という当て推量が起きます。**集計に問題が出たときは必ず生ログを読むので、そのたびに
 同じことが起きます。**
 
+**このファイルは git で無視します**（`.gitignore` に `.harness_log.jsonl`）。追跡しているか、無視していないと、
+検査は記録を書かず、そのことを知らせます（#245・2026-12-23）。検査を回すだけで作業ツリーが汚れ、記録が commit に
+混ざるためです。追跡していたら `git rm --cached design/.harness_log.jsonl` で外します。
+
 1行 = 1件の観測（JSON Lines）。書いているのは `engine/design_check.py` の `note()`。
 
 | キー | 型 | 意味 |
