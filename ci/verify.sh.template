@@ -12,6 +12,11 @@
 #   bash design/verify.sh preflight  **段を回さずに、準備が揃っているかだけ見る**（#225）。
 #                                    依存・原本・submodule のうち足りない物を全部並べて、
 #                                    揃っていれば 0、足りなければ 2 で終わる
+#   bash design/verify.sh setup      **足りない物を用意する**（submodule・依存・元データ。在る物は触らない・#225）。
+#                                    用意する物は design/checkout.json に書く（tools/verify_copy.py の説明）
+#   bash design/verify.sh at <版> [引数]     **その版の写し**を依存つきで作り、そこで回す（#225・#248）
+#   bash design/verify.sh snapshot [引数]    **いまの中身（未コミットも）の写し**を作り、そこで回す。
+#                                    回している間に元を直しても、組み直しても、結果に影響しない
 set -uo pipefail
 # **自分の場所を、cd の前に控えます**（#240）。最後に「このファイルに書いてあるのに、
 # この回に呼ばれなかった段」を数えるために読み直します
@@ -204,6 +209,47 @@ if ! need_py "$PY"; then
   fi
 fi
 
+# --- 用意する・写しで回す入口（#225・#248・2026-12-23）-----------------------
+# **段は回さずに、道具へ渡して終わります。**写しの中では、写しの design/verify.sh がこの下を回します。
+#
+# 実害（文科省の案件）: 新しい作業ツリーに submodule・依存・元データが無く、段が原因の見えない落ち方を
+# した（2026-11-17・12-15・12-17）。検査の途中で別の担当が出力を組み直し、新旧どちらを測ったか
+# 分からなくなり、検査のあいだほかの担当が待った（2026-12-11〜12・12-16）。
+case "${1:-all}" in
+  setup|at|snapshot)
+    _entry="$1"
+    shift
+    # 道具そのものが submodule の中にあるので、ここだけは先に取り込みます
+    if [ "$_entry" = "setup" ] && [ ! -e "$HARNESS/.git" ]; then
+      git submodule update --init -- "$HARNESS" \
+        || echo "submodule（${HARNESS}）を取り込めませんでした。" >&2
+    fi
+    if [ ! -f "$HARNESS/tools/verify_copy.py" ]; then
+      echo "**準備不足です（検査の失敗ではありません）。**写しを作る道具（$HARNESS/tools/verify_copy.py）がありません。" >&2
+      echo "  submodule が無いなら: bash design/verify.sh setup ／ 在るなら、ハーネスのピンが古いままです" >&2
+      exit 2
+    fi
+    case "$_entry" in
+      setup)
+        "$PY" "$HARNESS/tools/verify_copy.py" setup "$@"
+        exit $? ;;
+      at)
+        if [ -z "${1:-}" ]; then
+          echo "版を書いてください: bash design/verify.sh at <commit か枝> [引数]" >&2
+          exit 2
+        fi
+        _rev="$1"
+        shift
+        "$PY" "$HARNESS/tools/verify_copy.py" run --commit "$_rev" --results "$HARNESS_RESULT_FILE" \
+          -- bash design/verify.sh "$@"
+        exit $? ;;
+      snapshot)
+        "$PY" "$HARNESS/tools/verify_copy.py" run --worktree --results "$HARNESS_RESULT_FILE" \
+          -- bash design/verify.sh "$@"
+        exit $? ;;
+    esac ;;
+esac
+
 # --- 検査の環境（作業フォルダの回収・空き容量）（#247・2026-12-23）-----------
 # **検査の作業フォルダは、終われば消えます。消えないのは、検査が強制終了されたときです。**
 # 作業フォルダに持ち主の印（この検査の PID）を付け、始めに、**印があって持ち主がもう居ない物だけ**
@@ -233,6 +279,44 @@ elif [ -n "${HARNESS_MIN_FREE:-}" ]; then
        "**宣言（HARNESS_MIN_FREE）を確かめられないので通しません。**" >&2
   exit 2
 fi
+
+# --- 検査の対象を控える（#244・2026-12-23）-----------------------------------
+# **始めに commit と未コミットの分のハッシュを控え、最後に同じかを見ます。**途中で誰かが直すか
+# 組み直すと、段ごとに違う版を測ることになり、どの版の結果とも言えなくなるためです。
+# 実害（2026-12-17・文科省の案件）: 監査の途中で道具が直され、2つの時点の出力で合否を出しかけた。
+# **知らせるだけで、終了コードは変えません。**止まらない検査にするには `at`・`snapshot` で写しを使います。
+# git が無視している物（組み立ての出力・元データ）は見ません。
+HARNESS_TARGET=""
+TARGET_FILE="$HARNESS_RUN_DIR/.harness/target.json"
+if [ "${1:-all}" != "preflight" ] && [ -f "$HARNESS/tools/audit_target.py" ]; then
+  if HARNESS_TARGET="$("$PY" "$HARNESS/tools/audit_target.py" start --out "$TARGET_FILE" --label-only)"; then
+    echo "検査の対象: ${HARNESS_TARGET}（commit。+ のあとは、未コミットの分のハッシュ）"
+    echo
+  else
+    HARNESS_TARGET=""
+    echo "注意: 検査の対象（commit と未コミットの分）を控えられませんでした。途中で変わっても分かりません。" >&2
+  fi
+fi
+export HARNESS_TARGET      # 段の結果の控えの各行に入ります
+TARGET_MOVED=""
+check_target() {  # 始めの控えと、いまの中身を比べる
+  [ -n "$HARNESS_TARGET" ] || return 0
+  echo "=== 検査の対象（始めから終わりまで同じだったか）==="
+  _ct_rc=0
+  "$PY" "$HARNESS/tools/audit_target.py" end "$TARGET_FILE" || _ct_rc=$?
+  case "$_ct_rc" in
+    0) ;;
+    1) TARGET_MOVED="**ただし、途中で検査の対象が変わっています。どの版の結果とも言えません**（上の「検査の対象」）。"
+       echo "  段が自分で書いた物なら、git に入れない所（\$HARNESS_RUN_DIR など）に書くように直してください。" ;;
+    *) TARGET_MOVED="**ただし、検査の対象が途中で変わっていないかを確かめられませんでした。**" ;;
+  esac
+  # 控えを残す指定（HARNESS_RESULT_FILE）があれば、対象の記録も隣に残す
+  if [ "${HARNESS_RESULT_FILE#"$HARNESS_RUN_DIR"/}" = "$HARNESS_RESULT_FILE" ]; then
+    cp "$TARGET_FILE" "$HARNESS_RESULT_FILE.target.json" 2>/dev/null \
+      && echo "  対象の記録: $HARNESS_RESULT_FILE.target.json"
+  fi
+  echo
+}
 
 step() {  # step <名前> <コマンド...>
   echo "=== $1 ==="
@@ -403,8 +487,10 @@ finish() {  # finish [quick | preflight]
   fi
   echo
   expected_summary
+  check_target
   if [ "$FAILED" -ne 0 ]; then
     echo "検証に失敗しました。上の NG を直してから再実行してください。"
+    [ -z "$TARGET_MOVED" ] || echo "$TARGET_MOVED"
     # **まだ測れない段の宣言**（design-harness #124）。立ち上げたばかりの案件では、
     # 正直に緑にする道が無い段があります（部品の実装前・アイコンの絵が未着手など）。
     # **宣言が理由と期限つきで全部の段を覆っているときだけ**、関門を通します。
@@ -427,6 +513,7 @@ finish() {  # finish [quick | preflight]
   else
     echo "すべての検証を通過しました。"
   fi
+  [ -z "$TARGET_MOVED" ] || echo "$TARGET_MOVED"
   exit 0
 }
 
@@ -511,7 +598,8 @@ fi
 if [ ! -f "$HARNESS/engine/design_check.py" ]; then
   echo "検査エンジンがありません（${HARNESS}）。" >&2
   echo "  **準備不足です（検査の失敗ではありません）。**次を打ってから回してください:" >&2
-  echo "  git submodule update --init --recursive" >&2
+  echo "  bash design/verify.sh setup   （submodule のほか、依存と元データも用意します）" >&2
+  echo "  または git submodule update --init --recursive" >&2
   exit 1
 fi
 

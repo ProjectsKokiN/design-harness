@@ -192,6 +192,8 @@ SERVER_NOT_RUN = ('server_failed', 'server_not_ready')
 NEED_JA = {'path': 'ファイルかフォルダ', 'dir': '中身のあるフォルダ', 'submodule': 'submodule',
            'env': '環境変数', 'envpath': '環境変数が指すパス', 'cmd': 'コマンド', 'free': '空き容量'}
 RESULT_ENV = 'HARNESS_RESULT_FILE'
+#: 検査の対象（commit と、未コミットの分のハッシュ）。入っていれば、控えの各行に `target` として書く（#244）
+TARGET_ENV = 'HARNESS_TARGET'
 REPORT_ENV = 'HARNESS_STAGE_REPORT'
 STAGE_TMP_ENV = 'HARNESS_STAGE_TMP'
 DEPTH_ENV = 'HARNESS_STAGE_DEPTH'      # この道具の中で、また この道具が段を回している深さ
@@ -202,7 +204,7 @@ ABORT_KINDS = ('aborted', '中断')
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
-SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV)
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
 
 
 def exit_code_of(status, rc):
@@ -334,11 +336,11 @@ def say_missing(name, missing, blocked, preflight=False):
     print('  **これは検査の失敗ではありません。確かめていません。**', file=sys.stderr)
 
 
-def _start(cmd, env=None):
+def _start(cmd, env=None, cwd=None):
     if os.name == 'nt':
-        return subprocess.Popen(cmd, env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        return subprocess.Popen(cmd, env=env, cwd=cwd, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     # 新しいセッションにして、段が起こした子のプロセスもまとめて止められるようにする
-    return subprocess.Popen(cmd, env=env, start_new_session=True)
+    return subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True)
 
 
 def _kill_tree(proc):
@@ -658,6 +660,8 @@ def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None
               serve_timeout=stage_env.READY_TIMEOUT, serve_configs=(), serve_from=None):
     """段を1つ回して、結果を控え、終了コードを返す。"""
     rec = {'schema': SCHEMA, 'name': name, 'note': bool(note)}
+    if os.environ.get(TARGET_ENV):
+        rec['target'] = os.environ[TARGET_ENV]
     missing = check_needs(needs)
     blocked = check_after(after, result_file, preflight)
     short = stage_env.check_free(min_free) if min_free else []

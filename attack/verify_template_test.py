@@ -150,7 +150,8 @@ def build(base: Path, git: str):
     # **段を回す道具だけは本物**（#174）。作り物にすると、どの段も 0 を返して
     # 段の判定そのものを試せなくなる
     # 段の結果をまとめる道具も本物（#240）。作り物にすると、未実施が関門に届くかを試せない
-    for real in ("stage_run.py", "stage_result.py", "stage_env.py", "_utf8.py"):
+    for real in ("stage_run.py", "stage_result.py", "stage_env.py", "_utf8.py",
+                 "audit_target.py", "verify_copy.py", "_snapshot.py", "_gitenv.py"):
         shutil.copy(HERE.parent / "tools" / real, up / "tools" / real)
     (up / "engine" / "design_check.py").write_text(STUB, encoding="utf-8")
 
@@ -187,7 +188,7 @@ def run_env(home: Path, stub="", expected=None, extra=None):
            if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
                         "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_TMP",
                         "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG",
-                        "HARNESS_STAGE_DEPTH")}
+                        "HARNESS_STAGE_DEPTH", "HARNESS_TARGET")}
     # **一時フォルダの置き場は、この試験だけの物にする**（#247）。検査は始めに、置き場に残った
     # 持ち主の居ない作業フォルダを回収する。本物の置き場で回すと、並べて回したほかの試験の物や、
     # この機体に残っている本物の作業フォルダまで回収してしまう
@@ -332,6 +333,33 @@ if os.environ.get("STUB_OUT"):
         f.write(os.environ.get("HARNESS_RUN_DIR", "-") + "\\n")
 sys.exit(0 if ok else 1)
 '''
+
+
+#: 段の役（#248）。始まったら印を置き、合図を待ってから、作業ツリーの物を読む
+SLOW = '''import os, sys, time
+open(os.environ["SLOW_FLAG"], "w").close()
+end = time.monotonic() + 90
+while not os.path.exists(os.environ["SLOW_GO"]) and time.monotonic() < end:
+    time.sleep(0.05)
+try:
+    got = [open(p, encoding="utf-8").read().strip() for p in ("page.txt", "raw/d.txt", "node_modules/a.txt")]
+except OSError as e:
+    got = [str(e)]
+print(got)
+sys.exit(0 if got == [os.environ["SLOW_WANT"], "d1", "a1"] else 1)
+'''
+
+
+def git_out(git, cwd, *args):
+    return subprocess.run([git, *args], cwd=str(cwd), check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout.strip()
+
+
+def run_args(prj: Path, home: Path, args, extra):
+    """引数を並べて入口を呼ぶ（at・snapshot・setup）。"""
+    r = subprocess.run(["bash", "design/verify.sh", *args], cwd=str(prj), env=run_env(home, extra=extra),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    return r.returncode, r.stdout + r.stderr
 
 
 def results(path: Path):
@@ -1069,6 +1097,98 @@ def main(argv=None):
         ck(list(tmpdir.iterdir()) == [],
            f"試験のあと、一時フォルダに物が残っている: {[x.name for x in tmpdir.iterdir()]}")
         see_health()
+
+        # 34) **検査の対象を控え、途中で変わったら言う**（#244）。終了コードは変えない
+        for args in (("checkout", "-q", "--", "."), ("clean", "-fdq")):       # 前の場合が書き換えた作り物の道具を戻す
+            subprocess.run([git, "-C", str(prj / "design" / "harness"), *args], check=True, capture_output=True)
+        log = base / "target.jsonl"
+        rc, out = run(prj, home, target="quick", extra=dict(tmp_env, HARNESS_RESULT_FILE=str(log)))
+        head = git_out(git, prj, "rev-parse", "HEAD")
+        rows = results(log)
+        kept = json.loads(Path(f"{log}.target.json").read_text(encoding="utf-8"))
+        ck(rc == 0 and f"検査の対象: {head[:12]}+" in out and "有効:" in out and "言えません" not in out
+           and rows and all(d.get("target", "").startswith(head[:12]) for d in rows.values())
+           and kept["valid"] is True and kept["start"]["state"]["commit"] == head,
+           f"検査の対象を控えていない（rc={rc}）", out)
+        for stub, want in (("config_schema_check=rundir", 0), ("config_schema_check=rundir;privacy_check=1", 1)):
+            moved = prj / "made.txt"
+            rc, out = run(prj, home, target="quick", stub=stub, extra=dict(tmp_env, STUB_OUT=str(moved)))
+            moved.unlink()
+            ck(rc == want and "無効:" in out and "made.txt" in out
+               and "どの版の結果とも言えません" in out.strip().splitlines()[-1],
+               f"途中で対象が変わったのに言わないか、終了コードが変わった（rc={rc}・期待 {want}）", out)
+
+        # 35) **写しで回す**（#225・#248）。走っている間に元を書き換えても組み直しても、結果は単独と同じ。
+        #     比べるため、作業ツリーでじかに回した物も並べる（こちらは途中の書き換えを読む）
+        (prj / ".gitignore").write_text("raw/\nnode_modules/\n", encoding="utf-8")
+        (prj / "page.txt").write_text("old\n", encoding="utf-8")
+        (prj / "raw").mkdir()
+        (prj / "raw" / "d.txt").write_text("d1\n", encoding="utf-8")
+        (prj / "node_modules").mkdir()
+        (prj / "node_modules" / "a.txt").write_text("a1\n", encoding="utf-8")
+        (prj / "pubspec.lock").write_text("1\n", encoding="utf-8")
+        (prj / "design" / "checkout.json").write_text(json.dumps({
+            "dependencies": [{"path": "node_modules", "lock": "pubspec.lock", "install": "exit 9"}],
+            "data": [{"path": "raw", "how": "担当からもらう"}]}, ensure_ascii=False), encoding="utf-8")
+        (prj / "design" / "slow.py").write_text(SLOW, encoding="utf-8")
+        orig = v.read_text(encoding="utf-8")
+        v.write_text(orig.replace(f'step "{QUICK_STAGE}"', 'step "途中で読む段" "$PY" design/slow.py\n'
+                                  f'step "{QUICK_STAGE}"'), encoding="utf-8")
+        for a in (("add", "-A"), ("commit", "-qm", "copy")):
+            subprocess.run([git, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *a],
+                           cwd=str(prj), check=True, capture_output=True)
+        (prj / "page.txt").write_text("edit\n", encoding="utf-8")       # 未コミットの分
+        flags = base / "flags"
+        flags.mkdir()
+        jobs = {}
+        for name, args, want in (("at", ["at", "HEAD", "quick"], "old"), ("snapshot", ["snapshot", "quick"], "edit"),
+                                 ("direct", ["quick"], "edit")):
+            res = base / f"copy-{name}.jsonl"
+            with open(base / f"copy-{name}.log", "wb") as f:
+                jobs[name] = subprocess.Popen(
+                    ["bash", "design/verify.sh", *args], cwd=str(prj), stdout=f, stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    env=run_env(home, extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res), SLOW_WANT=want,
+                                                 SLOW_FLAG=str(flags / name), SLOW_GO=str(flags / "go"))))
+            background.append(jobs[name])
+        ck(until(lambda: all((flags / n).exists() for n in jobs), 90), "写しの検査が、途中の段まで進まない")
+        (prj / "page.txt").write_text("moved\n", encoding="utf-8")
+        (prj / "raw" / "d.txt").write_text("d2\n", encoding="utf-8")
+        shutil.rmtree(prj / "node_modules")
+        (flags / "go").write_text("", encoding="utf-8")
+        for name, p in jobs.items():
+            rc = p.wait(timeout=120)
+            out = (base / f"copy-{name}.log").read_text(encoding="utf-8", errors="replace")
+            st = results(base / f"copy-{name}.jsonl").get("途中で読む段", {}).get("status")
+            if name == "direct":
+                ck(rc == 1 and st == "fail" and "どの版の結果とも言えません" in out,
+                   f"作業ツリーでじかに回した検査が、途中の書き換えを読んでいない（試験の前提が崩れている・rc={rc}）", out)
+            else:
+                ck(rc == 0 and st == "pass" and "ハーネスの中身: 記録されたピンと同じです" in out and "無効:" not in out,
+                   f"写しの検査（{name}）が、途中の書き換えに影響された（rc={rc}・{st}）", out)
+        rc, out = run_args(prj, home, ["at", "HEAD", "quick"], dict(tmp_env))
+        ck(rc == 2 and "依存 node_modules" in out and "段は1つも回していません" in out and "=== 途中で読む段" not in out,
+           f"依存の無い写しで、段を回した（rc={rc}）", out)
+        rc, out = run_args(prj, home, ["at"], dict(tmp_env))
+        ck(rc == 2 and "版を書いてください" in out, f"版を書いていないのに進んだ（rc={rc}）", out)
+
+        # 36) **新しいクローンを1コマンドで整える**（#225）。submodule が無い所から始める
+        fresh = base / "fresh"
+        subprocess.run([git, "clone", "-q", str(prj), str(fresh)], check=True, capture_output=True)
+        allow = dict(tmp_env, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
+        rc, out = run_args(fresh, home, ["at", "HEAD"], allow)
+        ck(rc == 2 and "design/verify.sh setup" in out, f"submodule が無いときの案内が出ない（rc={rc}）", out)
+        rc, out = run_args(fresh, home, ["setup"], allow)
+        ck(rc == 2 and "元データ raw" in out and "担当からもらう" in out and "依存 node_modules" in out
+           and (fresh / "design/harness/tools/stage_run.py").is_file(),
+           f"setup が submodule を入れないか、足りない物を名前つきで言わない（rc={rc}）", out)
+        for d, body in (("raw", "d"), ("node_modules", "a")):
+            (fresh / d).mkdir(exist_ok=True)
+            (fresh / d / "x.txt").write_text(body, encoding="utf-8")
+        rc, out = run_args(fresh, home, ["setup"], allow)
+        ck(rc == 0 and "準備が揃いました" in out, f"揃っているのに setup が通らない（rc={rc}）", out)
+        ck(list(tmpdir.iterdir()) == [],
+           f"写しの試験のあと、一時フォルダに物が残っている: {[x.name for x in tmpdir.iterdir()]}")
 
     print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else f"NG（{n_checks} 件中 {len(ng)} 件）")
     # **落ちた理由は、最後の行のあとにもう一度出す**（2026-12-23）。標準エラーを捨てて回す呼び方だと、
