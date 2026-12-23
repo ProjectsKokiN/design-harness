@@ -667,6 +667,14 @@ note "デザイナーが見た画面（見た後に変わったら未判断に�
   "$PY" "$HARNESS/tools/design_coverage.py" --config design/design-coverage.json
 note "変数のモードの食い違い（同じ画面で SP と PC が混ざる・#191）" \
   "$PY" "$HARNESS/tools/mode_consistency_check.py" --frames design/figma/frames.json --variables design/figma/variables.json
+# **変数の既定のモードが替わっていないか**（#235）。モードを明示していない画面の見え方が一斉に変わるので、止める。
+# 2026-12-24 からの export_variables.js で変数を取り直し、`--update` で控えを作ってから、下の # を外す
+# step "変数の既定のモード（替わると、モードを明示していない画面が一斉に変わる）" \
+#   "$PY" "$HARNESS/tools/mode_consistency_check.py" --defaults design/figma-modes.json --frames design/figma/frames.json --variables design/figma/variables.json
+# **Figma 側の点検**（#227・#228）。消した部品の残り・効かない切り替え・仮の文字・状態の列は、0件か理由つきの宣言が要る。
+# 手順は docs/figma-audit.md。design/figma-audit.json を書き、1回読み取ってから、下の # を外す
+# step "Figma 側の点検（消した部品の残り・効かない切り替え・仮の文字・状態の列）" \
+#   "$PY" "$HARNESS/tools/figma_audit.py" check --config design/figma-audit.json
 step "生成器の入力（書き出し以外を読んでいないか）" \
   "$PY" "$HARNESS/tools/gen_input_check.py"
 step "鮮度差（書き出し → 生成物・記録）" \

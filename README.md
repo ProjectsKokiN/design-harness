@@ -20,13 +20,15 @@
 | `engine/web_browser_check.mjs` | Chromium・WebKitのスクロールとVECTORの画素を試す。実機Safariの限界も出す |
 | `tools/frame_io.py` | 画面をIDで照合し、分割した行を件数・ハッシュで復元する |
 | `tools/figma_direct.py` | **鍵（FIGMA_TOKEN）を使わずに、書き出しがいまの Figma と同じかを確かめる**（#205）。use_figma に渡すスクリプトを書き出し、戻りは会話の記録から自分で読む（手で写させない）。欠け・空・古い・別のファイルは 2。変わった画面だけを取り直して差し替える（`fetch` → `apply`）。版の番号は保証しない |
+| `tools/figma_audit.py` | **Figma 側の点検を1本にまとめる**（#227・#228）。切れ・はみ出し・重なり・結ばれていない値・外部の参照・使用箇所・表記の揃いを、直接／部品の中 × 見える／隠れているに分けて数え、見ていない物も出す。消した部品の残り・効かない切り替え・仮の文字・状態の列は、0件か理由つきの宣言が無ければ落とす。use_figma（鍵なし）でも REST の応答でも同じ数になる。手順は `docs/figma-audit.md` |
+| `tools/figma_audit_rest.mjs` | `figma_audit.py rest` が呼ぶ部品。保存した REST の応答を、use_figma と同じ数え方（`exporters/audit_core.js`）で読む。通信はしない |
 | `tools/screen_ledger.py` | **画面の台帳**（#206）。画面の ID ごとの置き場所（確定・未確定・退役の区画）・公開の対象・参照先を1か所で見て、移動・退役・消失・改名と、残っている参照を名指しする。依頼の Figma リンクも照らす |
 | `tools/figma_change_check.py` | スタイルの書き出しどうしなら、古い名前が別の段に付け直されたことも見る（#206）。同じノードIDでの改名・種類変更と古い参照候補を出す。名前が同じで key が変わった部品・変数（作り直し）も名指しする（候補6） |
 | `tools/token_role_check.py` | 色のトークンを Figma の用途（scopes・役割の名前）と、Figma に実在する文字色 × 面の組み合わせで使っているか（CSS）。`--emit-flutter` で Flutter の用途の規則を Figma から生成し、`--check-flutter` で古くなっていないかを見る（候補3） |
 | `tools/export_frames_rest.py` | 画面の書き出しを Figma の REST API から作る（`export_frames.js` と同じ行の形）。use_figma の1回の戻り（約18KB）を通らないので、大きい画面もファイルへ直接書ける。`--compare-hashes` で器の行と全行を照合する（#179） |
 | `tools/export_components_rest.py` | 部品の書き出しを REST から作る（`export_components.js` と同じ形・セットの置き場所つき）。外したセットの置き場所も実測し、`--previous` から鮮度の記録（restDigests・bodyHash）を引き継ぐ（#185） |
 | `tools/figma_http.py` | Figma の鍵を付けた読み取りを、許可した先（https・`api.figma.com`・`/v1/` の下）と読み取り（GET）だけに限る。転送は全部拒否し、鍵の値に空白・改行・制御文字があれば通信の前に止める。失敗の文に鍵・元の例外の文・応答の本文を出さない。`--check-callers` は、鍵を付ける通信がこの道具の外に無いかを見る（#221） |
-| `tools/mode_consistency_check.py` | 画面の中で、同じ名前のモード（SP など）を持つコレクションどうしが別のモードになっている節点を報せる。書き出しの `modes=`（節点に明示したモード）を親から受け継いで見る（#191） |
+| `tools/mode_consistency_check.py` | 画面の中で、同じ名前のモード（SP など）を持つコレクションどうしが別のモードになっている節点を報せる。書き出しの `modes=`（節点に明示したモード）を親から受け継いで見る（#191）。`--defaults` は、コレクションの既定のモードが控えから替わったら止め、モードを明示していない画面を名指しする（#235） |
 | `tools/figma_raw_values.py` | Figma の中で変数・スタイルに結ばれていない色・角丸・余白・線の太さ・文字を並べる**報せ**（実装の合否には使わない）。意図した直値は Figma の節点の印（`harness`/`raw`）で外す（候補6） |
 | `tools/design_coverage.py` | デザイナー本人が見た画面の割合。本人が会話で言ったら `--record` で記録し、見た目のファイルが変わると未判断に戻る（候補10） |
 | `tools/stage_run.py` | 検査の段を時間切れつきで回す（止まったら子のプロセスごと止めて終了コード2）。`--repeat N` で同じ段を続けて回し、たまに落ちる検査を見つける（#174・#178）。段の結果を**通過・不合格・未実施・中断**に分けて控える。`--needs`（依存・原本・submodule が無ければ回さず未実施）と `--after`（前提の段が通っていなければ回さず未実施）、`--preflight`（回さずに準備だけ見る）を持つ（#240・#225）。止める合図（SIGTERM・SIGINT・SIGHUP）を受けたときも、段が普通に終わったときも、段が起こした子のプロセスを止め、段ごとの一時フォルダを消す。`--serve`（空いているポートで検査用のサーバーを起こし、段がどう終わっても止める）と `--min-free`（空き容量が足りなければ回さず中断）を持つ（#248・#247） |

@@ -9,13 +9,13 @@
 // …_preamble.js の中身…（ALLOW_PAGES を案件のページ名に書き換える）
 
 const c = await collect();
-if (c.error) return JSON.stringify(c);          // 止める（同名・許可ページ無し）
+if (c.error) return JSON.stringify(c);          // 止める（許可ページ無し・正と宣言した部品が無い）
 
 const result = {};
 for (const [name, node] of [...c.sets, ...c.singles]) {
   result[name] = /* ここで読み取る */;
 }
-return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result });
+return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages, 同名の部品: c.duplicates }, result });
 ```
 
 ## 置いてある器
@@ -25,6 +25,8 @@ return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result 
 | `export_frames.js` | **画面のノード木**（1行 = 深さ\|名前\|型\|w\|h\|x\|y\|k=v…）。行形式なのは JSON がキーの繰り返しで嵩み、20KB で切られるため |
 | `export_components.js` | **部品の各変異の中身**（行の形は `export_frames.js` と同じ）。深さ 0 の行が変異の寸法。頭に `_preamble.js` を貼って回す（#145・2026-09-25） |
 | `direct_read.js` | **手で貼りません。**`tools/figma_direct.py` が `export_frames.js` の後ろにつないで、鍵の要らない読み取りのスクリプトを作る（#205）。`export_frames.js` は変えないので、書き出しの取り直しは要りません |
+| `export_variables.js` | **変数とスタイル**（全モードの値・ID・既定のモード）。値の形は下の「変数の値の形」 |
+| `audit_core.js`・`audit_plugin.js` | **手で貼りません。**Figma 側の点検（`tools/figma_audit.py`・#227・#228）の、数え方の本体と use_figma での読み方。REST で読むときも同じ本体を使う |
 
 `export_frames.js` の決まり:
 
@@ -69,6 +71,31 @@ return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result 
 - **意味に翻訳しない。** 重なり順は `revZ()` が真偽値のまま返す。
   `counterAxisAlignItems: MAX` を "bottom" と書き写した前例がある
 
+## 変数の値の形（`export_variables.js`・#239・#235・2026-12-24）
+
+| 値 | 書き方 |
+|---|---|
+| 色 | `"#rrggbb"`（透けていれば `"#rrggbbaa"`） |
+| 別の変数を指す | `{"alias": "名前"}` |
+| 色か別名に、不透明度を掛けた物 | `{"color": {"alias": "名前"} か "#rrggbb", "opacity": 0〜100 の数 か {"alias": "名前"}}` |
+| 知らない形 | `{"unread": "元の中身"}`。`$meta.読めなかったもの` に変数の名前も並ぶ |
+
+- **不透明度を掛けた色に、外側の `alias` は置きません。**置くと、不透明度を知らない生成器が、濃い色のまま通してしまうためです。
+  生成器が知らない形に出会ったら、止めてください
+- **コレクションの一覧に出ない変数**（Figma の画面から消えているのに、使われ続けている物）は、
+  `$meta.一覧に出ない変数` に ID・値・見つけた所つきで並びます。`collections` には混ぜません。使うなら案件の生成器で補います
+- 各コレクションの `defaultMode` は、既定のモードの名前です。替わったかどうかは
+  `tools/mode_consistency_check.py --defaults` が控えと比べます
+- CSS の変数名にするときは `tools/figma_names.py` の `css_name` を使います（括弧や `&` などの並びは `-` 1つにする）
+
+## 同じ名前の部品（#239・2026-12-24）
+
+止めずに、**ID で区別して全部書きます**（`名前#12:34`）。元の名前では書かないので、片方が黙って消えることも、
+別の部品にすり替わることもありません。`$meta.同名の部品` に ID が並びます。
+
+どれが正かが決まったら、頭の `CANONICAL` に `{'名前': '12:34'}` と書きます（REST 版は `--canonical` に同じ形の JSON）。
+正だけが元の名前で書かれ、鮮度の検査もそれに合わせます。宣言した ID が Figma に無ければ止まります。
+
 ## 検査
 
 | 何を | どこで |
@@ -85,7 +112,9 @@ return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result 
   入っていなかった。条件7 の分母が4件小さいまま、どの検査からも見えなかった
 - **2026-09-02**: 414 の Figma で `Lists/Subtle` が `Lists` に改名され、同名が
   2つになった。器も鮮度検査も止まった（**止まるのが正しい**。黙って上書きすると
-  26件のうち1件が別物にすり替わったまま下流の照合が全部通る）
+  26件のうち1件が別物にすり替わったまま下流の照合が全部通る）。
+  2026-12-24 に、止めずに ID で区別して書く形へ変えた（#239。上の「同じ名前の部品」）
+- **2026-12-24**: 別名に不透明度を掛けた色が `#NaNNaNNaN` と書き出され、案件の生成器が手で直していた（#239）
 
 ## 大きい画面は REST で取る（#179・2026-11-03）
 
