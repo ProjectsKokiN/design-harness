@@ -37,6 +37,9 @@ jobs:
           node --test attack/web_browser_test.mjs
           node --test attack/web_render_test.mjs
           node --test attack/web_layout_test.mjs
+          node --test attack/web_declared_test.mjs
+          node --test attack/web_style_test.mjs
+          node --test attack/web_contrast_test.mjs
       - name: エンジンの妨害テスト
         run: python3 attack/engine_attack_test.py
 

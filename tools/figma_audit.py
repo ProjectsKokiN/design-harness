@@ -526,7 +526,7 @@ def judge(conf, d):
             bad.append(f'当たる物の無い宣言です（直ったなら消してください）: {a["kind"]} {a.get("id")} {a.get("name")}')
         elif isinstance(a.get('measured'), dict) and a['measured'].get('count') != k:
             bad.append(f'宣言した件数と違います（実測 {k}・宣言 {a["measured"].get("count")}）: {a.get("kind")} {a.get("id")} {a.get("name")}')
-        elif a.get('kind') in KINDS and (a.get('decision') or a.get('undecided')) and _declared.filled(a.get('why')):
+        elif a.get('kind') in KINDS and (a.get('decision') or a.get('undecided')) and not _declared.shape_error(a, needs_decision=False):
             print(f'認めた物: {a["kind"]} {a.get("id")} {a.get("name")} {k} 件 — {_declared.say_why(a)}')
     print('見ていない物:')
     print(f'  読んでいないページ: {"・".join(d["unread"]) or "なし"}')
@@ -715,7 +715,6 @@ def self_test():
         for change, word in (({'measured': {'count': 2}}, '実測 1・宣言 2'), ({'measured': {}}, 'measured は'), ({'decision': {'id': '14', 'says': '状態にだけ出してよい'}}, '記録にありません'), ({'decision': '140'}, 'decision には')):
             rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], {**cite, **change}]})
             ck(rc == 1 and word in out, f'**合わない宣言を通した**（{change}）: {rc} {out}')
-        ck(go([four], setting={**cols, 'decisions': ['none.md'], 'allow': allow})[0] == 2, '読めない決定の記録を 2 にしない')
         ck(go(setting={'allow': [{'kind': 'なにか', 'id': '1', 'name': 'x', 'why': 'y'}]})[0] == 1, '知らない種類の宣言を通した')
         ck(go([part(unseen={NO_PAGE_UNKNOWN: 1})])[0] == 2, '**主部品の有無が分からないのに合格した**')
         rc, out = go(setting=cols)
@@ -781,7 +780,7 @@ def self_test():
         ck(cli('check')[0] == 2, '結果が無いのに 2 でない')
         conf_path.write_text('{"fileKey": "KEY", "pageScope": "scope.json", "placeholder": []}', encoding='utf-8')
         ck(cli('check')[0] == 2, '設定の書き間違いに気づかない')
-        for broken in ({'stateColumns': {'header': 'x'}}, {'placeholders': 'Label'}, {'allow': {}}, {'maxAgeDays': 0}, {'libraries': {'a': 'b'}}, {'fileName': ' '}, {'pageScope': 'none.json'}):
+        for broken in ({'stateColumns': {'header': 'x'}}, {'placeholders': 'Label'}, {'allow': {}}, {'maxAgeDays': 0}, {'libraries': {'a': 'b'}}, {'fileName': ' '}, {'pageScope': 'none.json'}, {'decisions': ['none.md']}):
             conf_path.write_text(json.dumps({'fileKey': 'KEY', 'pageScope': 'scope.json', **broken}), encoding='utf-8')
             ck(cli('check')[0] == 2, f'設定の形が違うのに 2 でない: {broken}')
         conf_path.write_text('{"pageScope": "scope.json"}', encoding='utf-8')

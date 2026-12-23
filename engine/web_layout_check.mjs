@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError } from './web_declared.mjs';
-import { STEPS, arrive, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -107,7 +107,7 @@ function validate(config) {
     seen.add(s.name);
     const at = `画面「${s.name}」`;
     if (!isMap(s.viewport) || !(s.viewport.width > 0) || !(s.viewport.height > 0)) throw new Error(`${at}に viewport（width・height）がありません`);
-    for (const st of s.steps ?? []) if (!isMap(st) || STEPS.filter(k => filled(st[k])).length !== 1) throw new Error(`${at}の steps が読めません: ${JSON.stringify(st)}`);
+    checkSteps(s);
     if (!Array.isArray(s.parts) || !s.parts.length) throw new Error(`${at}に parts（照らす部位）がありません`);
     for (const p of s.parts) {
       if (!isMap(p) || !filled(p.name)) throw new Error(`${at}の部位に name がありません`);

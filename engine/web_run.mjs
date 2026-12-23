@@ -31,7 +31,10 @@ export function named(units) {
 }
 
 // 画面を開いて、宣言した操作までを行う（配置・文字スタイル・対比の段が使う）
-export const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
+const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
+export function checkSteps(s) {
+  for (const st of s.steps ?? []) if (!isMap(st) || STEPS.filter(k => typeof st[k] === 'string' && st[k].trim()).length !== 1) throw new Error(`画面「${s.name}」の steps が読めません: ${JSON.stringify(st)}`);
+}
 const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 export async function open(browser, s) {
