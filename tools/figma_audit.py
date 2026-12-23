@@ -714,6 +714,11 @@ def self_test():
         cite = {**allow[3], 'measured': {'count': 1}, 'decision': {'id': '140', 'says': '状態にだけ出してよい'}}
         rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], cite]})
         ck(rc == 0 and '認めた物: 状態の列 * Banner 1 件 — 状態にだけ出す帯（決定 140' in out, f'件数と決定の合う宣言を落とした: {out}')
+        held = {**{k: v for k, v in cite.items() if k != 'decision'}, 'undecided': '本人に聞いている'}
+        rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], held]})
+        ck(rc == 0 and '**本人の判断待ちの宣言が 1 件あります**: 本人に聞いている' in out, f'判断待ちの数を出していない: {out}')
+        rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], {**held, 'undecided': 5}]})
+        ck(rc != 0 and 'undecided には' in out, f'書き方の誤った判断待ちを通した: {out}')
         for change, word in (({'measured': {'count': 2}}, '実測 1・宣言 2'), ({'measured': {}}, 'measured は'), ({'decision': {'id': '14', 'says': '状態にだけ出してよい'}}, '記録にありません'), ({'decision': '140'}, 'decision には')):
             rc, out = go([four], setting={**cols, 'decisions': ['log.md'], 'allow': [*allow[:3], {**cite, **change}]})
             ck(rc == 1 and word in out, f'**合わない宣言を通した**（{change}）: {rc} {out}')

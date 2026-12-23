@@ -120,7 +120,7 @@ def citation_error(d, decisions):
 
 def waiting(items):
     """本人の判断待ちの数を、最後に1行で出す。"""
-    held = [d["undecided"] for d in items if d.get("undecided")]
+    held = [d["undecided"] for d in items if isinstance(d, dict) and filled(d.get("undecided"))]
     return [f"**本人の判断待ちの宣言が {len(held)} 件あります**: {'、'.join(dict.fromkeys(held))}"] if held else []
 
 

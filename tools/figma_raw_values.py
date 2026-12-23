@@ -270,7 +270,7 @@ def self_test():
             r, o = check([f], kf, kinds or KINDS)
             return r, "\n".join(o)
         rc, out = declared(band, text)
-        ck(rc == 0 and "認めた 余白 画面 Top > 帯 1 件 — 帯は結ばない（決定 140" in out and "本人の判断待ち" in out, f"宣言した直値を認めない: {rc} {out}")
+        ck(rc == 0 and "認めた 余白 画面 Top > 帯 1 件 — 帯は結ばない（決定 140" in out and "本人の判断待ちの宣言が 1 件あります**: 本人に聞いている" in out, f"宣言した直値を認めない: {rc} {out}")
         ck(declared(band)[0] == 1 and "文字 3 件" in declared(band)[1], "**宣言の無い直値を通した**")
         for change, word in (({"measured": {"value": "itemSpacing=12", "count": 1}}, "いまの値は itemSpacing=8（宣言 itemSpacing=12）"), ({"place": "画面 Top > 無い"}, "当たる直値がありません"),
                              ({"decision": {"id": "141", "says": "変数に結ばなくてよい"}}, "記録にありません"), ({"decision": {"id": "140", "says": "書いていない文です"}}, "引用した文")):

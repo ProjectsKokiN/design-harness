@@ -134,6 +134,9 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
     assert.deepEqual(bad(skip), []);
     assert.ok(skip.notes.some(n => n.includes('Row') && /高さを照らしていません（実際のずれ \+[\d.]+） — 件数で変わる（\*\*本人の判断待ち/.test(n)), JSON.stringify(skip.notes));
     assert.match(skip.warnings[0], /判断待ちの宣言が 1 件/);
+    // skip の引用先も、決定の記録にあるかを確かめる
+    const cite = await run('/', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', decision: {id: '999', says: '無い決定の文です'}}]; });
+    assert.ok(bad(cite).some(r => r.check === 'decision' && /decisions（決定の記録/.test(r.detail)), JSON.stringify(bad(cite)));
     const idle = await run('/', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', undecided: '本人に聞いている'}]; });
     assert.ok(idle.notes.some(n => n.includes('いまは参照と合っています')), JSON.stringify(idle.notes));
     assert.equal(bad(await run('/moved', (c, p) => { p[0].skip = [{node: 'r10:800', dims: ['h'], why: '件数で変わる', undecided: '本人に聞いている'}]; })).length, 2, '高さの除外が、位置まで外した');

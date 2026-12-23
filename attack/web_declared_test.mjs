@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { citationError, entriesOf, loadDecisions, sayWhy, shapeError } from '../engine/web_declared.mjs';
+import { citationError, entriesOf, loadDecisions, sayWhy, shapeError, waiting } from '../engine/web_declared.mjs';
 import { contrast, fromHex, resolver, toHex } from '../engine/web_color.mjs';
 import { check } from '../engine/web_layout_check.mjs';
 
@@ -61,7 +61,7 @@ const CITES = [
 
 test('例外の書き方と、決定の引用先を確かめる。画面の側と Figma の側で答えが同じ（#236）', async () => {
   const entries = entriesOf(LOG);
-  const js = [...SHAPES.map(([d]) => shapeError(d)), shapeError({why: '理由'}, {needsDecision: false}), ...CITES.map(([d]) => citationError(d, entries)), citationError(CITES[1][0], null), ...CITES.slice(0, 2).map(([d]) => sayWhy(d))];
+  const js = [...SHAPES.map(([d]) => shapeError(d)), shapeError({why: '理由'}, {needsDecision: false}), ...CITES.map(([d]) => citationError(d, entries)), citationError(CITES[1][0], null), ...CITES.slice(0, 2).map(([d]) => sayWhy(d)), waiting([]), waiting(SHAPES.map(s => s[0]))];
   [...SHAPES, [null, null], ...CITES, [null, '設定に decisions']].forEach(([d, want], i) => {
     if (want === null) assert.equal(js[i], null, JSON.stringify(d)); else assert.ok(js[i]?.includes(want), `${JSON.stringify(d)}: ${js[i]}`);
   });
@@ -69,7 +69,7 @@ test('例外の書き方と、決定の引用先を確かめる。画面の側�
 sys.path.insert(0, sys.argv[1])
 import _utf8, _declared as d
 x = json.load(sys.stdin); e = d.entries_of(x["log"])
-print(json.dumps([*map(d.shape_error, x["shapes"]), d.shape_error({"why": "理由"}, False), *[d.citation_error(c, e) for c in x["cites"]], d.citation_error(x["cites"][1], None), *map(d.say_why, x["cites"][:2])]))`;
+print(json.dumps([*map(d.shape_error, x["shapes"]), d.shape_error({"why": "理由"}, False), *[d.citation_error(c, e) for c in x["cites"]], d.citation_error(x["cites"][1], None), *map(d.say_why, x["cites"][:2]), d.waiting([]), d.waiting(x["shapes"])]))`;
   const run = spawnSync(process.env.PYTHON ?? 'python3', ['-c', code, fileURLToPath(new URL('../tools', import.meta.url))], {input: JSON.stringify({log: LOG, shapes: SHAPES.map(s => s[0]), cites: CITES.map(c => c[0])}), encoding: 'utf8'});
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), js);
