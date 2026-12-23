@@ -142,9 +142,20 @@ def probe(tool: Path, mode: str):
     return ng, time.time() - t0
 
 
-def targets():
-    return [f for d in ("tools", "engine", "build") for f in sorted((ROOT / d).glob("*.py"))
-            if "--self-test" in f.read_text(encoding="utf-8") and not f.name.startswith("_")]
+def targets(root=ROOT):
+    """自己試験を持つ道具の全部。**名前では外さない**（`_` で始まる部品も、自己試験を持てば同じ形で外を変えうる）。"""
+    return [f for d in ("tools", "engine", "build") for f in sorted((root / d).glob("*.py"))
+            if "--self-test" in f.read_text(encoding="utf-8")]
+
+
+def missed_names():
+    """対象の選び方が、名前で外していないか。外した名前を返す（足した道具が黙って対象から落ちるのを止める）。"""
+    with tempfile.TemporaryDirectory() as td:
+        want = {"_zz_new.py", "zz_new.py"}
+        (Path(td) / "tools").mkdir()
+        for n in want:
+            (Path(td) / "tools" / n).write_text("# --self-test\n", encoding="utf-8")
+        return sorted(want - {f.name for f in targets(Path(td))})
 
 
 def main(argv=None):
@@ -153,6 +164,9 @@ def main(argv=None):
         print("git がありません。**確かめられないので落とします**", file=sys.stderr)
         return 2
     _gitenv.isolate()               # この試験自身が作るリポジトリも、外に向けない
+    if missed_names():
+        print(f"NG: 自己試験を持つのに、名前で対象から外れる道具がある: {missed_names()}")
+        return 1
     tools = [f for f in targets() if not argv or f.name in argv or f.stem in argv]
     if not tools or (not argv and len(tools) < 40):
         print(f"NG: 自己試験を持つ道具が {len(tools)} 本しか見つからない（走査が空振り）")
