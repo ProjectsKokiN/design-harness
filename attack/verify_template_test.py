@@ -93,6 +93,8 @@ for part in os.environ.get("STUB_RC", "").split(";"):
             with open(os.environ["STUB_OUT"], "a", encoding="utf-8") as f:
                 f.write(d + "\\n")
             sys.exit(0 if d and Path(d).is_dir() else 3)
+        if v.startswith("signal"):              # 段が強制終了・異常終了した（後ろの数字の合図で、自分を落とす）
+            os.kill(os.getpid(), int(v[len("signal"):]))
         if v == "diskgone":                    # 違反（1）を返す。終わったとき、宣言のパスの空きは 0（空きの無い所を指す）
             os.symlink(os.environ["STUB_EMPTY"], os.environ["STUB_LINK"])
             sys.exit(1)
@@ -991,6 +993,15 @@ def main(argv=None):
                      ("違反・サーバーが途中で落ちた", server_line, "stopserver1", 1, "fail"),
                      ("確かめられなかった・サーバーが途中で落ちた", server_line, "stopserver2", 0, "aborted"),
                      ("段は 0・サーバーが途中で落ちた", server_line, "stopserver0", 0, "aborted")]
+            # **1 以外の落ち方も、宣言では覆えない**（2026-12-23）。関門が違反を「1 のとき」だけで見ていて、
+            # 段の結果は不合格なのに、宣言があるだけで全体が 0 になっていた
+            odd = [("3 で終わった", "", "3", 1, "fail"),
+                   ("127 で終わった（コマンドが無い）", "", "127", 1, "fail")]
+            if os.name != "nt":                 # Windows には、合図で落ちる形が無い
+                odd += [("強制終了された", "", f"signal{int(signal.SIGKILL)}", 1, "fail"),
+                        ("異常終了した", "", f"signal{int(signal.SIGSEGV)}", 1, "fail")]
+            cases += odd
+            abnormal = {c[0] for c in odd}
             if empty:
                 cases.append(("違反・空きが宣言を下回った", f'min_free "1@{link}"\n', "diskgone", 1, "fail"))
             else:
@@ -1005,6 +1016,9 @@ def main(argv=None):
                 r = results(res).get(core, {})
                 ck(rc == want and r.get("status") == status,
                    f"**{label}: 宣言のある中核の段の扱いが違う**（全体 {rc}・{want} のはず / {r}）", out)
+                if label in abnormal:
+                    ck("異常な終わり方をしています" in out and "関門は通しません" in out,
+                       f"{label}: 関門で、異常な終わり方だと言っていない", out)
                 if status == "fail" and line:
                     ck(r.get("env_notes") and "添え書き" in out, f"{label}: 環境の話を添え書きにしていない: {r}", out)
         finally:
