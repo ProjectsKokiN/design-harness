@@ -6,6 +6,11 @@ ID で見る改名の照合には現れない。**名前が同じなのに key �
 （作り直すと、使う側の画面とのつながりが切れる。外部の実践例 ds-base-ui の教訓）。
 key は書き出し器が 2026-11-03 から書く。どちらかの書き出しに key が無ければ「見ていない」と言う。
 変数の書き出し（collections）どうしなら、改名の照合は飛ばして key だけを見る。
+
+**スタイルの書き出し（styles.json）どうしなら、段の入れ替わりを見る**（#206・2026-12-23）。文字スタイルを
+まとめて改名すると、**古い名前が別の段に付け直される**ことがある。古い名前で書いた指示は、消えずに
+**別の段に当たる**ので、名前の有無だけでは気づけない。同じ値がどの名前に移ったかで名指しする。
+書き出しはスタイルの ID を持たないので、値も名前も同時に変わった物は対応付けられない（「消えた」と出る）。
 """
 import argparse
 import json
@@ -78,6 +83,47 @@ def _variables_only(doc):
     return 'collections' in doc and not any(k in doc for k in ('frames', 'componentSets', 'singleComponents'))
 
 
+STYLE_KINDS = ('text', 'paint', 'effect')
+
+
+def _styles_only(doc):
+    return any(isinstance(doc.get(k), list) for k in STYLE_KINDS) and \
+        not any(k in doc for k in ('frames', 'componentSets', 'singleComponents', 'collections'))
+
+
+def styles_of(doc):
+    """{(種類, 名前): 値}。値は、名前と説明を除いた残り全部。"""
+    out = {}
+    for kind in STYLE_KINDS:
+        for s in doc.get(kind) or []:
+            name = s.get('name') or s.get('n')
+            if not name:
+                raise ValueError(f'名前の無いスタイルがあります（{kind}）')
+            if (kind, name) in out:
+                raise ValueError(f'スタイルの名前が重複しています: {name}')
+            out[(kind, name)] = json.dumps({k: v for k, v in s.items() if k not in ('name', 'n', 'description')},
+                                           ensure_ascii=False, sort_keys=True)
+    if not out:
+        raise ValueError('スタイルを照合できません（対象0件）')
+    return out
+
+
+def style_changes(before, after):
+    """改名・消えた・名前が別の段に付け直された物。`after` の名前は、前と同じ値を持つ名前（無ければ None）。"""
+    old, new = styles_of(before), styles_of(after)
+    out = []
+    for (kind, name), value in old.items():
+        if new.get((kind, name)) == value:
+            continue
+        moved = sorted(n for (k, n), v in new.items() if k == kind and v == value and old.get((k, n)) != v)
+        same_name = (kind, name) in new
+        if same_name and not moved:
+            continue        # 値だけの変更。名前の指す先は変わっていない
+        out.append({'id': f'{kind}/{name}', 'before': {'name': name, 'kind': kind},
+                    'after': {'name': '・'.join(moved) or None, 'kind': kind}, 'reused': same_name})
+    return out
+
+
 def references(changed, paths):
     found = []
     for path in paths:
@@ -98,7 +144,7 @@ def references(changed, paths):
                     except ValueError:
                         names = (old,)
                     if old != new and any(name in line for name in names):
-                        found.append(f'{f.as_posix()}:{i}: {old} → {new}')
+                        found.append(f'{f.as_posix()}:{i}: {old} → {new or "（なし）"}')
     return found
 
 
@@ -144,6 +190,24 @@ def self_test():
         assert main(['--before', str(before), '--after', str(after)]) == 1, '変数の作り直しを通した'
         after.write_text(json.dumps(va), encoding='utf-8')
         assert main(['--before', str(before), '--after', str(after)]) == 0, '変わっていない変数を落とした'
+    # **文字スタイルの改名**（#206）: 段がひとつずつずれ、古い名前が別の段に付いた
+    sa = {'text': [{'name': 'Title/S', 'size': 16}, {'name': 'Title/M', 'size': 20}, {'name': 'Body', 'size': 14}]}
+    sb = {'text': [{'name': 'Title/M', 'size': 16}, {'name': 'Title/L', 'size': 20}, {'name': 'Body', 'size': 15}]}
+    got = {x['before']['name']: (x['after']['name'], x['reused']) for x in style_changes(sa, sb)}
+    assert got == {'Title/S': ('Title/M', False), 'Title/M': ('Title/L', True)}, got
+    gone = style_changes(sa, {'text': sa['text'][:1]})
+    assert {x['before']['name']: x['after']['name'] for x in gone} == {'Title/M': None, 'Body': None}, gone
+    with tempfile.TemporaryDirectory() as td:
+        before, after, req = Path(td) / 'before.json', Path(td) / 'after.json', Path(td) / 'req.json'
+        before.write_text(json.dumps(sa), encoding='utf-8')
+        after.write_text(json.dumps(sb), encoding='utf-8')
+        assert main(['--before', str(before), '--after', str(after)]) == 1, '**古い名前が別の段に付いたのを通した**'
+        after.write_text(json.dumps({'text': sa['text'][1:]}), encoding='utf-8')
+        assert main(['--before', str(before), '--after', str(after)]) == 0
+        req.write_text('{"style": "Title/S"}', encoding='utf-8')
+        assert main(['--before', str(before), '--after', str(after), '--references', str(req)]) == 1, '消えた名前の指示を通した'
+        after.write_text(json.dumps({'text': []}), encoding='utf-8')
+        assert main(['--before', str(before), '--after', str(after)]) == 2, '空のスタイルを合格にした'
     try:
         nodes({'componentSets': {'A': {}}})
     except ValueError:
@@ -168,7 +232,8 @@ def main(argv=None):
             raise ValueError('--beforeと--afterが必要です')
         before = json.loads(args.before.read_text(encoding='utf-8'))
         after = json.loads(args.after.read_text(encoding='utf-8'))
-        c = [] if _variables_only(before) and _variables_only(after) else changes(before, after)
+        styles = _styles_only(before) and _styles_only(after)
+        c = [] if _variables_only(before) and _variables_only(after) else (style_changes if styles else changes)(before, after)
         refs = references(c, args.references)
         rec, seen = recreated(before, after)
     except (OSError, ValueError, TypeError) as e:
@@ -176,14 +241,19 @@ def main(argv=None):
         return 2
     print(json.dumps({'changed': c, 'referenceCandidates': refs, 'recreated': rec}, ensure_ascii=False))
     print('参照候補は文字列で検出します。候補の意味とIDが変わった部品の対応は未検証です')
-    if not seen:
+    reused = [x for x in c if x.get('reused')]
+    if reused:
+        print(f'**古い名前が別の段に付け直されています（{len(reused)} 件）。古い名前の指示は、消えずに別の段に当たります**:', file=sys.stderr)
+        for x in reused:
+            print(f'  {x["before"]["name"]}: 前の値は、いま {x["after"]["name"]}', file=sys.stderr)
+    if not seen and not styles:
         print('**作り直しは見ていません**（どちらかの書き出しに key がありません。2026-11-03 以降の書き出し器で取り直す）')
     if rec:
         print(f'**作り直されたもの {len(rec)} 件**（名前は同じで key が変わった。使う側とのつながりが切れます）:',
               file=sys.stderr)
         for x in rec:
             print(f'  {x["name"]}', file=sys.stderr)
-    return 1 if refs or rec else 0
+    return 1 if refs or rec or reused else 0
 
 
 if __name__ == '__main__':
