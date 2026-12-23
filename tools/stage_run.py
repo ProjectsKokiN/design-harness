@@ -168,6 +168,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
@@ -609,7 +610,8 @@ class Progress:
         except OSError as e:
             self.bad.append(f'（途中経過のファイルを読めません: {type(e).__name__}）')
             return
-        plan, done, failed = {}, set(), set()
+        # 1つの段で同じ設定を2回回すと、同じ名前が2回並ぶ。名前の有無ではなく回数で突き合わせる
+        plan, done, failed = Counter(), Counter(), Counter()
         for line in lines:
             kind, tab, name = line.partition('\t')
             if not line.strip():
@@ -617,17 +619,17 @@ class Progress:
             if not tab or not name.strip() or kind not in ('plan', 'done', 'failed'):
                 self.bad.append(line.strip()[:200])
             elif kind == 'plan':
-                plan[name.strip()] = True
+                plan[name.strip()] += 1
             else:
-                (done if kind == 'done' else failed).add(name.strip())
+                (done if kind == 'done' else failed)[name.strip()] += 1
         if not (plan or done or failed):
             return
         self.used = True
-        self.bad += [f'（予定に無い物を測ったと書いています: {n[:160]}）' for n in sorted((done | failed) - set(plan))]
-        measured = (done | failed) & set(plan)
-        self.total, self.done = len(plan), len(measured)
+        self.bad += [f'（予定に無い物を測ったと書いています: {n[:160]}）' for n in sorted((set(done) | set(failed)) - set(plan))]
+        measured = {n: min(c, done[n] + failed[n]) for n, c in plan.items()}
+        self.total, self.done = sum(plan.values()), sum(measured.values())
         self.failed += [n for n in plan if n in failed and n not in self.failed]
-        self.left += [n for n in plan if n not in measured and n not in self.left]
+        self.left += [n for n in plan if measured[n] < plan[n] and n not in self.left]
 
     def record(self):
         return {'total': self.total, 'measured': self.done, 'failed': self.failed, 'left': self.left}
@@ -1197,6 +1199,11 @@ def _self_test_body():
         full = plan + ''.join(f'done\t画面{i}\n' for i in range(1, 5))
         rc, d, _ = told('全部測った', full)
         check(rc == 0 and d.get('status') == 'pass' and d['progress']['left'] == [], f'全部測った段が通らない: {rc} {d}')
+        rc, d, _ = told('同じ設定を2回・2回目が欠ける', full + plan + 'done\t画面1\n')
+        check(rc == 2 and d['progress']['total'] == 8 and d['progress']['measured'] == 5 and len(d['progress']['left']) == 3,
+              f'同じ名前の2回目の測り残しが、1回目に隠れた: {rc} {d}')
+        rc, d, _ = told('同じ設定を2回・全部測った', full + full)
+        check(rc == 0 and d['progress']['left'] == [], f'同じ設定を2回とも測った段が通らない: {rc} {d}')
         for nm, lines, part in (('束が欠けた', plan + 'done\t画面1\n', '4 件のうち 3 件を測っていません'),
                                 ('違反なのに 0', plan + full[len(plan):].replace('done\t画面2', 'failed\t画面2'), '終了コードは 0 なのに'),
                                 ('予定に無い', full + 'done\t画面9\n', '予定に無い物'), ('読めない', full + 'done 画面1\n', '読めない行')):
