@@ -167,6 +167,7 @@ const still = [                                   // [名前, 中身, 直値の�
   // 受けた側を通す分、JSX の属性でない渡し方は渡す側で見る
   ['配列から部品を作る', 'const A=({className})=> <i className={className}/>; const L=()=> [{className:"p-[16px]"}].map(A);', 0],
   ['中身の分からない props で作る', 'const A=(p)=> <div {...p}/>; const B=({o})=> React.createElement(A,o);', 0],
+  ['中の部品の、中身の分からない既定の props', 'import * as M from "./m"; M.A.defaultProps=make();', 0],
   ['中身の分からない既定の props', 'const A=(p)=> <div {...p}/>; A.defaultProps=make();', 0],
   ['bind で渡す', 'const A=(p)=> <div {...p}/>; const B=A.bind(null,{style:{padding:16}});', 0],
   // 部品を、渡す値を読み取れない形で使う（2026-12-23 の監査で通っていた形と、その隣）
@@ -236,6 +237,10 @@ const raw = [                                     // 読めるようになった
   ['cloneElement', 'const A=({children})=> React.cloneElement(children,{style:{padding:16}});', 1],
   ['部品を関数で呼ぶ', 'const A=(p)=> <div {...p}/>; const B=()=> A({style:{padding:16}});', 1],
   ['既定の props', 'const A=(p)=> <div {...p}/>; A.defaultProps={style:{padding:16}};', 1],
+  ['中の部品の既定の props', 'import * as M from "./m"; M.A.defaultProps={style:{padding:16}};', 1],
+  ['中の部品の既定の props を1つずつ', 'import * as M from "./m"; M.A.defaultProps.className="p-[16px]";', 1],
+  ['書き出した部品を呼ぶ', 'const B=(p)=> <div {...p}/>; exports.B=B; exports.B({style:{padding:16}});', 1],
+  ['module.exports の部品を呼ぶ', 'module.exports.B({style:{padding:16}});', 1],
   ['引用符の既定の props', 'const A=(p)=> <div {...p}/>; Object.assign(A,{"defaultProps":{style:{padding:16}}});', 1],
   ['既定の props を1つずつ', 'const A=(p)=> <div {...p}/>; A.defaultProps.className="p-[16px]";', 1],
   ['部品に渡す属性', 'const A=()=> <B className="p-[16px]" style={{padding:16}}/>;', 2],

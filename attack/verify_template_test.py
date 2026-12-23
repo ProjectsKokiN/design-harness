@@ -1143,6 +1143,15 @@ def main(argv=None):
             ck("画面の台帳 ===\n**見ていません**" in out, "台帳が無いのに、見ていないと言わない", out)
         (prj / "design" / "figma-freshness.json").write_text("{}", encoding="utf-8")
         plain = v.read_text(encoding="utf-8")
+        # 台帳があるのに # を外し忘れたら、見ていないと言うだけで終わらせない
+        for name, put in (("台帳のファイル", ("screen-ledger.json", "{}")), ("設定の宣言", ("figma-freshness.json", '{"screenLedger": "x.json"}'))):
+            keep = {p: p.read_bytes() if p.exists() else None for p in [prj / "design" / put[0]]}
+            (prj / "design" / put[0]).write_text(put[1], encoding="utf-8")
+            rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
+            ck(rc == 1 and "台帳の段が有効になっていません" in out, f"台帳があるのに段が無効（{name}）でも落ちない（rc={rc}）", out)
+            for p, was in keep.items():
+                p.unlink() if was is None else p.write_bytes(was)
+        (prj / "design" / "screen-ledger.json").write_text("{}", encoding="utf-8")
         on = re.sub(r'^# (step "画面の台帳.*\\\n)# (.*\\\n)# (.*\n)', r"\1\2\3", plain, flags=re.M)
         ck(on != plain, "雛形に、# を外せば動く台帳の段が無い")
         v.write_text(on, encoding="utf-8")
@@ -1155,7 +1164,8 @@ def main(argv=None):
            and "screen_ledger check --config design/screen-ledger.json" in lines, f"台帳の食い違いで落ちない（rc={rc}）", out)
         ck("figma_direct status --config design/figma-freshness.json" in lines and "写しの状態を読めませんでした" in out
            and lines.index("figma_direct status") < lines.index("screen_ledger check"), "写しが古いかもしれないことを、先に言わない", out)
-        ck("**見ていません**（台帳の段" not in out, "台帳の段が有効なのに、見ていないと言った", out)
+        ck("**見ていません**（台帳の段" not in out and "段が有効になっていません" not in out, "台帳の段が有効なのに、見ていないと言った", out)
+        (prj / "design" / "screen-ledger.json").unlink()
         (prj / "design" / "figma-freshness.json").unlink()
         v.write_text(plain, encoding="utf-8")
 

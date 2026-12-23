@@ -42,7 +42,7 @@
   ほかの道具は、lock のファイルが同じかだけを見ます
 - `data`: git に入れない元データ。手元の作業ツリーから複製します。**commit では決まらない物なので、
   ハッシュを記録に残します。**git に入っている物は書けません。中身が 0 件なら「無い」とみなします。`.env` の類は書けず、
-  フォルダの中にあっても写しません（鍵を写しに残さない。写さなかった物は名前を出します）
+  フォルダの中にあっても写しません（鍵を写しに残さない。写さなかった物は名前を出し、対象の表示に件数を付けます）
 - `beside`: 案件の隣に要るリポジトリ（レジストリなど）。同じ位置関係で写します。`run --commit` では隣の HEAD を写します
 
 足りない物は、**名前と直し方を並べて 2 で止まります。段は回しません。**ファイルが無い案件では submodule だけを
@@ -91,6 +91,10 @@ LOCKS = re.compile(r'(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lo
 #: 外側の検査が持っている値。写しの検査に渡すと、外側の控えや作業フォルダに書く
 OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
              'HARNESS_PORT', 'HARNESS_URL', 'HARNESS_CONFIG', 'CLAUDE_PROJECT_DIR')
+
+
+#: 写しの元の作業ツリーの場所。`figma_direct.py` が読む
+SOURCE_ENV = 'HARNESS_COPY_OF'
 
 
 class NotReady(Exception):
@@ -223,7 +227,7 @@ def fill_worktree(src, dst):
     here = {'GIT_DIR': str(dst / '.git'), 'GIT_WORK_TREE': str(src), 'GIT_INDEX_FILE': index}
     links = snap.gitlinks(src)
     git(src, 'update-index', '-z', '--index-info', stdin=listing, **here)
-    keys = [p for p in snap.names(git(src, 'ls-files', '-o', '--exclude-standard', '-z')) if any(is_secret(x) for x in Path(p).parts)]
+    keys = [p for p in snap.names(git(src, 'ls-files', '-o', '--exclude-standard', '-z')) if secret_path(p)]
     if keys:
         say(f'注意: git に入っていない鍵のファイルは写していません: {"、".join(keys[:5])}')
     skip = [f':(exclude,literal,top){p}' for p in [*links, *keys]]
@@ -243,6 +247,7 @@ def fill_worktree(src, dst):
     git(dst, 'checkout-index', '-a', '-f', '-q', GIT_INDEX_FILE=index)
     os.unlink(index)
     git(dst, 'update-index', '-q', '--refresh', ok=(0, 1))
+    return keys
 
 
 def submodule_sources(roots, rel, name):
@@ -340,8 +345,8 @@ def filled(path):
 
 #: 中身とは数えないファイル
 CLUTTER = {'.DS_Store', 'Thumbs.db', 'desktop.ini', '.gitkeep', '.keep'}
-SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|p12|pfx|jks|keystore))$')
-SAMPLE = re.compile(r'\.(?:example|sample|template|dist)$')
+SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]?account.*\.json|.*\.(?:pem|p8|p12|pfx|key|jks|keystore))$', re.I)
+SAMPLE = re.compile(r'\.(?:example|sample|template|dist)(?:\.json)?$', re.I)
 
 
 def is_secret(name):
@@ -349,20 +354,29 @@ def is_secret(name):
     return bool(SECRET.match(name)) and not SAMPLE.search(name)
 
 
+def secret_path(rel):
+    """鍵のファイルか、鍵を入れる隠しフォルダ（`.credentials/` など）の中か。
+
+    **`credentials/` のような、ふつうの名前のフォルダは鍵とみなさない。**`src/credentials/index.ts` が検査から抜ける。
+    """
+    *folders, name = Path(rel).parts
+    return is_secret(name) or any(f.startswith('.') and is_secret(f) for f in folders)
+
+
 def data_state(path):
     """元データの中身。`{相対パス: ハッシュ}`。鍵のファイルと、中身と数えない物は除く。"""
     return {k: v for k, v in snap.files_state(path).items()
-            if k == '.' or not (Path(k).name in CLUTTER or any(is_secret(x) for x in Path(k).parts))}
+            if k == '.' or not (Path(k).name in CLUTTER or secret_path(k))}
 
 
 def drop_secrets(path):
     """写した元データの中の、鍵のファイルを消す。消した物の相対パスを返す。"""
     found = []
     for base, dirs, files in os.walk(path):
-        for name in [n for n in [*dirs, *files] if is_secret(n)]:
+        for name in [n for n in [*(d for d in dirs if d.startswith('.')), *files] if is_secret(n)]:
             drop(Path(base, name))
             found.append(Path(base, name).relative_to(path).as_posix())
-        dirs[:] = [d for d in dirs if not is_secret(d)]
+        dirs[:] = [d for d in dirs if not (d.startswith('.') and is_secret(d))]
     return sorted(found)
 
 
@@ -534,6 +548,7 @@ def add_data(rows, tree, roots, missing, record):
             else:
                 missing.append(f'元データ {rel} — 写している間に動き続けています（書き込みが止まってから回してください）')
                 continue
+            record.setdefault('secrets_left_out', []).extend(f'{rel}/{k}' for k in keys)
             if keys:
                 say(f'注意: 元データ {rel} の中の鍵のファイルは写していません: {"、".join(keys[:5])}')
         else:
@@ -560,7 +575,7 @@ def note_config(tree, config):
 def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False):
     """写しを `folder` の中に作る。(写しの場所, 中身, 記録) を返す。`commit` が None なら、いまの作業ツリー。"""
     tree = folder / root.name
-    missing = []
+    missing, left_out = [], []
     roots = worktrees(root)
     if commit is None:
         load_config(root / CONFIG)      # 書き間違いは、写す前に言う
@@ -572,7 +587,7 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
                 missing.append(f'submodule {rel} — 記録された版と違うか、中が書き換えられています'
                                '（写しには記録された版が入るので、そのままでは違う物を検査します。戻すか、ピンを git add してください）')
         set_head(root, tree, head)
-        fill_worktree(root, tree)
+        left_out += fill_worktree(root, tree)
     else:
         set_head(root, tree, commit)
         fill_commit(tree, commit)
@@ -582,7 +597,7 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
         say(f'この版には {CONFIG} がないので、いまの作業ツリーの宣言を使います。')
         config = load_config(root / CONFIG)
     note_config(tree, config)
-    record = {'dependencies': [], 'data': [], 'beside': {}}
+    record = {'dependencies': [], 'data': [], 'beside': {}, 'secrets_left_out': left_out}
     if config:
         for row in config['beside']:
             name = Path(row['path']).name
@@ -595,7 +610,7 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
             make_repo(src, folder / name)
             set_head(src, folder / name, head)
             if commit is None:
-                fill_worktree(src, folder / name)
+                left_out += [f'{name}/{k}' for k in fill_worktree(src, folder / name)]
             else:
                 fill_commit(folder / name, head)
                 if snap.is_dirty(snap.tree_state(src)):
@@ -676,6 +691,7 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
     env['PATH'] = os.pathsep.join(str(tree / Path(p).relative_to(root)) if p and Path(p).is_relative_to(root) else p
                                   for p in env.get('PATH', '').split(os.pathsep))
     env[stage_run.DEPTH_ENV] = str(stage_run.stage_depth() + 1)     # 中の段が、外側に強制終了される前に片づけ終えるように
+    env[SOURCE_ENV] = str(root)         # 作業ツリーごとの記録（直接読み取りの依頼）を、読むだけで引き継ぐため
     results = folder / 'results.jsonl'
     env['HARNESS_RESULT_FILE'] = str(results)
     code, stopped = 2, stop()
@@ -704,7 +720,8 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
     except SnapshotError as e:
         raise AfterRun(str(e)) from e
     record.update(command=command, exit_code=code, interrupted=stopped, changed_by_command=changed)
-    say(f'\n検査した対象: {record["label"]} ／ 終了コード {code}')
+    lack = len(record['secrets_left_out'])
+    say(f'\n検査した対象: {record["label"]}' + (f'（鍵とみなして写していないファイル {lack} 件を除く）' if lack else '') + f' ／ 終了コード {code}')
     if changed:
         say(f'  検査が、写しの中のファイルを変えています（{len(changed)} 件。元の作業ツリーは変わっていません）: '
             + '、'.join(changed[:5]))
@@ -905,6 +922,8 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
               and rec['dependencies'][0]['how'] == '手元から複製' and rec['submodules']['design/harness'], f'記録が足りない: {rec}')
         check(whole() == was, '元のリポジトリが変わっている')
         check(not list(spot.iterdir()), f'写しが残っている: {list(spot.iterdir())}')
+        rc, out, _ = sh(f'echo "$HARNESS_COPY_OF" > "{see}"')
+        check(rc == 0 and see.read_text(encoding='utf-8').strip() == str(prj.resolve()), f'写しの中の検査に、元の作業ツリーの場所を教えていない: {out}')
         # 終了コードはそのまま
         for want, script in ((1, 'exit 1'), (2, 'exit 2'), (7, 'exit 7'), (137, 'kill -9 $$')):
             rc, out, rec = sh(script)
@@ -976,15 +995,19 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
             check(rc == 2 and (prj / 'raw' / name).exists(), f'setup が、在る物（{name}）を消したか、揃ったと言った: {out}')
         shutil.rmtree(prj / 'raw')
         # 元データの中の鍵は写さず、名前を言う。見本は写す
-        for name in ('d.txt', '.env.local', 'sub/id_rsa', 'sub/.env.example', 'sub/k.txt'):
+        for name in ('d.txt', '.env.local', 'sub/id_rsa', 'sub/.env.example', 'sub/k.txt', 'sub/AuthKey_A.p8', 'sub/server.key',
+                     'sub/Service-Account-prod.json', 'sub/.credentials/a.txt', 'credentials/a.ts', 'sub/service-account.example.json'):
             put(prj / 'raw' / name, 'x\n')
         rc, out, rec = sh(f'cd raw && find . -type f | sort > "{see}"')
-        check(rc == 0 and see.read_text(encoding='utf-8').split() == ['./d.txt', './sub/.env.example', './sub/k.txt']
-              and '.env.local' in out and 'sub/id_rsa' in out and rec['data'][0]['files'] == 3, f'元データの鍵が写った: {out}')
+        check(rc == 0 and see.read_text(encoding='utf-8').split() == ['./credentials/a.ts', './d.txt', './sub/.env.example', './sub/k.txt', './sub/service-account.example.json']
+              and '.env.local' in out and rec['data'][0]['files'] == 5 and '写していないファイル 6 件を除く' in out
+              and {'raw/sub/id_rsa', 'raw/sub/AuthKey_A.p8', 'raw/sub/.credentials'} <= set(rec['secrets_left_out']), f'元データの鍵が写った: {out}')
         put(prj / '.env.mine', 'x\n')
-        rc, out, _ = sh('[ ! -e .env.mine ]', '--worktree')
-        check(rc == 0 and '.env.mine' in out, f'git に入っていない鍵が写った: {out}')
+        put(prj / 'src/credentials/index.ts', 'x\n')
+        rc, out, _ = sh('[ ! -e .env.mine ] && [ -f src/credentials/index.ts ]', '--worktree')
+        check(rc == 0 and '.env.mine' in out and '件を除く' in out, f'git に入っていない鍵が写ったか、鍵でないフォルダが抜けた: {out}')
         (prj / '.env.mine').unlink()
+        shutil.rmtree(prj / 'src/credentials')
         # 写しの外を指すリンク: 元データ・git・依存の中。元のファイルに書けてしまうので、回さない
         put(base / 'far.txt', 'far\n')
         for where, to in (('raw/link.txt', base / 'far.txt'), ('raw/new.txt', prj / 'none.txt'), ('web/node_modules/a/link.txt', prj / 'page.txt')):

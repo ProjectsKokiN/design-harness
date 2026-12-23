@@ -98,7 +98,7 @@ for (const id of REQ.ids) {
 }
 const LF = String.fromCharCode(10);
 if (REQ.mode === 'digest') {
-  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids))] : [id, null]) });
+  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids)), u.unread.length] : [id, null]) });
 }
 const frames = {};
 for (const [id, u] of Object.entries(units)) {

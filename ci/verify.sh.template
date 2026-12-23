@@ -730,12 +730,17 @@ step "鮮度（条件4: Figma 本体 → 書き出し。design/ の担当機の�
 
 # **画面の台帳**（#206・2026-12-23）。画面の ID ごとの所属（確定・未確定・退役の区画）と、残っている参照を照らす。
 # **台帳（design/screen-ledger.json）を作ったら、次の3行の頭の # を外します。**`if` で囲むと、台帳の無い案件で
-# 「この回に呼ばれなかった段」になって落ちるので、外す形にしています。
+# 「この回に呼ばれなかった段」になって落ちるので、外す形にしています。**台帳があるのに外し忘れていたら、下で落とします。**
 # step "画面の台帳（確定・退役の区画と、残っている参照）" \
 #   "$PY" "$HARNESS/tools/machine_scope.py" --config design/machine-scope.json --owns design/ -- \
 #   "$PY" "$HARNESS/tools/screen_ledger.py" check --config design/screen-ledger.json
-if ! grep -q '^step "画面の台帳' "$HARNESS_VERIFY_SELF"; then
+if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/screen_ledger[.]py" check'; then
   echo "=== 画面の台帳 ==="
+  if [ -f design/screen-ledger.json ] || grep -qs '"screenLedger"' "$FRESHNESS_CONFIG"; then
+    echo "**台帳（design/screen-ledger.json か、設定の screenLedger）があるのに、台帳の段が有効になっていません。**" \
+         "このファイルの「画面の台帳」の step の3行の頭の # を外してください。" >&2
+    echo "NG"; FAILED=1; printf '%s\t%s\n' "画面の台帳（段が有効になっていません）" 1 >> "$FAILED_LIST"
+  fi
   echo "**見ていません**（台帳の段を有効にしていません）。画面の移動・退役に、設定や依頼が追いついているかは分かりません。"
   echo
 fi
