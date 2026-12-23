@@ -143,19 +143,22 @@ def probe(tool: Path, mode: str):
 
 
 def targets(root=ROOT):
-    """自己試験を持つ道具の全部。**名前では外さない**（`_` で始まる部品も、自己試験を持てば同じ形で外を変えうる）。"""
+    """自己試験を持つ道具の全部。**名前では外さない**（`_` で始まる部品も、自己試験を持てば同じ形で外を変えうる）。
+
+    旗を読まず、直に起動すると自己試験を回す道具もあるので、関数の名前でも拾う（`_source_ext.py` など）。
+    """
     return [f for d in ("tools", "engine", "build") for f in sorted((root / d).glob("*.py"))
-            if "--self-test" in f.read_text(encoding="utf-8")]
+            if any(w in f.read_text(encoding="utf-8") for w in ("--self-test", "def self_test"))]
 
 
 def missed_names():
-    """対象の選び方が、名前で外していないか。外した名前を返す（足した道具が黙って対象から落ちるのを止める）。"""
+    """対象の選び方が、名前や書き方で外していないか。外した名前を返す（足した道具が黙って対象から落ちるのを止める）。"""
     with tempfile.TemporaryDirectory() as td:
-        want = {"_zz_new.py", "zz_new.py"}
+        want = {"_zz_new.py": "# --self-test\n", "zz_new.py": "# --self-test\n", "zz_direct.py": "def self_test():\n    pass\n"}
         (Path(td) / "tools").mkdir()
-        for n in want:
-            (Path(td) / "tools" / n).write_text("# --self-test\n", encoding="utf-8")
-        return sorted(want - {f.name for f in targets(Path(td))})
+        for n, text in want.items():
+            (Path(td) / "tools" / n).write_text(text, encoding="utf-8")
+        return sorted(set(want) - {f.name for f in targets(Path(td))})
 
 
 def main(argv=None):
@@ -165,7 +168,7 @@ def main(argv=None):
         return 2
     _gitenv.isolate()               # この試験自身が作るリポジトリも、外に向けない
     if missed_names():
-        print(f"NG: 自己試験を持つのに、名前で対象から外れる道具がある: {missed_names()}")
+        print(f"NG: 自己試験を持つのに、対象から外れる道具がある: {missed_names()}")
         return 1
     tools = [f for f in targets() if not argv or f.name in argv or f.stem in argv]
     if not tools or (not argv and len(tools) < 40):
