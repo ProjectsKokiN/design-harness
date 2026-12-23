@@ -72,6 +72,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 
 #: 何百個も並ぶ入れ物。これで探して1つ選ぶと、別の widget を拾う
 GENERIC_WIDGETS = {
@@ -766,7 +767,8 @@ def check_sabotage(config_path, base):
         try:
             out = subprocess.run(["git", "-C", str(base), "log", "-1",
                                   "--format=%cs", "--", path],
-                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                                 env=other_repo())
             changed = out.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             changed = ""

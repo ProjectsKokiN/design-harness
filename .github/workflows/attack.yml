@@ -66,6 +66,11 @@ jobs:
       - name: 自己試験が、外のリポジトリを変えないか（GIT_DIR を渡して全道具）
         run: python3 attack/selftest_git_env_test.py
 
+      # 同じ変数があると、**submodule や隣のクローンを見る検査も、案件のほうを読む**（`-C` を付けても向きが変わる）。
+      # 中身の合っているハーネスを「違うコミット」と言い、worktree からの push を止めていた（2026-12-23）
+      - name: 別のリポジトリを見る検査が、案件のほうを読まないか（GIT_DIR を渡して・本物の push でも）
+        run: python3 attack/other_repo_git_env_test.py
+
       # **self-test があっても、その経路を試していなければ壊しても気づかない。**
       # 各道具の「落とす」帰り道を1本ずつ潰して self-test が赤くなるかを見る
       # （2026-09-05 実測: 185本のうち 88本＝47% が素通りだった）。

@@ -76,7 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
-from _gitenv import without_git
+from _gitenv import other_repo, without_git
 
 HERE = Path(__file__).resolve().parent
 STEP_RX = re.compile(r'^\s*(?:step|note)\s+"([^"]+)"\s+(.*)$')
@@ -1364,13 +1364,14 @@ def resolve_prepush(root, given):
     # `root` からの相対として繋いでいたため、案件がリポジトリの直下に無いと
     # （QnD は `site/design/harness/verify.sh`）`site/design/.githooks/pre-push`
     # という**存在しない場所**を見て「フックがありません」と出ていました。
+    # **`GIT_DIR` があると、git は渡した場所をそのまま根と答えます**（2026-12-23）。根を探す git には渡しません
     top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", env=other_repo())
     base = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() \
         else Path(root)
 
     r = subprocess.run(["git", "-C", str(root), "config", "core.hooksPath"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=other_repo())
     hp = r.stdout.strip() if r.returncode == 0 else ""
     if hp:
         d = Path(hp)

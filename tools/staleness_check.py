@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 
 DATE_KEYS = ("updatedAt", "syncedAt", "verifiedAt", "extractedAt", "fetchedAt")
 
@@ -74,6 +75,7 @@ def git_date(path):
         out = subprocess.run(
             ["git", "log", "-1", "--format=%cI", "--", path.name],
             capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=path.parent, check=True,
+            env=other_repo(),           # `GIT_DIR` があると、ファイルの場所をリポジトリの根と読み違える
         ).stdout.strip()
     except (subprocess.CalledProcessError, OSError):
         return None

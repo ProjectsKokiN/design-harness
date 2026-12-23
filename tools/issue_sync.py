@@ -67,6 +67,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 from _submodules import is_inside, submodule_paths
 
 MARK = "harness-finding"
@@ -195,7 +196,7 @@ def target_repo(fi, default=None):
     if not (d / ".git").exists():
         return default
     r = subprocess.run(["git", "-C", str(d), "remote", "get-url", "origin"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=other_repo())
     if r.returncode != 0:
         return default
     m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", r.stdout.strip())

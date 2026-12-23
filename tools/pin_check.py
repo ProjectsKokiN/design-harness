@@ -52,6 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 
 #: 遅れの上限。超えたら注意を出す（落とさない）
 DEFAULT_MAX_BEHIND = 10
@@ -65,7 +66,9 @@ TOOL_RX = re.compile(r"tools/([a-z_][a-z0-9_]*\.py)")
 
 
 def run(cmd, cwd=None):
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
+    # **見るのは submodule の中だけ。**git がフックに渡した場所の変数を外さないと、案件の HEAD を読む
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd,
+                          env=other_repo())
 
 
 def default_ref(sub):

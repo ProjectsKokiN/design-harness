@@ -66,6 +66,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 
 #: パスらしい文字列。拡張子つきの相対パスだけを拾う（コマンド名や URL は拾わない）。
 #: **拡張子の後ろにもう1つ続くときは、そこまで取る**（2026-09-06・Windows が報告）。
@@ -132,7 +133,8 @@ def _git_root(start):
     d = start if start.is_dir() else start.parent
     try:
         out = subprocess.run(["git", "-C", str(d), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                             env=other_repo())  # `GIT_DIR` があると、渡した場所をそのまま根と答える
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(out.stdout.strip()) if out.returncode == 0 else None

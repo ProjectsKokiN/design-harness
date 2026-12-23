@@ -60,19 +60,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from _gitenv import other_repo
 
 
-def run(*args, cwd=None):
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
+def run(*args, cwd=None, other=False):
+    """`other=True` は、案件とは別のリポジトリ（隣のクローン・submodule）を見るとき。
+
+    git がフックに渡した場所の変数を外す。外さないと、`cwd` を変えても案件のリポジトリを読む（2026-12-23）。
+    """
+    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd,
+                          env=other_repo() if other else None)
 
 
-def default_ref(cwd):
+def default_ref(cwd, other=False):
     """上流の既定ブランチ。**main を決め打ちしない。**"""
-    r = run("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=cwd)
+    r = run("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=cwd, other=other)
     if r.returncode == 0 and r.stdout.strip():
         return r.stdout.strip()
     for name in ("origin/main", "origin/master"):
-        if run("rev-parse", "--verify", "-q", name, cwd=cwd).returncode == 0:
+        if run("rev-parse", "--verify", "-q", name, cwd=cwd, other=other).returncode == 0:
             return name
     return None
 
@@ -138,10 +144,10 @@ def check_registry(path):
     p = _from_shell(path)
     if not (p / ".git").exists():
         return [f"  レジストリが git リポジトリではありません: {p}"]
-    ref = default_ref(p)
+    ref = default_ref(p, other=True)
     if ref is None:
         return [f"  レジストリの既定ブランチが分かりません: {p}"]
-    cur = run("rev-parse", "--abbrev-ref", "HEAD", cwd=p).stdout.strip()
+    cur = run("rev-parse", "--abbrev-ref", "HEAD", cwd=p, other=True).stdout.strip()
     want = ref.split("/", 1)[1]
     errs = []
     if cur != want:
@@ -149,13 +155,13 @@ def check_registry(path):
                     f"    この機体だけが新しいデータを持ち、"
                     f"**他のどの機体で取っても古いまま**です。\n"
                     f"    2日間、1台でしか通らない状態をつくった形です。")
-    dirty = run("status", "--porcelain", cwd=p).stdout.strip()
+    dirty = run("status", "--porcelain", cwd=p, other=True).stdout.strip()
     if dirty:
         n = len(dirty.splitlines())
         errs.append(f"  **レジストリに未コミットが {n} 件あります**: {p}\n"
                     f"    その変更はこの機体にしかありません。\n"
                     + "\n".join(f"      {l}" for l in dirty.splitlines()[:6]))
-    ahead = run("rev-list", "--count", f"{ref}..HEAD", cwd=p).stdout.strip()
+    ahead = run("rev-list", "--count", f"{ref}..HEAD", cwd=p, other=True).stdout.strip()
     if ahead.isdigit() and int(ahead) > 0:
         errs.append(f"  **レジストリが {ahead} コミット先に居ます**（push 前）: {p}\n"
                     f"    push するまで他の機体には届きません。")
@@ -165,7 +171,7 @@ def check_registry(path):
     # **別の段（`rules_selftest`）が「確かめられない」で落ちて**いました。
     # 原因はレジストリなのに、症状は2段離れたところに出ます。
     # `git fetch` はしません（手元の `origin/main` で見ます）。
-    behind = run("rev-list", "--count", f"HEAD..{ref}", cwd=p).stdout.strip()
+    behind = run("rev-list", "--count", f"HEAD..{ref}", cwd=p, other=True).stdout.strip()
     if behind.isdigit() and int(behind) > 0:
         errs.append(f"  **レジストリが {behind} コミット遅れています**: {p}\n"
                     f"    古いデザインの書き出しを読んでいます。\n"
@@ -211,7 +217,7 @@ def check_submodules(root):
             errs.append(f"  **submodule が取得されていません**: {path}\n"
                         f"    `git submodule update --init` を打つまで中身がありません。")
             continue
-        dirty = run("status", "--porcelain", cwd=sub).stdout.strip()
+        dirty = run("status", "--porcelain", cwd=sub, other=True).stdout.strip()
         if dirty:
             n = len(dirty.splitlines())
             errs.append(
@@ -379,7 +385,7 @@ def main(argv=None):
 
     root = args.root.resolve()
     if not (root / ".git").exists():
-        r = run("rev-parse", "--show-toplevel", cwd=root)
+        r = run("rev-parse", "--show-toplevel", cwd=root, other=True)
         if r.returncode != 0:
             print(f"git リポジトリではありません: {root}", file=sys.stderr)
             return 2
