@@ -61,9 +61,7 @@ async function collect({lines, selected, ignore}) {
       if (cs.boxShadow === 'none' && !el.matches('[role=checkbox], [role=radio], [role=switch]')) unsure.push(`枠 ${H.desc(el)}: 部品そのものに枠線も塗りもありません（外側の要素が描いているなら、lines に書いてください）`);
       continue;
     }
-    const back = outside(el);
-    if (back.unsure) { unsure.push(`枠 ${H.desc(el)}: 背景が絵かグラデーションです`); continue; }
-    put('枠', el, fill[3] > 0 ? [...line, fill] : line, [back]);
+    put('枠', el, fill[3] > 0 ? [...line, fill] : line, [outside(el)]);
   }
   // 飾りの線（数だけ）と、lines に書いた線
   const wanted = new Set(lines.flatMap(s => [...document.querySelectorAll(s)]));
