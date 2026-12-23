@@ -87,7 +87,8 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
     // 照らしていない枠は、名前と ID で。承認した実測で照らしたことは、理由・日・言葉つきで（6回目の監査）
     for (const say of ['照らしていない枠 3 件 — 束（g10:800）', '中の枠を照らせない部品 1 件', '承認した実測（本番）と照らしました — この窓は Figma に無い（2026-12-01 承認「この形でよいです」）'])
       assert.ok(good.notes.some(n => n.includes(say)), `${say}: ${JSON.stringify(good.notes)}`);
-    assert.ok(!good.notes.some(n => n.includes('Figma の参照が1つもありません')));
+    assert.equal(good.warnings, undefined);
+    assert.ok(good.notes.some(n => n.includes('画面の外枠の高さは照らしていません')), JSON.stringify(good.notes));
     assert.equal(good.tolerance, 2);
     assert.deepEqual([good.frames, good.plan.total, good.plan.left], [{total: 12, excluded: 11}, 1, []]);
     assert.deepEqual(bad(await run('/near')), []);
@@ -121,7 +122,8 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
     // 許す差を広げるには理由が要り、結果にも出る
     const wide = await run('/moved', c => { c.tolerance = 10; c.toleranceWhy = '実データの端数'; });
     assert.deepEqual([bad(wide), wide.tolerance], [[], 10]);
-    assert.ok(wide.notes.some(n => n.includes('10px に広げています — 実データの端数')));
+    assert.match(wide.warnings[0], /2px より広い 10px にしています\*\* — 実データの端数。2px なら違反になる寸法は [1-9]/);
+    assert.ok(wide.warnings.length > 1 && Object.keys(wide)[0] === 'warnings', JSON.stringify(wide.warnings));
     // 全部の寸法を除いた枠は、照らした数に入れない。1つも照らしていない部位は、確かめられなかった
     const all = ['x', 'y', 'w', 'h'], off = node => ({node, dims: all, why: 'x'});
     const most = await run('/', (c, p) => { p[0].skip = [off('r10:800')]; });
@@ -180,7 +182,7 @@ test('外枠の無い窓・押して開く窓を照らし、承認の実測を�
     only.screens[0].parts = [{name: '窓', reference: '実測', state: '窓', origin: 'panel', nodes: {panel: '#panel'}}];
     const alone = await check(only, dir);
     assert.deepEqual(bad(alone), []);
-    assert.ok(alone.notes.some(n => n.includes('Figma の参照が1つもありません')), JSON.stringify(alone.notes));
+    assert.ok(alone.warnings.some(n => n.includes('Figma の参照が1つもありません')), JSON.stringify(alone.warnings));
     // 隠れた枠の大きさが空でも照らせる。見えている枠が読めなければ、違反ではなく確かめられなかった
     const holey = vis => put('modal.json', {frames: {M: {...modal.frames.M, rows: [...modal.frames.M.rows, `1|Guide|FRAME|||0|0${vis}`], ids: ['M', 'K', 'G']}}});
     holey('|vis=0');
@@ -223,7 +225,7 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
     const sha = put('approved.json', approved);
     const edits = [
       [c => { c.references.本番.sha256 = 'a'.repeat(64); }, /ハッシュと違います/], [c => { delete c.references.本番.sha256; }, /ハッシュ（sha256/], [c => { delete c.references.本番.why; }, /理由（why）/],
-      [c => { delete c.references.本番.approvedAt; }, /承認した日/], [c => { c.references.本番.approvedAt = '2026-02-30'; }, /承認した日/], [c => { c.references.本番.approvedWords = ' '; }, /本人の言葉/],
+      [c => { delete c.references.本番.approvedAt; }, /承認した日/], [c => { c.references.本番.approvedAt = '2026-02-30'; }, /承認した日/], [c => { c.references.本番.approvedAt = '2099-01-01'; }, /承認した日/], [c => { c.references.本番.approvedWords = ' '; }, /本人の言葉/],
       [c => { c.tolerance = 3; }, /toleranceWhy/],
       [c => { c.references.figma.kind = 'x'; }, /kind は/], [c => { c.references.figma.file = 'none.json'; }, /読めません/], [c => { c.references.figma.file = 'approved.json'; }, /frames/],
       [c => { c.references = {}; }, /references/], [c => { c.screens.push(c.screens[0]); }, /重なって/], [c => { delete c.screens[0].viewport; }, /viewport/], [c => { c.screens[0].parts = []; }, /parts/],

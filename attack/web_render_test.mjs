@@ -202,6 +202,8 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
       assert.equal(checked.length, 2, say);
       // WebKit は、行からはみ出た字を中身の高さに入れないので、行の高さの型は Chromium だけに出る
       for (const r of checked) assert.deepEqual(r.passed, {...(browser === 'chromium' ? {'行の高さによる縦のはみ出し': 1} : {}), '何も塗っていない物の下': 2, '押せない薄い飾りの下': 1, 'スクロール枠の外': 1, 'hover・focus で出る物': 3}, say);
+      // 件数だけでなく、名前も出る
+      for (const r of checked) for (const [k, n] of Object.entries(r.passed)) assert.ok(r.passedNames[k].length >= 1 && r.passedNames[k].length <= n, say);
     });
   });
 });
@@ -241,6 +243,76 @@ test('字の重なり・枠線・影・疑似要素の字は、塗っている�
         if (name in bad) assert.equal(hits.filter(r => r.check === 'occluded' && r.target === '#t').length, 2, say);
         else assert.ok(!hits.some(r => r.check === 'occluded') && (name === '枠に切られた字' || !hits.some(r => r.check !== 'spill')), say);
       }
+    });
+  });
+});
+
+test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を見分け、よく似た正しい画面は通す（#233 の再監査）', {timeout: 240000}, async () => {
+  const box = (more, text = '選ぶ欄の長い文字の列', css = '') => `<div class="box" style="width:300px;height:40px;${css}"><p id="t" style="white-space:nowrap;display:inline-block">${text}</p>${more}</div>`;
+  const svg = (left, inner, css = '') => `<svg style="position:absolute;left:${left}px;top:0;${css}" width="24" height="24" viewBox="0 0 24 24">${inner}</svg>`;
+  const arrow = '<path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/>', glass = '<circle cx="11" cy="11" r="7" fill="none" stroke="#000" stroke-width="2"/><path d="M16 16l5 5" stroke="#000" stroke-width="2"/>';
+  const list = (css, n = 3, first = '') => `<div style="overflow-y:auto;${css}"><p id="t" style="${first}">一覧の一行目の文</p>${'<p>続きの行の文</p>'.repeat(n)}</div>`;
+  const shadow = (inner, mode = 'open') => box('<x-b class="cover"></x-b>') + `<script>customElements.define('x-b', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: '${mode}'}).innerHTML = '${inner}'; } })</script>`;
+  const bad = {
+    '矢印が字の真ん中': ['occluded', box(svg(68, arrow))], '矢印が字の端': ['occluded', box(svg(110, arrow))], '拡大鏡が字の上': ['occluded', box(svg(60, glass))],
+    '塗った絵': ['occluded', box(svg(60, '<rect width="24" height="24" fill="#fff"/>'))], '使い回しの絵': ['occluded', box(svg(60, `<defs><g id="a">${arrow}</g></defs><use href="#a"/>`))],
+    '内側に引いた線': ['occluded', box('<div class="cover" style="outline:20px solid #000;outline-offset:-20px"></div>')],
+    '高さ0の枠': ['occluded', `<div style="display:flex;flex-direction:column;height:60px">${list('flex:1 1 0;min-height:0')}<p style="flex:none;height:60px">合計の表示</p></div>`], '高さ10pxの枠': ['occluded', list('height:10px')],
+    '幅0の枠': ['occluded', '<div style="display:flex;width:300px"><div style="flex:1 1 0;min-width:0;overflow:auto;white-space:nowrap"><p id="t">表の文字の列です</p></div><div style="flex:none;width:300px">右の列の文字</div></div>'],
+    '届かない上': ['occluded', '<p>見出し</p><p>見出し</p>' + list('height:48px', 3, 'margin-top:-24px')], '中央そろえの高い窓': ['occluded', `<p>見出し</p><p>見出し</p><p>見出し</p><div style="height:100px;overflow:auto;display:flex;align-items:center"><div style="flex:none"><p id="t">窓の題</p>${'<p>本文</p>'.repeat(6)}</div></div>`],
+    '中の枠は動くが外で届かない': ['occluded', `<div style="height:10px;overflow:auto">${list('height:48px')}</div>`],
+    '低い行': ['spill', '<p id="t" style="width:160px;line-height:8px">長い文章が三行に折り返して自分の行どうしが重なる文章です</p>'], '単位の書き間違い': ['spill', '<p id="t" style="width:160px;line-height:1.6px;margin:20px 0">長い文章が三行に折り返して自分の行どうしが重なる文章です</p>'],
+    '低い行の中のリンク': ['spill', '<p id="t" style="width:160px;line-height:8px"><a href="#">長い文章が三行に折り返して</a><b>自分の行どうしが重なる文章です</b></p>'],
+    '影の中の箱': ['occluded', shadow('<div style="height:40px;background:#fff"></div>')], '影の中の字': ['occluded', shadow('<span style="font:16px/24px sans-serif">上に乗る文字の列です</span>')],
+    '影の中の短い字': ['occluded', shadow('<span style="font:16px/24px sans-serif">値段</span>')], '縮小した枠': ['occluded', `<div style="transform:scale(.5);transform-origin:0 0">${list('height:12px;font-size:32px;line-height:1')}</div>`],
+    '親の背景の後ろ': ['occluded', '<div style="position:relative;z-index:0"><div style="background:#fff;height:40px"><p id="t" style="position:relative;z-index:-1">後ろの文字</p></div></div>'],
+    '画面全体の hover': ['hidden', '<style>#t{opacity:0} body:hover #t{opacity:1}</style><p id="t">本文</p>'],
+  };
+  const good = {
+    '字の右の矢印': box(svg(200, arrow)), '矢印の空いた所だけが重なる': box(svg(60, '<path d="M6 21l6 2 6-2" fill="none" stroke="#000"/>')), '透明な絵': box(svg(60, '<rect width="24" height="24" fill="transparent"/>')),
+    '透明な塗りと、字の外の線': box(svg(60, '<rect width="24" height="24" fill="#0000" stroke="#000" transform="translate(0 0)" stroke-width="0"/>')), '字の下に引いた絵の背景': `<div class="box">${svg(0, '<rect width="24" height="24" fill="#eee"/>')}<p id="t" style="position:relative">上の字</p></div>`,
+    '図の細い目盛り線': box('<svg style="position:absolute;left:0;top:0" width="300" height="40"><path d="M0 1H300" stroke="#ccc"/><path d="M0 38H300" stroke="#ccc"/></svg>'), 'ボタンの中の絵': '<button style="display:flex;align-items:center;gap:4px"><span id="t">開く</span><svg width="24" height="24" viewBox="0 0 24 24">' + arrow + '</svg></button>',
+    '選んだ印の線': box('<div class="cover" style="outline:2px solid #000;outline-offset:-2px"></div>'),
+    'ふつうの一覧': list('height:48px') + '<p>下の文</p>', '1行だけ見える一覧': list('height:24px') + '<p>下の文</p>', '下から並ぶ会話': '<div style="height:48px;overflow-y:auto;display:flex;flex-direction:column-reverse"><p>三</p><p>二</p><p id="t">一</p></div><p>下の文</p>',
+    '右から左の表': '<div dir="rtl" style="width:120px;overflow-x:auto;white-space:nowrap"><p id="t" style="width:max-content">とても長い表の見出しの文字が続いています</p></div>', '横に長い表': '<div style="width:120px;overflow-x:auto"><div style="display:flex;width:max-content"><p>一列目の字の列</p><p>二列目の字の列</p><p id="t">三列目の字の列</p></div></div><p>下</p>',
+    '二重の枠': `<div style="height:60px;overflow:auto"><p>上</p><p>上</p><p>上</p>${list('height:48px')}</div><p>下</p>`,
+    '詰めた見出し': '<p id="t" style="width:160px;font-size:32px;line-height:29px">見出しの大きな字</p>', '行数で切った文': '<p id="t" style="width:160px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">長い文章が何行にも折り返して、二行で切れて点々が付く文章です。まだまだ続きます</p>',
+    '上付きと読み仮名': '<p id="t" style="width:200px">面積は 10m<sup>2</sup> で<ruby>漢字<rt>かんじ</rt></ruby>の読み仮名が付いた文です</p>',
+    '縮小したふつうの枠': `<div style="transform:scale(.5);transform-origin:0 0">${list('height:60px')}</div>`, '影の中の閉じた字': shadow('<details><summary></summary>閉じた中の字</details>').replace('class="cover"', 'style="position:absolute;left:0;top:0;width:200px;opacity:0"'),
+    '影の中は別の所': shadow('<div style="position:absolute;left:250px;width:9px;height:9px;background:#000"></div>'), '透明な親の後ろ': '<div style="position:relative;z-index:0"><div style="height:40px"><p id="t" style="position:relative;z-index:-1">後ろの文字</p></div></div>',
+    '札の hover': '<style>#t{opacity:0} .card:hover #t{opacity:1}</style><div class="card" style="height:60px">札<p id="t">説明</p></div>',
+  };
+  const names = [...Object.keys(bad), ...Object.keys(good)], html = n => bad[n]?.[1] ?? good[n];
+  await serve(Object.fromEntries(names.map((n, i) => ['/' + i, html(n)])), async url => {
+    each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
+      for (const name of names) {
+        const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
+        assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
+        if (bad[name]) assert.equal(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, true, say);
+        else assert.deepEqual(hits, [], say);
+      }
+    });
+  });
+  // 読めなければならない要素: 行の一部を覆う帯・ぼかし・薄い字
+  const line = (more, css = '') => `<div style="position:relative;width:780px"><p id="s" style="white-space:nowrap;${css}">${'出典の長い行の文字'.repeat(5)}</p>${more}</div>`, strip = (l, w) => `<div style="position:absolute;left:${l}%;top:0;width:${w}%;height:24px;background:#fff"></div>`;
+  const lost = {'帯 5-22%': line(strip(5, 17)), '帯 49-67%': line(strip(49, 18)), '帯 30-34%': line(strip(30, 4)), 'ぼかし': line('', 'filter:blur(4px)'), '薄い字': line('', 'opacity:.08'), '薄い色': line('', 'color:rgba(0,0,0,.07)')}, fine = {'ふつう': line(''), '少し薄い': line('', 'opacity:.6'), '帯は字の外': line(strip(96, 4))};
+  const all = {...lost, ...fine};
+  await serve(Object.fromEntries(Object.keys(all).map((n, i) => ['/' + i, all[n]])), async url => {
+    each(await check({...common, jobs: 4, pages: Object.keys(all).map((name, i) => ({name, url: `${url}/${i}`, viewports: two, visible: [{selector: '#s', at: 'load'}]}))}), (rows, browser) => {
+      for (const name of Object.keys(all)) assert.equal(rows.some(r => r.name === name && r.check === 'unseen'), name in lost, `${browser} ${name} ${JSON.stringify(rows.filter(r => r.name === name))}`);
+    });
+  });
+});
+
+test('真っ白な画面は合格にせず、見ていない字を名前で出す', {timeout: 60000}, async () => {
+  const pages = {白: '', 隠れた画面: '<main style="display:none"><p>本文</p></main>', 枠の奥: '<p>上</p><div style="height:100px;overflow:auto"><div style="height:3000px"></div><p id="low">下</p></div>', 画面の下: '<p>上</p><div style="height:3000px"></div><p>下</p>', 絵だけ: '<svg width="50" height="50"><rect width="50" height="50"/></svg>'}, names = Object.keys(pages);
+  await serve(Object.fromEntries(names.map((n, i) => ['/' + i, pages[n]])), async url => {
+    each(await check({...common, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), rows => {
+      const of = n => rows.filter(r => r.name === n);
+      for (const n of ['白', '隠れた画面']) assert.ok(of(n).length === 2 && of(n).every(r => r.status === 'unverified' && /0件/.test(r.why)), JSON.stringify(of(n)));
+      for (const r of of('枠の奥')) assert.deepEqual([r.status, r.texts], ['checked', {seen: 1, notSeen: 1, names: ['#low']}]);
+      for (const r of of('画面の下')) assert.deepEqual([r.status, r.texts], ['checked', {seen: 2, notSeen: 0, names: []}]);
+      for (const r of of('絵だけ')) assert.equal(r.status, 'checked', JSON.stringify(r));
     });
   });
 });

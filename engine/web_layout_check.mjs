@@ -23,7 +23,7 @@ const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
 const TOLERANCE = 2;
 const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
 const filled = v => typeof v === 'string' && v.trim() !== '';
-const isDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
+const isDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v) && Date.parse(v) <= Date.now() + 864e5;
 const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ── 参照を読む ──
@@ -240,7 +240,7 @@ function expected(part, ref, s) {
   return {boxes, rootId};
 }
 
-function compare(part, ref, s, got, tolerance) {
+function compare(part, ref, s, got, tolerance, browser, wide) {
   const out = [], notes = [], want = expected(part, ref, s);
   const target = id => `${part.name} ${want.boxes?.get(id)?.name ? `${want.boxes.get(id).name}（${id}）` : id}`;
   const fail = (id, detail) => out.push({check: 'layout', part: part.name, reference: ref.name, target: id === null ? part.name : target(id), detail});
@@ -274,6 +274,7 @@ function compare(part, ref, s, got, tolerance) {
       if (place && own && part.noFrame) continue;
       looked++;
       const w = b[d] - (place && !own ? from[d] : 0), v = g[d] - (place && !own ? here[d] : 0);
+      if (Math.abs(v - w) > TOLERANCE && Math.abs(v - w) <= tolerance) wide.push(`${browser}・${s.name}・${target(id)}: ${JA[d]} ${v.toFixed(1)}（参照 ${w.toFixed(1)}）`);
       if (Math.abs(v - w) > tolerance) off.push(`${JA[d]} ${v.toFixed(1)}（参照 ${w.toFixed(1)}）`);
     }
     if (looked) compared++;
@@ -282,6 +283,7 @@ function compare(part, ref, s, got, tolerance) {
   // 参照の枠のうち、対応を書いていない物。落とさないが、名前と ID を必ず出す。画面の外枠は、幅を viewport と照らしてあるので入れない
   const shown = [...want.boxes].filter(([, b]) => !b.hidden);
   const unmapped = shown.filter(([id]) => !part.nodes[id] && (id !== want.rootId || part.noFrame)).map(([id, b]) => b.name ? `${b.name}（${id}）` : id);
+  if (want.rootId && !part.noFrame && !part.nodes[want.rootId]) notes.push(`${s.name}・${part.name}: 画面の外枠の高さは照らしていません — 参照 ${want.boxes.get(want.rootId).h}（幅だけを、画面の幅と照らしました）`);
   const closed = shown.filter(([, b]) => b.type === 'INSTANCE').length;
   if (unmapped.length) notes.push(`${s.name}・${part.name}: 照らしていない枠 ${unmapped.length} 件 — ${unmapped.join('、')}`);
   if (closed) notes.push(`${s.name}・${part.name}: 中の枠を照らせない部品 ${closed} 件（部品の中は、書き出しに入りません）`);
@@ -294,8 +296,7 @@ export async function check(config, base = '.') {
   for (const [name, ref] of Object.entries(config.references)) refs[name] = await loadReference(name, ref, base);
   const cover = await coverage(config, refs, base);
   const browsers = pickBrowsers(config, ['chromium']), tolerance = config.tolerance ?? TOLERANCE, notes = [...cover.notes];
-  if (tolerance > TOLERANCE) notes.push(`許す差を ${tolerance}px に広げています — ${config.toleranceWhy}`);
-  if (!Object.values(refs).some(r => r.kind === 'figma')) notes.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
+  const wide = [];
   const plan = named(browsers.flatMap(browser => config.screens.map(s => ({browser, s, label: `${s.viewport.width}x${s.viewport.height} ${s.name}`}))));
   const run = await runPlan(config, plan, async (browser, {browser: name, s}, rows) => {
     const where = {browser: name, name: s.name, url: s.url, viewport: `${s.viewport.width}x${s.viewport.height}`};
@@ -307,7 +308,7 @@ export async function check(config, base = '.') {
       for (const p of s.parts) {
         const got = await steady(page, p.nodes, config.settleMs ?? 5000);
         if (!got) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」の枠が動き続けていて、測れません`}); return; }
-        const r = compare(p, refs[p.reference], s, got, tolerance);
+        const r = compare(p, refs[p.reference], s, got, tolerance, name, wide);
         if (r.unread) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」: ${r.unread}`}); return; }
         notes.push(...r.notes);
         for (const f of r.out) rows.push({...where, status: 'failed', ...f});
@@ -318,7 +319,10 @@ export async function check(config, base = '.') {
     } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: s.url, detail: String(e)}); }
     finally { await context.close(); }
   });
-  return {results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
+  // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）
+  const warnings = tolerance > TOLERANCE ? [`**許す差を、決まりの ${TOLERANCE}px より広い ${tolerance}px にしています** — ${config.toleranceWhy}。${TOLERANCE}px なら違反になる寸法は ${wide.length} 件です`, ...wide] : [];
+  if (!Object.values(refs).some(r => r.kind === 'figma')) warnings.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
+  return {...(warnings.length ? {warnings} : {}), results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
     `見たブラウザは ${browsers.join('・')} だけです。色・書体・文字の折り返しは見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
