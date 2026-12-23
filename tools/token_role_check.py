@@ -130,6 +130,14 @@ def role_usage(variables):
     return table, sorted(from_names)
 
 
+def _css(name):
+    """CSS の変数名。**記号だけの名前など、CSS の名前にできない物で全体を止めない**（コードのどの変数にも当たらない印にする）。"""
+    try:
+        return css_name(name)
+    except ValueError:
+        return f"（CSS の変数名にできない名前: {name}）"
+
+
 def _rows_pairs(rows, pairs, comp_open):
     """1つの行の束から組を集める。部品を置いた行では、部品の中の「上に面の無い文字」を、
     置いた場所の面と組にする。返り値は、この束の中で上に面の無かった文字。"""
@@ -146,15 +154,15 @@ def _rows_pairs(rows, pairs, comp_open):
         if cols[2] == "TEXT":
             if fill:
                 if surf:
-                    pairs.add((css_name(fill), css_name(surf)))
+                    pairs.add((_css(fill), _css(surf)))
                 else:
-                    open_texts.add(css_name(fill))
+                    open_texts.add(_css(fill))
             continue
         if cols[2] == "INSTANCE":
             of = next((c[3:] for c in cols if c.startswith("of=")), "")
             for t in comp_open.get(of.split("/")[0], ()):
                 if surf or fill:
-                    pairs.add((t, css_name(fill or surf)))
+                    pairs.add((t, _css(fill or surf)))
         stack.append((depth, fill if fill and not fill.lower().startswith(("text/", "shape/", "stroke/", "effects/")) else None))
     return open_texts
 
@@ -210,7 +218,7 @@ def check(cfg_path):
     for name in variables:
         role = name.split("/")[0].strip().lower()
         if role in table:
-            by_css[css_name(name)] = role
+            by_css[_css(name)] = role
     css_files = []
     for pat in conf.get("css") or []:
         css_files += sorted(Path(x) for x in glob.glob(str(base / pat), recursive=True))
@@ -277,6 +285,9 @@ def check(cfg_path):
             + f"・宣言つき {waived} 件")
     if from_names:
         head += f"\n  **scopes が書き出しに無いので、役割の名前から用途を導きました**: {', '.join(from_names)}"
+    odd = sorted(n for n in variables if _css(n).startswith("（"))
+    if odd:
+        head += f"\n  **見ていない変数 {len(odd)} 件**（名前が記号だけで、CSS の変数名にできない）: {'・'.join(odd[:5])}"
     if used == 0:
         return 2, [head, "**役割の分かるトークンの使用が 0 件です。**0 件は「合っている」ではなく「見ていない」です"]
     if bad:
@@ -365,6 +376,16 @@ def self_test():
                 "border:1px solid var(--stroke-neutral-default)}\n")
         rc, out = run(good)
         ck(rc == 0, f"Figma どおりの使い方を落とした: {rc} {out}")
+        # 記号だけの名前の変数があっても、例外で落とさない
+        keep = [(root / "figma" / n, (root / "figma" / n).read_text(encoding="utf-8")) for n in ("variables.json", "frames.json")]
+        odd = json.loads(keep[0][1])
+        odd["collections"]["ColorSemantic"]["variables"].append({"name": "●", "type": "COLOR", "scopes": ["TEXT_FILL"]})
+        keep[0][0].write_text(json.dumps(odd), encoding="utf-8")
+        keep[1][0].write_text(keep[1][1].replace("fill=Text/Neutral/Default", 'fill=Text/Neutral/Default", "1|x|TEXT|1|1|0|0|fill=●'), encoding="utf-8")
+        rc, out = run(good)
+        ck(rc == 0 and any("●" in x for x in out), f"**記号だけの名前の変数で落ちたか、見ていないと言わない**: {rc} {out}")
+        for f, was in keep:
+            f.write_text(was, encoding="utf-8")
         rc, out = run(".a{background:var(--text-neutral-default)}\n")
         ck(rc == 1 and any("面に使っている" in x for x in out), f"**文字用の色を面に使ったのを通した**: {rc} {out}")
         rc, out = run(".a{box-shadow:inset 0 0 0 1px var(--stroke-neutral-default)}\n"

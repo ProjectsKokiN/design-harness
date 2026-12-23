@@ -9,10 +9,12 @@ const { unitsOf, auditUnits, auditWords } = new Function(core + '\nreturn { unit
 const opt = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const pages = [], components = {}, sets = {}, styles = {};
 let whole = false;
+const names = new Set();   // 応答に書いてある、Figma のファイルの名前（鍵は応答に入っていない）
 for (const file of process.argv.slice(3)) {
   const d = JSON.parse(readFileSync(file, 'utf8'));
   const parts = d.document ? [d] : Object.values(d.nodes || {}).filter(Boolean);
   if (d.document) whole = true;
+  if (typeof d.name === 'string') names.add(d.name);
   for (const p of parts) {
     Object.assign(components, p.components);
     Object.assign(sets, p.componentSets);
@@ -74,7 +76,7 @@ const A = {
   async style(id) { return styles[id] || null; },
 };
 const chosen = opt.pages.length ? pages.filter(p => opt.pages.includes(p.name)) : pages;
-const outline = { pages: chosen.map(p => ({ name: p.name, ...unitsOf(A, p) })), unread: pages.filter(p => !chosen.includes(p)).map(p => p.name), whole };
+const outline = { pages: chosen.map(p => ({ name: p.name, ...unitsOf(A, p) })), unread: pages.filter(p => !chosen.includes(p)).map(p => p.name), whole, files: [...names] };
 const list = [];
 for (const p of chosen) {
   const open = (nodes, section, vis) => { for (const n of nodes) { if (n.type === 'SECTION') open(n.children || [], n.id, vis && n.visible !== false); else list.push({ node: n, page: p.name, section, vis }); } };

@@ -131,7 +131,8 @@ async function auditUnits(A, units, opt) {
     if (r.type === 'INSTANCE') {
       const m = await A.main(n);
       use('部品', m ? m.set || m.id : '?', m ? m.name : '（主部品を引けない）', m && m.remote, slot, unit.page);
-      if (!up.inst && vis && m) (out.used[unit.id] = out.used[unit.id] || {})[m.name] = 1;
+      // 部品は ID で見分ける。名前だけだと、同じ名前の古い版を同じ物と見なす
+      if (!up.inst && vis && m) (out.used[unit.id] = out.used[unit.id] || {})[m.set || m.id] = m.name;
       if (m && !m.remote && m.onPage === null) miss('主部品がページにあるか分からないインスタンス');
       else if (!m || (!m.remote && !m.onPage)) {
         const id = m ? m.id : '?';

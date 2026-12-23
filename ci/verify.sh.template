@@ -671,10 +671,28 @@ note "変数のモードの食い違い（同じ画面で SP と PC が混ざる
 # 2026-12-24 からの export_variables.js で変数を取り直し、`--update` で控えを作ってから、下の # を外す
 # step "変数の既定のモード（替わると、モードを明示していない画面が一斉に変わる）" \
 #   "$PY" "$HARNESS/tools/mode_consistency_check.py" --defaults design/figma-modes.json --frames design/figma/frames.json --variables design/figma/variables.json
+if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/mode_consistency_check[.]py" --defaults'; then
+  echo "=== 変数の既定のモード ==="
+  if [ -f design/figma-modes.json ]; then
+    echo "**design/figma-modes.json があるのに、変数の既定のモードの段が有効になっていません。**このファイルの step の行の頭の # を外してください。" >&2
+    echo "NG"; FAILED=1; printf '%s\t%s\n' "変数の既定のモード（段が有効になっていません）" 1 >> "$FAILED_LIST"
+  fi
+  echo "**見ていません**（変数の既定のモードの段を有効にしていません）。既定のモードが替わって、画面の見え方が一斉に変わっていても分かりません。"
+  echo
+fi
 # **Figma 側の点検**（#227・#228）。消した部品の残り・効かない切り替え・仮の文字・状態の列は、0件か理由つきの宣言が要る。
 # 手順は docs/figma-audit.md。design/figma-audit.json を書き、1回読み取ってから、下の # を外す
 # step "Figma 側の点検（消した部品の残り・効かない切り替え・仮の文字・状態の列）" \
 #   "$PY" "$HARNESS/tools/figma_audit.py" check --config design/figma-audit.json
+if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/figma_audit[.]py" check'; then
+  echo "=== Figma 側の点検 ==="
+  if [ -f design/figma-audit.json ]; then
+    echo "**design/figma-audit.json があるのに、Figma 側の点検の段が有効になっていません。**このファイルの step の行の頭の # を外してください。" >&2
+    echo "NG"; FAILED=1; printf '%s\t%s\n' "Figma 側の点検（段が有効になっていません）" 1 >> "$FAILED_LIST"
+  fi
+  echo "**見ていません**（Figma 側の点検の段を有効にしていません）。消した部品の残り・効かない切り替え・仮の文字・状態の列の食い違いがあっても分かりません。"
+  echo
+fi
 step "生成器の入力（書き出し以外を読んでいないか）" \
   "$PY" "$HARNESS/tools/gen_input_check.py"
 step "鮮度差（書き出し → 生成物・記録）" \

@@ -35,13 +35,18 @@ REST の応答（`GET /v1/files/<key>` か `/nodes`）を保存してある案�
 ## 設定（design/figma-audit.json）
 
     fileKey        Figma のファイルの ID（rest だけなら無くてよい）
+    fileName       Figma のファイルの名前。書くと、読んだファイルの名前と照らす（**REST の応答には鍵が入っていない**ので、
+                   別のファイルの応答を渡していないかは、これでしか確かめられない）
     pageScope      読んでよいページの許可リスト（page-scope.json）。ここからの相対パス
-    placeholders   仮の文字。無ければ Figma の初期値の Label・Text だけ
+    placeholders   仮の文字。無ければ Figma の初期値の Label・Text だけ。**完全に同じ文字だけ**を見る
+                   （「label」「Label Label」や、部品ごとの初期値の文は、ここに書かないと見つからない）
     stateColumns   {"header": "見出しの札を並べた枠の名前", "ideal": "Ideal", "states": ["Loading", "Error"]}
-                   札の文字と x の位置で、同じ区画の画面をどの列か決める
+                   札の文字と x の位置で、同じ区画の画面をどの列か決める。比べた枚数と、比べられなかった枚数・理由を必ず出す。
+                   1枚も比べられなかった states があれば 2（札の言葉が違うか、まだ画面が無い。無いなら states から外す）
     labelMarker    層の名前に読み上げ名を書く案件の、印の文字列（例 "｜読み上げ名："）
     libraries      {"ライブラリの名前": ["部品・変数・スタイルの名前の始まり"]}（外部の参照を出どころ別に数える）
     allow          [{"kind": "仮の文字", "id": "12:34", "name": "Label", "why": "理由"}]。id に "*" と書くと、name だけで当てる
+                   （**あとから別の画面で増えた物も通す**。当たった件数は出るが、使いすぎない）
     maxAgeDays     保存した結果を使ってよい日数（書かなければ、いつ読んだかを出すだけ）
     result         結果の置き場（既定は設定の隣の figma-audit-result.json）
 
@@ -75,13 +80,16 @@ from figma_direct import (CODE_LIMIT, EXPORTERS, MAX_AGE_LIMIT, READ_ERRORS, Not
 
 #: use_figma の1回で読む層の数。時間切れになるなら --nodes-per-call で下げる
 NODES_PER_CALL = 8000
+#: 結果の形の版。変わったら読み直しを求める
+FORM = 2
 #: 項目ごとに、場所を書く数（audit_core.js の WHERE と同じ）
 WHERE = 40
 EPS = 1
 PLACEHOLDERS = ['Label', 'Text']
 KINDS = ('主部品がページに無い', '結ばれていない切り替え', '仮の文字', '状態の列')
+SCREENS, MASTERS = ('FRAME', 'INSTANCE', 'GROUP', 'SLOT'), ('COMPONENT', 'COMPONENT_SET')
 NO_PAGE_UNKNOWN = '主部品がページにあるか分からないインスタンス'
-CONF_KEYS = {'fileKey', 'pageScope', 'placeholders', 'stateColumns', 'labelMarker', 'libraries', 'allow', 'maxAgeDays', 'result'}
+CONF_KEYS = {'fileKey', 'fileName', 'pageScope', 'placeholders', 'stateColumns', 'labelMarker', 'libraries', 'allow', 'maxAgeDays', 'result'}
 
 
 def texts(v):
@@ -127,6 +135,9 @@ class Conf:
             raise NotSure('maxAgeDays は 0 より大きい数で書いてください')
         self.result = (self.base / c.get('result', 'figma-audit-result.json')).resolve()
         self.file_key = str(c.get('fileKey') or '')
+        self.file_name = c.get('fileName')
+        if self.file_name is not None and not (isinstance(self.file_name, str) and self.file_name.strip()):
+            raise NotSure('fileName は、Figma のファイルの名前を書いてください')
         # 数え方に効く設定。結果に残し、変わったら読み直しを求める
         self.opt = {'placeholders': sorted(self.placeholders), 'header': (self.columns or {}).get('header'), 'marker': self.marker}
 
@@ -242,7 +253,7 @@ def step(conf, req, roots):
     if (now() - first).total_seconds() / 60 > MAX_AGE_LIMIT:
         raise NotSure(f'読み取りが古くなっています（{local(first)}）。start からやり直してください')
     outlines = [done[i] for i, r in enumerate(reads) if r['mode'] == 'outline']
-    return [], build(conf, 'use_figma', first.isoformat(), [o['page'] for o in outlines], outlines[0]['unread'],
+    return [], build(conf, 'use_figma', first.isoformat(), [outlines[0]['file']], [o['page'] for o in outlines], outlines[0]['unread'],
                      [done[i] for i, r in enumerate(reads) if r['mode'] == 'units'],
                      next(done[i] for i, r in enumerate(reads) if r['mode'] == 'words'))
 
@@ -265,9 +276,11 @@ def read_rest(conf, files):
         raise NotSure(f'許可したページが、応答にありません: {"・".join(lost)}')
     if not any(p['units'] for p in d['outline']['pages']):
         raise NotSure('読んでよいページに、画面も部品も1つもありません')
+    if len(d['outline']['files']) > 1:
+        raise NotSure(f'別々の Figma ファイルの応答が混ざっています: {"・".join(sorted(d["outline"]["files"]))}')
     import datetime as dt
     at = min(dt.datetime.fromtimestamp(Path(f).stat().st_mtime, dt.timezone.utc) for f in files)
-    out = build(conf, 'REST', at.isoformat(), d['outline']['pages'], d['outline']['unread'], [d['units']], d['words'])
+    out = build(conf, 'REST', at.isoformat(), d['outline']['files'], d['outline']['pages'], d['outline']['unread'], [d['units']], d['words'])
     if not d['outline']['whole']:
         out['unseen']['ファイル全体の応答ではないので、読んでいないページの一覧'] = 1
     return out
@@ -310,7 +323,7 @@ def add4(a, b):
     return [x + y for x, y in zip(a, b)]
 
 
-def build(conf, how, at, pages, unread, parts, words):
+def build(conf, how, at, files, pages, unread, parts, words):
     """分けて読んだ物を1つにする。**分け方を変えても、同じ結果になる**（足し算と、並びの順の先頭だけ）。"""
     counts, where, unseen, usage, no_page, tags = {}, {}, {}, {k: {} for k in ('部品', '変数', 'スタイル')}, {}, {}
     used, headers, lists = {}, [], {k: [] for k in ('parts', 'props', 'partialProps')}
@@ -331,16 +344,20 @@ def build(conf, how, at, pages, unread, parts, words):
             x = no_page.setdefault(i, {**o, 'n': [0] * 4, 'where': []})
             x['n'], x['where'] = add4(x['n'], o['n']), (x['where'] + o['where'])[:5]
         tags.update(d['placeholders'])
-        used.update({k: sorted(v) for k, v in d['used'].items()})
+        used.update({k: dict(sorted(v.items())) for k, v in d['used'].items()})
         headers += d['headers']
         for k in lists:
             lists[k] += d[k]
     for k, v in overlaps(pages).items():
         counts[k], where[k] = [len(v), 0, 0, 0], v[:WHERE]
-    return {'$これは何': 'Figma 側の点検の結果（tools/figma_audit.py が書く。手で直さない）', 'how': how, 'readAt': at,
+    return {'$これは何': 'Figma 側の点検の結果（tools/figma_audit.py が書く。手で直さない）', 'form': FORM, 'how': how, 'readAt': at,
+            'fileKey': conf.file_key, 'file': files[0] if files else None,
             'pages': conf.pages, 'opt': conf.opt, 'unread': unread,
             'targets': [{'page': p['name'], 'units': len(p['units']), 'sections': len(p['sections']), 'nodes': sum(u['nodes'] for u in p['units'])} for p in pages],
-            'units': {u['id']: [u['name'], p['name'], u['section'], u['box'] and [u['box']['x'], u['box']['w']]] for p in pages for u in p['units']},
+            # 名前・ページ・区画・[x, 幅]・画面か（文字や線だけの物は「ほか」）
+            'units': {u['id']: [u['name'], p['name'], u['section'], u['box'] and [u['box']['x'], u['box']['w']],
+                                'ほか' if u['type'] not in SCREENS + MASTERS else '隠れている' if not u['vis'] else '部品の本体' if u['type'] in MASTERS else '画面']
+                      for p in pages for u in p['units']},
             'counts': dict(sorted(counts.items())), 'where': dict(sorted(where.items())), 'unseen': unseen,
             'usage': {k: dict(sorted(v.items())) for k, v in usage.items()}, 'noPage': no_page, 'placeholders': list(tags.values()),
             **lists, 'used': used, 'headers': headers, 'words': words}
@@ -349,36 +366,68 @@ def build(conf, how, at, pages, unread, parts, words):
 # ── 判定と表示 ───────────────────────────────────────────
 
 def state_findings(conf, d):
-    """(見つけた物, 見られなかった理由)。Ideal の列に無い部品を使う、状態の画面。"""
-    c, out, unseen = conf.columns, [], []
+    """(見つけた物, 見ていない物, 比べた数の文か None)。Ideal の列に無い部品を使う、状態の画面。
+
+    **比べた枚数と、比べられなかった枚数・理由を必ず返す**（#228）。札の言葉が違う・見出しが別の区画にある・画面が札の幅から
+    外れているとき、1枚も比べていないのに「0 件」と出て通っていた。
+    """
+    c = conf.columns
     if c is None:
-        return [], ['状態の列（設定に stateColumns がありません）']
+        return [], ['状態の列（設定に stateColumns がありません）'], None
     if not d['headers']:
-        return [], [f'**状態の列（見出しの枠「{c["header"]}」が1つもありません）**']
+        return [], [f'**状態の列（見出しの枠「{c["header"]}」が1つもありません）**'], None
     head_ids = {h['id'] for h in d['headers']}
+    # 部品の本体は、見出しのある区画に置いた物だけを画面と見なす（部品のページを「比べていない」に数えない）
+    zones = {h['section'] for h in d['headers']}
+    screens = {i: u for i, u in d['units'].items() if i not in head_ids and (u[4] == '画面' or (u[4] == '部品の本体' and u[2] in zones))}
+    out, why, n = {}, {}, {k: set() for k in [c['ideal'], *c['states']]}
+    done = set()
     for h in d['headers']:
-        cols = {t: (x, w) for t, x, w in h['columns']}
         members = {}
-        for uid, (name, _, section, box) in d['units'].items():
-            if section != h['section'] or uid in head_ids or not box:
+        for uid, (_, _, section, box, _) in screens.items():
+            if section != h['section'] or not box:
                 continue
             mid = box[0] + box[1] / 2
-            for t, (x, w) in cols.items():
-                if x <= mid <= x + w:
-                    members.setdefault(t, []).append((uid, name))
-        states = [s for s in c['states'] if members.get(s)]
-        if not states:
-            continue
-        if not members.get(c['ideal']):
-            unseen.append(f'状態の列（見出し {h["id"]} の区画に、{c["ideal"]} の画面がありません）')
-            continue
-        ideal = {p for uid, _ in members[c['ideal']] for p in d['used'].get(uid, [])}
-        for s in states:
-            for uid, name in members[s]:
-                for part in d['used'].get(uid, []):
+            at = [t for t, x, w in h['columns'] if x <= mid <= x + w]
+            for t in at:
+                members.setdefault(t, []).append(uid)
+            if not at:
+                why.setdefault(uid, '画面の中心が、どの札の幅にも入っていない')
+            elif not set(at) & set(n):
+                why[uid] = f'設定に無い列「{at[0]}」にある'
+        ideal = {p: name for uid in members.get(c['ideal'], []) for p, name in d['used'].get(uid, {}).items()}
+        for s in c['states']:
+            for uid in members.get(s, []):
+                if not members.get(c['ideal']):
+                    why[uid] = f'同じ区画に、{c["ideal"]} の画面が無い'
+                    continue
+                n[s].add(uid)
+                done.add(uid)
+                for part, name in d['used'].get(uid, {}).items():
                     if part not in ideal:
-                        out.append({'kind': '状態の列', 'id': uid, 'name': part, 'say': f'{name}（{s} の列）だけが、{c["ideal"]} の列に無い部品 {part} を使っています'})
-    return out, unseen
+                        twin = f'（同じ名前の別の部品 {part}）' if name in ideal.values() else ''
+                        out[uid, part] = {'kind': '状態の列', 'id': uid, 'name': name,
+                                          'say': f'{screens[uid][0]}（{s} の列）だけが、{c["ideal"]} の列に無い部品 {name}{twin} を使っています'}
+        for uid in members.get(c['ideal'], []):
+            n[c['ideal']].add(uid)
+            done.add(uid)
+    for uid, u in screens.items():
+        if uid not in done:
+            why.setdefault(uid, '大きさを読めない' if not u[3] else 'どの区画にも入っていない' if u[2] is None else '区画の直下に、見出しの枠が無い')
+    left = {}
+    for uid, w in why.items():
+        if uid not in done:
+            left.setdefault(w, []).append(uid)
+    unseen = [f'状態の列: {w}画面 {len(ids)} 枚（例: {"・".join(screens[i][0] + " " + i for i in ids[:3])}）' for w, ids in sorted(left.items())]
+    hidden = sum(u[4] == '隠れている' for u in d['units'].values())
+    if hidden:
+        unseen.append(f'状態の列: 隠れている画面 {hidden} 枚')
+    none = [s for s in c['states'] if not n[s]]
+    if none:
+        words = sorted({t for h in d['headers'] for t, *_ in h['columns']})
+        unseen.append(f'**状態の列「{"・".join(none)}」は、1枚も比べられませんでした（いまの札: {"・".join(words) or "なし"}）。'
+                      '札の言葉と stateColumns を合わせるか、画面がまだ無い状態は states から外してください**')
+    return list(out.values()), unseen, f'比べた画面 {len(done)} 枚（{"・".join(f"{k} {len(v)}" for k, v in n.items())}）・比べていない画面 {sum(map(len, left.values()))} 枚'
 
 
 def findings(conf, d):
@@ -388,15 +437,19 @@ def findings(conf, d):
              'say': f'部品 {p["name"]} の {p["prop"]} は、どの層にも結ばれていません（切り替えても何も起きません）'} for p in d['props']]
     out += [{'kind': '仮の文字', 'id': p['unit'], 'name': p['text'],
              'say': f'{(d["units"].get(p["unit"]) or ["?"])[0]} に、仮の文字「{p["text"]}」が {p["n"]} か所残っています（例: {"・".join(p["ids"][:3])}）'} for p in d['placeholders']]
-    states, unseen = state_findings(conf, d)
-    return out + states, unseen
+    states, unseen, compared = state_findings(conf, d)
+    return out + states, unseen, compared
 
 
 def show(conf, d):
     at = local(when(d['readAt']))
+    days = int((now() - when(d['readAt'])).total_seconds() // 86400)
     print(f'Figma 側の点検（use_figma で {at} に読んだ結果）' if d['how'] == 'use_figma'
           else f'Figma 側の点検（REST の応答を読んだ結果。応答のファイルの更新日時は {at}。写したり git から取り出したりすると変わる）')
-    print('対象:')
+    print(f'  {days} 日前の結果です' + (f'（上限 {conf.max_days} 日）' if conf.max_days is not None else '。**古さの上限（maxAgeDays）が設定に無いので、何日前の結果でも止めません**'))
+    print(f'対象: Figma のファイル「{d["file"] or "（名前が応答にありません）"}」・fileKey {d["fileKey"] or "（設定にありません）"}'
+          + ('' if d['how'] == 'use_figma' else '（設定の値。**REST の応答には鍵が入っていないので、この fileKey の応答かは'
+             + ('、名前だけで照らしました**）' if conf.file_name else '確かめていません**。設定に fileName を書くと、名前で照らします）')))
     for t in d['targets']:
         print(f'  {t["page"]}: 画面・部品 {t["units"]}・区画 {t["sections"]}・層 {t["nodes"]:,}')
     print('件数（直接・見える ｜ 直接・隠れている ｜ 部品の中・見える ｜ 部品の中・隠れている）:')
@@ -433,7 +486,7 @@ def show(conf, d):
 def judge(conf, d):
     """保存した結果から判定する。"""
     show(conf, d)
-    found, unseen = findings(conf, d)
+    found, unseen, compared = findings(conf, d)
     bad, hit = [], [0] * len(conf.allow)
     for a in conf.allow:
         if a.get('kind') not in KINDS or not isinstance(a.get('id'), str) or not isinstance(a.get('name'), str) or not a['name']:
@@ -459,7 +512,8 @@ def judge(conf, d):
         print(f'  {k}: {v:,}')
     if d['words']['unseen']:
         print('  表記の揃い: ' + '・'.join(f'{k} {v:,}' for k, v in d['words']['unseen'].items()))
-    print('止める物: ' + '・'.join(f'{k} {a} 件（宣言つき {b}）' for k, (a, b) in n.items()))
+    print('止める物: ' + '・'.join(f'{k} ' + ('**見ていません**' if k == '状態の列' and compared is None else f'{a} 件（宣言つき {b}'
+                                          + (f'・{compared}' if k == '状態の列' else '') + '）') for k, (a, b) in n.items()))
     if bad:
         print(f'**直すか、理由を付けて allow に宣言してください**（{len(bad)} 件）:', file=sys.stderr)
         for m in bad:
@@ -477,14 +531,22 @@ def saved(conf):
     try:
         d = read_json(conf.result)
         at = when(d['readAt'])
-        d['units'], d['counts'], d['words']['groups'], d['usage'], d['targets']
+        if d.get('form') != FORM:
+            raise NotSure(f'点検の結果の形が古い版です: {conf.result.name}。読み直してください')
+        d['fileKey'], d['file'], d['units'], d['counts'], d['words']['groups'], d['usage'], d['targets']
     except READ_ERRORS as e:
         raise NotSure(f'点検の結果を読めません: {conf.result.name}（{type(e).__name__}）。start か rest で読み取ってください') from e
+    if d['fileKey'] != conf.file_key:
+        raise NotSure(f'結果は別の Figma ファイル（fileKey {d["fileKey"] or "なし"}・「{d["file"]}」）を読んだ物です。読み直してください')
+    if conf.file_name is not None and d['file'] != conf.file_name:
+        raise NotSure(f'読んだ Figma のファイルの名前「{d["file"]}」が、設定の fileName「{conf.file_name}」と違います')
     if d['pages'] != conf.pages or d['opt'] != conf.opt:
         raise NotSure('結果を読んだあとに、設定（ページ・仮の文字・見出しの枠・印）が変わりました。読み直してください')
     if not d['units']:
         raise NotSure('点検の結果に、画面も部品も1つもありません')
     days = (now() - at).total_seconds() / 86400
+    if days < -5 / 1440:
+        raise NotSure(f'点検の結果の日時が、いまより先です（{local(at)}）。読み直してください')
     if conf.max_days is not None and days > conf.max_days:
         raise NotSure(f'点検の結果が古くなっています（{local(at)}・上限 {conf.max_days} 日）。読み直してください')
     return d
@@ -587,9 +649,9 @@ def self_test():
             conf_path.write_text(json.dumps({'fileKey': 'KEY', 'pageScope': 'scope.json', **more}, ensure_ascii=False), encoding='utf-8')
             return Conf(conf_path)
 
-        def go(parts=None, at=None, setting=None, unread=()):
+        def go(parts=None, at=None, setting=None, unread=(), pages=None):
             c = conf(**(setting or {}))
-            d = build(c, 'REST', (at or now()).isoformat(), [page], list(unread), parts or [part()], words)
+            d = build(c, 'REST', (at or now()).isoformat(), ['見本'], [page] if pages is None else pages, list(unread), parts or [part()], words)
             c.result.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
             return cli('check')
 
@@ -603,12 +665,12 @@ def self_test():
         ck('読んでいないページ: 退役' in out and '状態の列（設定に' in out and '読み上げ名（設定に' in out, f'見ていない物を言わない: {out}')
         ck('画面どうしの重なり: 1 ' in out and '画面が区画からはみ出している: 2 ' in out, f'重なり・はみ出しの数が違う: {out}')
         ck('文字: 1 組' in out and '「保 存」1' in out, f'表記の組を出さない: {out}')
-        ck('対象:\n  P: 画面・部品 5・区画 1・層 15' in out, f'対象を出さない: {out}')
+        ck('対象: Figma のファイル「見本」・fileKey KEY' in out and '  P: 画面・部品 5・区画 1・層 15' in out and 'この fileKey の応答かは確かめていません' in out, f'対象を出さない: {out}')
 
         four = part(noPage={'9:9': {'id': '9:9', 'name': '消えた部品', 'n': [1, 0, 0, 0], 'where': [['1:2', '1:20']]}},
                     placeholders={'1:2|Label': {'unit': '1:2', 'text': 'Label', 'n': 2, 'ids': ['1:21']}},
                     props=[{'id': '5:1', 'name': 'Chip', 'page': 'P', 'prop': 'ShowIcon'}],
-                    used={'1:2': {'Card': 1}, '1:3': {'Card': 1, 'Banner': 1}}, headers=[head])
+                    used={'1:2': {'c1': 'Card'}, '1:3': {'c1': 'Card', 'b1': 'Banner'}}, headers=[head])
         cols = {'stateColumns': {'header': '札', 'ideal': 'Ideal', 'states': ['Loading']}}
         rc, out = go([four], setting=cols)
         for kind in KINDS:
@@ -626,6 +688,50 @@ def self_test():
         rc, out = go(setting=cols)
         ck(rc == 2 and '1つもありません' in out, f'**見出しの枠が無いのに、状態の列を見たことにした**: {out}')
 
+        # **比べていないのに「0 件」と言わない**（#228）。比べた枚数・比べられなかった枚数と理由を必ず出す
+        ok = part(used={'1:2': {'c1': 'Card'}, '1:3': {'c1': 'Card'}}, headers=[head])
+        rc, out = go([ok], setting=cols)
+        ck(rc == 0 and '状態の列 0 件（宣言つき 0・比べた画面 3 枚（Ideal 1・Loading 2）・比べていない画面 1 枚）' in out and '画面の中心が、どの札の幅にも入っていない画面 1 枚（例: 外 1:5）' in out,
+           f'比べた枚数・比べられなかった枚数を言わない: {out}')
+        rc, out = go(setting={})
+        ck(rc == 0 and '状態の列 **見ていません**' in out and '状態の列 0 件' not in out, f'**列の宣言が無いのに、0 件と言った**: {out}')
+
+        def moved(**more):
+            return [{**page, 'units': [{**u, **more.get('n' + u['id'].replace(':', '_'), {})} for u in page['units']]}]
+        for why, kw, word in (
+                ('札の言葉が違う', {'parts': [part(used=ok['used'], headers=[{**head, 'columns': [['Ideal', 200, 100], ['読み込み中', 400, 100]]}])]}, '設定に無い列「読み込み中」にある画面 2 枚'),
+                ('見出しが別の区画', {'parts': [part(used=ok['used'], headers=[{**head, 'section': 'T'}])]}, '区画の直下に、見出しの枠が無い画面 4 枚'),
+                ('画面が札の幅の外', {'parts': [part(used=ok['used'], headers=[{**head, 'columns': [['Ideal', 200, 100], ['Loading', 700, 100]]}])]}, 'どの札の幅にも入っていない画面 3 枚'),
+                ('Ideal の画面が無い', {'parts': [part(used=ok['used'], headers=[{**head, 'columns': [['Loading', 400, 100]]}])]}, 'Ideal の画面が無い画面 2 枚'),
+                ('状態の画面が隠れている', {'parts': [ok], 'pages': moved(n1_3={'vis': False}, n1_4={'vis': False})}, '隠れている画面 2 枚'),
+                ('区画に入っていない', {'parts': [ok], 'pages': moved(n1_3={'section': None}, n1_4={'section': None})}, 'どの区画にも入っていない画面 2 枚'),
+                ('大きさを読めない', {'parts': [ok], 'pages': moved(n1_3={'box': None}, n1_4={'box': None})}, '大きさを読めない画面 2 枚')):
+            rc, out = go(setting=cols, **kw)
+            ck(rc == 2 and '状態の列「Loading」は、1枚も比べられませんでした' in out and word in out, f'**{why}ので比べていないのに通したか、理由を言わない**（{rc}）{out}')
+        rc, out = go([ok], setting={'stateColumns': {**cols['stateColumns'], 'states': ['Loading', 'Error']}})
+        ck(rc == 2 and '状態の列「Error」は' in out, f'**1つの状態だけ1枚も比べていないのに通した**（{rc}）{out}')
+        rc, out = go([ok], setting=cols, pages=moved(n1_5={'type': 'TEXT'}, n1_4={'type': 'COMPONENT'}))
+        ck(rc == 0 and '比べた画面 3 枚' in out and '比べていない画面 0 枚' in out, f'画面でない物を数えたか、列に置いた部品の本体を比べていない: {out}')
+        # 同じ名前で ID の違う部品（古い版など）は、別の物
+        rc, out = go([part(used={'1:2': {'c1': 'Card'}, '1:3': {'c9': 'Card'}}, headers=[head])], setting=cols)
+        ck(rc == 1 and '部品 Card（同じ名前の別の部品 c9）' in out, f'**同じ名前の別の部品を、同じ物と見なした**（{rc}）{out}')
+
+        # **別のファイルを読んだ結果で通さない**（#227）
+        go()
+        conf(fileKey='OTHER')
+        rc, out = cli('check')
+        ck(rc == 2 and '別の Figma ファイル（fileKey KEY・「見本」）' in out, f'**fileKey を替えたのに、前の結果で合格した**（{rc}）{out}')
+        ck(go(setting={'fileName': '見本'})[0] == 0 and go(setting={'fileName': '別の見本'})[0] == 2, '**fileName と違うファイルの結果を通した**')
+        c = conf()
+        go()
+        c.result.write_text(json.dumps({k: v for k, v in json.loads(c.result.read_text(encoding='utf-8')).items() if k != 'form'}, ensure_ascii=False), encoding='utf-8')
+        rc, out = cli('check')
+        ck(rc == 2 and '古い版' in out, f'古い形の結果を読んだ（{rc}）{out}')
+
+        rc, out = go()
+        ck('0 日前' in out and '古さの上限（maxAgeDays）が設定に無い' in out, f'古さの上限が無いことを言わない: {out}')
+        import datetime as dt
+        ck(go(at=now() + dt.timedelta(days=2))[0] == 2, '**未来の日付の結果を通した**')
         old = now().replace(year=now().year - 1)
         ck(go(at=old)[0] == 0 and go(at=old, setting={'maxAgeDays': 30})[0] == 2, '古い結果の扱いが違う')
         go()
@@ -636,7 +742,7 @@ def self_test():
         ck(cli('check')[0] == 2, '結果が無いのに 2 でない')
         conf_path.write_text('{"fileKey": "KEY", "pageScope": "scope.json", "placeholder": []}', encoding='utf-8')
         ck(cli('check')[0] == 2, '設定の書き間違いに気づかない')
-        for broken in ({'stateColumns': {'header': 'x'}}, {'placeholders': 'Label'}, {'allow': {}}, {'maxAgeDays': 0}, {'libraries': {'a': 'b'}}, {'pageScope': 'none.json'}):
+        for broken in ({'stateColumns': {'header': 'x'}}, {'placeholders': 'Label'}, {'allow': {}}, {'maxAgeDays': 0}, {'libraries': {'a': 'b'}}, {'fileName': ' '}, {'pageScope': 'none.json'}):
             conf_path.write_text(json.dumps({'fileKey': 'KEY', 'pageScope': 'scope.json', **broken}), encoding='utf-8')
             ck(cli('check')[0] == 2, f'設定の形が違うのに 2 でない: {broken}')
         conf_path.write_text('{"pageScope": "scope.json"}', encoding='utf-8')
@@ -648,7 +754,7 @@ def self_test():
         # 分けて読んでも、同じ結果になる
         c = conf()
         a = part(counts={'x': [1, 0, 0, 0]}, where={'x': [['1:2', 'a', 'n', '']]}, usage={'部品': {'k': {'name': 'K', 'remote': True, 'n': [1, 0, 0, 0], 'pages': {'P': 1}}}, '変数': {}, 'スタイル': {}})
-        d = build(c, 'REST', now().isoformat(), [page], [], [a, json.loads(json.dumps(a))], words)
+        d = build(c, 'REST', now().isoformat(), ['見本'], [page], [], [a, json.loads(json.dumps(a))], words)
         ck(d['counts']['x'] == [2, 0, 0, 0] and len(d['where']['x']) == 2 and d['usage']['部品']['k'] == {'name': 'K', 'remote': True, 'n': [2, 0, 0, 0], 'pages': {'P': 2}},
            '分けて読んだ数を足していない')
     ck(main([]) == 2, '引数が無いのに 2 でない')

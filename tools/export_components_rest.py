@@ -259,10 +259,10 @@ def self_test():
             one, _ = build("F", ["System", "Sandbox"], [str(vf)], {"Icons": {"why": "字形はフォント"}}, canonical={"Header": "C:7"})
             ck(one["componentSets"]["Header"]["id"] == "C:7" and len(one["componentSets"]) == 2, "宣言した正を元の名前で書いていない")
             try:
-                build("F", ["System"], [str(vf)], {}, canonical={"Header": "C:7"})
+                build("F", ["System"], [str(vf)], {"Icons": {"why": "字形はフォント"}}, canonical={"Header": "C:7"})
                 ck(False, "正と宣言した部品が無いのに止まらない")
-            except RuntimeError:
-                pass
+            except RuntimeError as e:
+                ck("正と宣言した部品が見つかりません" in str(e), f"正と宣言した部品が無いのを、別の理由で止めた: {e}")
             try:
                 build("F", ["None"], [str(vf)], {})
                 ck(False, "許可ページが無いのに止まらない")

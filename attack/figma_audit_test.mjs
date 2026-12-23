@@ -58,7 +58,7 @@ function sample() {
       n('COMPONENT', '5:11', 'Size=L', [120, 0, 10, 10], [])], { componentPropertyDefinitions: { 'Ring#2:0': { type: 'BOOLEAN' } } }),
   ] };
   return { document: { id: '0:0', type: 'DOCUMENT', name: '見本', children: [design, parts, { id: '0:3', type: 'CANVAS', name: '退役', children: [] }] },
-    components: { '5:1': { key: 'a', name: 'Card' }, '5:9': { key: 'b', name: 'Size=M', componentSetId: '5:7' }, '5:11': { key: 'c', name: 'Size=L', componentSetId: '5:7' },
+    name: '見本', components: { '5:1': { key: 'a', name: 'Card' }, '5:9': { key: 'b', name: 'Size=M', componentSetId: '5:7' }, '5:11': { key: 'c', name: 'Size=L', componentSetId: '5:7' },
       '6:6': { key: 'd', name: '消えた部品' }, '7:7': { key: 'e', name: '外の部品', remote: true } },
     componentSets: { '5:7': { key: 's', name: 'Spinner' } }, styles: { 'S:t': { key: 't', name: 'Body/M', styleType: 'TEXT' } } };
 }
@@ -78,7 +78,7 @@ function pluginOf(rest) {
     nodes.set(r.id, o);
     return o;
   };
-  const doc = { name: '見本', type: 'DOCUMENT' };
+  const doc = { name: rest.name, type: 'DOCUMENT' };
   doc.children = rest.document.children.map(p => make(p, doc));
   return { root: doc, nodes, getNodeByIdAsync: async id => nodes.get(id) || null, getStyleByIdAsync: async id => rest.styles[id] || null,
     variables: { getVariableByIdAsync: async id => ({ name: id, remote: id === LIB }) } };
@@ -140,6 +140,8 @@ test('わざと入れた間違いを、1つずつ数える（#227）', async () 
       '変数の無い色': [1, 0, 0, 0], '変数の無いグラデーションの止め色': [1, 0, 0, 0], '変数の無い角丸': [1, 0, 0, 0],
       '変数の無い線の太さ': [1, 0, 0, 0], '変数の無い余白・すき間': [1, 0, 0, 0] });
     assert.deepEqual(d.unread, ['退役']);
+    assert.deepEqual([d.fileKey, d.file], ['KEY', '見本']);
+    assert.deepEqual(d.used['1:20'], { '5:1': 'Card', '5:7': 'Spinner', '6:6': '消えた部品', '7:7': '外の部品' });
     assert.equal(d.unseen['省略記号で切る設定の文字（切れているかは数で分からない）'], 1);
     assert.deepEqual(d.usage.部品['5:1'].n, [2, 0, 0, 0]);
     assert.deepEqual(d.usage.部品['7:7'].remote, true);
@@ -184,7 +186,15 @@ test('読んでいる途中で Figma が動いた・消えた単位・別のフ�
     r = b.cli('rest', '--input', join(b.dir, 'nodes.json'));
     assert.equal(r.rc, 2, r.out);
     assert.match(r.out, /主部品がページにあるか分からないインスタンス/);
+    // 別々のファイルの応答を混ぜない。fileName があれば、応答の名前と照らす（応答に鍵は入っていない）
     b.put('scope.json', { allowed: ['Design', '部品'] });
+    b.put('a.json', sample());
+    b.put('b.json', { ...sample(), name: '別の見本' });
+    r = b.cli('rest', '--input', join(b.dir, 'a.json'), '--input', join(b.dir, 'b.json'));
+    assert.ok(r.rc === 2 && /別々の Figma ファイルの応答/.test(r.out), r.out);
+    b.put('audit.json', { pageScope: 'scope.json', placeholders: ['なし'], fileName: '見本' });
+    r = b.cli('rest', '--input', join(b.dir, 'b.json'));
+    assert.ok(r.rc === 2 && /名前「別の見本」が、設定の fileName「見本」と違います/.test(r.out), r.out);
     assert.match(b.cli('rest', '--input', join(b.dir, 'nodes.json')).out, /許可したページが、応答にありません: 部品/);
   } finally { b.done(); }
 });

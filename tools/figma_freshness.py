@@ -312,7 +312,10 @@ def read_sets(declared: dict | None = None) -> dict:
     found: dict[str, str] = {}
     for name, by_id in hits.items():
         right = ((declared or {}).get(name) or {}).get('正')
-        if len(by_id) == 1:
+        if right and right not in by_id:
+            print(f'**正と宣言した部品 {name}（{right}）が Figma にありません。**同じ名前で残っている {"・".join(sorted(by_id))} は、別の部品と見なします', file=sys.stderr)
+            found.update({f'{name}#{i}': d for i, d in by_id.items()})
+        elif len(by_id) == 1:
             found[name] = next(iter(by_id.values()))
         elif right in by_id:
             found[name] = by_id[right]
@@ -1117,6 +1120,12 @@ def self_test() -> int:
             cases.append(('main: 正の宣言があり、中身が同じなら 0', run_main(
                 {'$meta': {'restDigests': dict(right), '同名の部品': {'Header': {'ids': ['7:2', '7:3'], '正': '7:3'}}},
                  'componentSets': {'Buttons': {}, 'Header': {}}}, TWIN) == 0))
+
+            # 正（7:3）が消えて、中身の同じ複製（7:2）だけが残った
+            left = {'a': TWIN['a'], 'b': {**TWIN['c'], 'id': '7:2'}}
+            cases.append(('main: **正と宣言した部品が消え、中身の同じ複製だけが残ったら落ちる**', run_main(
+                {'$meta': {'restDigests': dict(right), '同名の部品': {'Header': {'ids': ['7:2', '7:3'], '正': '7:3'}}},
+                 'componentSets': {'Buttons': {}, 'Header': {}}}, left) == 1))
 
         # **未設定は 2（確かめられなかった）で止まる**（2026-09-19 追加）。
         # それまでは `{{書き出しのパス…}}` という名前のファイルを開こうとして

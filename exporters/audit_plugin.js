@@ -72,7 +72,7 @@ if (REQ.mode === 'outline') {
   const p = chosen.find(x => x.name === REQ.page);
   if (!p) return answer({ error: `ページがありません: ${REQ.page}（いまのページ: ${figma.root.children.map(x => x.name).join('・')}）` });
   await p.loadAsync();
-  result = { page: { name: p.name, ...unitsOf(A, p) }, unread: figma.root.children.filter(x => !REQ.pages.includes(x.name)).map(x => x.name) };
+  result = { file: figma.root.name, page: { name: p.name, ...unitsOf(A, p) }, unread: figma.root.children.filter(x => !REQ.pages.includes(x.name)).map(x => x.name) };
 } else if (REQ.mode === 'words') {
   for (const p of chosen) await p.loadAsync();
   result = auditWords(A, chosen.map(p => ({ name: p.name, node: p })), REQ.opt);

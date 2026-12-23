@@ -127,6 +127,7 @@ async function variables(vars,cols,extra={}) {
   const figma={fileKey:'fixture',variables:{getLocalVariableCollectionsAsync:async()=>cols,getVariableByIdAsync:async id=>by[id]||null,
     getLocalVariablesAsync:async()=>Object.values(by).filter(v=>!v.remote&&!v.hiddenFromList)},
     getLocalTextStylesAsync:async()=>[],getLocalEffectStylesAsync:async()=>[],getLocalPaintStylesAsync:async()=>[],...extra};
+  if(extra.noList) delete figma.variables.getLocalVariablesAsync;
   return JSON.parse(await new AsyncFunction('figma',src)(figma));
 }
 const col=(ids,more={})=>({id:'C:1',name:'色',variableIds:ids,defaultModeId:'l',modes:[{modeId:'l',name:'Light'},{modeId:'d',name:'Dark'}],...more});
@@ -152,6 +153,10 @@ test('コレクションの一覧に出ない変数を、値つきで名指し�
   assert.deepEqual(got.map(x=>[x.name,x.from]),[['迷子','ファイルの変数の一覧'],['Chart/3(Default)','別名の先']]);
   assert.deepEqual(got[1].values,{l:'#ff0000'});
   assert.equal(d.$meta.declared.variables,2);   // 本体には混ぜない
+  assert.ok(d.$meta['一覧に出ない変数を探した所'].includes('ファイルの変数の一覧'));
+  // 一覧の機能が無いと、部品だけが結んでいる変数は空になる。空を「無い」と読ませない
+  const no=await variables(vars,[col(['v1'])],{noList:true});
+  assert.ok(!no.$meta['一覧に出ない変数を探した所'].includes('ファイルの変数の一覧'));
 });
 test('コレクションの既定のモードを書く（#235）',async()=>{
   const d=await variables([{id:'v1',name:'A',valuesByMode:{l:red,d:red}}],[col(['v1'],{defaultModeId:'d'})]);

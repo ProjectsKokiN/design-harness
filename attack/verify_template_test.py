@@ -1151,6 +1151,20 @@ def main(argv=None):
             ck(rc == 1 and "台帳の段が有効になっていません" in out, f"台帳があるのに段が無効（{name}）でも落ちない（rc={rc}）", out)
             for p, was in keep.items():
                 p.unlink() if was is None else p.write_bytes(was)
+        # 既定のモード・Figma 側の点検も同じ（#235・#227）。使っていなければ「見ていません」、設定があるのに # のままなら落とす
+        for title, conf in (("変数の既定のモード", "figma-modes.json"), ("Figma 側の点検", "figma-audit.json")):
+            rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
+            ck(rc == 0 and f"**見ていません**（{title}の段" in out, f"{title}を使っていないのに、見ていないと言わない（rc={rc}）", out)
+            (prj / "design" / conf).write_text("{}", encoding="utf-8")
+            rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
+            ck(rc == 1 and f"{title}の段が有効になっていません" in out, f"{conf} があるのに段が無効でも落ちない（rc={rc}）", out)
+            on = re.sub(r'^# (step "' + title + r'.*\\\n)# (.*\n)', r"\1\2", plain, flags=re.M)
+            ck(on != plain, f"雛形に、# を外せば動く{title}の段が無い")
+            v.write_text(on, encoding="utf-8")
+            rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
+            ck(rc == 0 and f"（{title}の段" not in out and f"{title}の段が有効になっていません" not in out, f"{title}の段が有効なのに、見ていないと言った（rc={rc}）", out)
+            v.write_text(plain, encoding="utf-8")
+            (prj / "design" / conf).unlink()
         (prj / "design" / "screen-ledger.json").write_text("{}", encoding="utf-8")
         on = re.sub(r'^# (step "画面の台帳.*\\\n)# (.*\\\n)# (.*\n)', r"\1\2\3", plain, flags=re.M)
         ck(on != plain, "雛形に、# を外せば動く台帳の段が無い")

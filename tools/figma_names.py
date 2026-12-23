@@ -77,10 +77,13 @@ def css_name(name: str) -> str:
 
 
 def css_collisions(names) -> dict:
-    """違う名前が同じ CSS の変数名になる組。`{CSS の名前: [元の名前, …]}`"""
+    """違う名前が同じ CSS の変数名になる組。`{CSS の名前: [元の名前, …]}`。CSS の名前にできない物は、組にならない"""
     seen: dict = {}
     for n in sorted(set(names)):
-        seen.setdefault(css_name(n), []).append(n)
+        try:
+            seen.setdefault(css_name(n), []).append(n)
+        except ValueError:
+            pass
     return {k: v for k, v in seen.items() if len(v) > 1}
 
 
@@ -140,7 +143,7 @@ def self_test() -> int:
     for k, want in css.items():
         if css_name(k) != want:
             print(f'self-test NG: CSS {k!r} → {css_name(k)}（期待 {want}）'); bad[k] = (want, css_name(k))
-    if css_collisions(['A/B', 'A(B)', 'C']) != {'--a-b': ['A(B)', 'A/B']}:
+    if css_collisions(['A/B', 'A(B)', 'C', '()']) != {'--a-b': ['A(B)', 'A/B']}:
         print('self-test NG: 同じ CSS の名前になる組を言わない'); bad['css'] = ('組', '無し')
     try:
         css_name('()')

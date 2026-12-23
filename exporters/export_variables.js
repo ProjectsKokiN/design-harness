@@ -105,7 +105,8 @@ async function noteUnlisted(v, from) {
   }
   UNLISTED.push({ id: v.id, name: v.name, type: v.resolvedType, collectionId: v.variableCollectionId ?? null, values, from });
 }
-if (figma.variables.getLocalVariablesAsync) {
+const CAN_LIST = !!figma.variables.getLocalVariablesAsync;
+if (CAN_LIST) {
   for (const v of await figma.variables.getLocalVariablesAsync()) await noteUnlisted(v, 'ファイルの変数の一覧');
 }
 
@@ -167,6 +168,8 @@ for (const s of await figma.getLocalPaintStylesAsync()) {
 
 for (const id of [...ALIASED]) await noteUnlisted(await figma.variables.getVariableByIdAsync(id), '別名の先');
 out.$meta['一覧に出ない変数'] = UNLISTED;
+// **空でも「無い」とは限らない。**どこまで探したかを一緒に残す
+out.$meta['一覧に出ない変数を探した所'] = [...(CAN_LIST ? ['ファイルの変数の一覧'] : []), '別名の先', 'スタイル'];
 out.$meta['読めなかったもの'] = NOT_READ;
 out.$meta.declared = {
   collections: Object.keys(out.collections).length,

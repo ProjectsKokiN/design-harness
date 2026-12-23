@@ -75,6 +75,10 @@ def variable_notes(doc):
     meta, out = doc.get("$meta") or {}, []
     for v in meta.get("一覧に出ない変数") or []:
         out.append(f'コレクションの一覧に出ない変数: {v.get("name")}（{v.get("id")}・{v.get("from")}）。使うなら案件の生成器で補う')
+    looked = meta.get("一覧に出ない変数を探した所")
+    if looked is not None:
+        out.append(f'一覧に出ない変数は、{"・".join(looked)}だけを探しました。部品や画面だけが結んでいる変数は見ていません'
+                   + ("" if "ファイルの変数の一覧" in looked else "（**Figma に、ファイルの変数の一覧を返す機能がありませんでした**）"))
     for v in meta.get("読めなかったもの") or []:
         out.append(f'値を読めなかった変数: {v.get("variable")}（{v.get("why")}）')
     names = [f'{v.get("name")}' for c in (doc.get("collections") or {}).values() if isinstance(c, dict)
@@ -343,6 +347,9 @@ def self_test():
         rc, out = go(variables("Mobile", {"一覧に出ない変数": [{"name": "Chart/3", "id": "V:9", "from": "別名の先"}],
                                           "読めなかったもの": [{"variable": "色/X/Light", "why": "形"}]}))
         ck(rc == 0 and "Chart/3（V:9" in out and "色/X/Light" in out and "--gap-m になる: Gap(M)・Gap/M" in out, f"変数の書き出しの注意を並べない: {out}")
+        for looked, word in ((["ファイルの変数の一覧", "別名の先"], False), (["別名の先"], True)):
+            rc, out = go(variables("Mobile", {"一覧に出ない変数": [], "一覧に出ない変数を探した所": looked}))
+            ck(rc == 0 and "部品や画面だけが結んでいる変数は見ていません" in out and ("機能がありませんでした" in out) == word, f"一覧に出ない変数を、どこまで探したか言わない: {out}")
         fr.write_text(json.dumps({"frames": {}}), encoding="utf-8")
         ck(go(variables("Mobile"))[0] == 2, "画面が無いのに 2 でない")
     print("self-test: OK" if ok else "self-test: NG")
