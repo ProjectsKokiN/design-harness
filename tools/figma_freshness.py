@@ -1206,6 +1206,7 @@ def self_test() -> int:
                     ('公式に無い「読まない」を落とす', 'oldName', lambda x: x['$読まない'].update(oldName='理由')),
                     ('理由の無い「読まない」を落とす', '理由が無い', lambda x: x['$読まない'].update(id=' ')),
                     ('公式に無いつづりを落とす', 'itemSpacin2', lambda x: x['layout'].update(itemSpacin2={'figma': 'x'})),
+                    ('値があるのに控えが空の物を落とす', '控えが空', lambda x: x['$公式の型定義']['properties'].update(layoutMode='')),
                     ('古い値の一覧を落とす', '取りうる値', lambda x: x['layout']['layoutMode'].update(values='NONE'))):
                 rc, out = broken(edit)
                 cases.append((f'--vocab-check: **{label}**', rc == 1 and word in out))
@@ -1961,7 +1962,7 @@ def official_problems(doc, names) -> list:
     say(names & set(skip), '一覧と「$読まない」の両方にあるプロパティ（どちらかにしてください）')
     say(set(skip) - set(official), '「$読まない」にあるのに、公式の型定義に無いプロパティ（消えたか、つづりの違い）')
     say({k for k, v in skip.items() if not str(v or '').strip()}, '「$読まない」に理由が無いプロパティ')
-    unknown, values = set(), []
+    unknown, values, empty = set(), [], set()
     for group, body in doc.items():
         if group.startswith('$') or not isinstance(body, dict):
             continue
@@ -1974,8 +1975,12 @@ def official_problems(doc, names) -> list:
             want = {x.strip() for x in str(official.get(k) or '').split('/')} - {''}
             if want and have != want:
                 values.append(f'{k}（公式: {" / ".join(sorted(want))}）')
+            # 真偽と数（true / false・0 / 1）は、公式の側でも値の一覧にならない
+            if k in official and not want and any(re.fullmatch(r'[A-Z][A-Z0-9_]*', x) for x in have):
+                empty.add(k)
     say(unknown, '公式の型定義に無いプロパティ（消えたか、つづりの違い。別の読み方なら source に書く）')
     say(values, '取りうる値が公式の型定義と違うプロパティ')
+    say(empty, '取りうる値があるのに、公式の型定義の控えが空のプロパティ（型定義を読めていないと、値が増えても気づけません）')
     return out
 
 
