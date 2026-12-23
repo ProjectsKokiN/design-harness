@@ -155,6 +155,18 @@ def self_test():
             ok = False
             print(f"  NG: {m}")
 
+    # 使い方の表示が作れること。説明の % を %% と書かないと、Python 3.14 では起動しただけで落ちる
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["--help"])
+        ck(False, "--help が終わらない")
+    except SystemExit as e:
+        ck(e.code == 0, "--help が 0 で終わらない")
+    except ValueError as e:
+        ck(False, f"使い方の説明の書き方が壊れている: {e}")
+
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "lib").mkdir()
@@ -209,7 +221,7 @@ def main(argv=None):
     ap.add_argument("--root", type=Path, default=Path("."))
     ap.add_argument("--record", metavar="画面", help="本人が見たと言った画面を記録する")
     ap.add_argument("--note", help="本人の言葉（原文のまま）")
-    ap.add_argument("--min", type=float, help="この割合（%）を下回ったら 1")
+    ap.add_argument("--min", type=float, help="この割合（%%）を下回ったら 1")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:

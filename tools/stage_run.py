@@ -88,6 +88,22 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
 `aborted<TAB>理由` の行を書くと、終了コードが 0 か 2 なら**中断**として扱います（容量が尽きた・
 ほかの検査とぶつかった、を段が自分で見分けたとき）。違反（1 など）を返したら不合格のままです。
 
+### 途中経過を書く（時間切れのとき、どこまで測ったかを出す・#232）
+
+段のコマンドには環境変数 `HARNESS_STAGE_PROGRESS`（ファイルのパス）も渡します。数の多い段は、
+始めに測る予定を全部書き、1件終わるごとに1行足します。書かなくても、今までどおり動きます。
+
+    plan<TAB>名前      測る予定の1件（**測り始める前に、全件を書く**）
+    done<TAB>名前      測り終えた（違反なし）
+    failed<TAB>名前    測り終えて、違反があった
+
+  - **時間切れのとき**、測った件数・違反のあった件・測っていない件の一覧を出します。
+    測り終えた中に違反があれば、**時間切れでも不合格（1）**です（違反を「確かめられなかった」に
+    紛れさせないため）
+  - 終了コードが 0 でも、**予定にあって測っていない件が1つでもあれば未実施**です（束に分けて
+    回したときに、1つの束が抜けても通過にしない）。`failed` があるのに 0 で終わったとき・
+    予定に無い名前を測ったと書いたとき・読めない行があるときも同じです
+
 **申告のファイルは消さないでください。**段のあとに読めなければ、何か書いてあったかもしれないので、
 終了コードが 0 でも未実施（bad_report）にします。
 
@@ -141,7 +157,9 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
 `$HARNESS_CONFIG`）。渡していなければ回しません（元の設定のまま回すと、固定のポートを読むため）。
 """
 import argparse
+import contextlib
 import errno
+import io
 import json
 import os
 import shutil
@@ -196,6 +214,7 @@ RESULT_ENV = 'HARNESS_RESULT_FILE'
 TARGET_ENV = 'HARNESS_TARGET'
 REPORT_ENV = 'HARNESS_STAGE_REPORT'
 STAGE_TMP_ENV = 'HARNESS_STAGE_TMP'
+PROGRESS_ENV = 'HARNESS_STAGE_PROGRESS'
 DEPTH_ENV = 'HARNESS_STAGE_DEPTH'      # この道具の中で、また この道具が段を回している深さ
 #: 段の申告の1行の先頭に書ける語（一部を確かめていない / 環境の理由で止めた）。
 #: **この語だけ。**大文字や別の語は、読めない行として扱う
@@ -204,7 +223,7 @@ ABORT_KINDS = ('aborted', '中断')
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
-SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
 
 
 def exit_code_of(status, rc):
@@ -528,6 +547,8 @@ def run_once(name, cmd, timeout, env=None, stop=_never, info=None):
 def run_repeat(name, cmd, timeout, times, env=None, stop=_never, info=None):
     failed = []
     for i in range(1, times + 1):
+        if info is not None and info.get('before_each'):
+            info['before_each']()
         rc, timed_out = run_once(name, cmd, timeout, env, stop, info)
         if rc != 0:
             failed.append((i, rc, timed_out))
@@ -570,6 +591,59 @@ def read_report(path, kinds=REPORT_KINDS):
     return out, bad
 
 
+class Progress:
+    """段が書く途中経過（plan・done・failed の行）。続けて回すときは、1回ずつ足し合わせる。"""
+
+    def __init__(self, path):
+        self.path, self.used, self.bad = Path(path), False, []
+        self.total, self.done, self.failed, self.left = 0, 0, [], []
+
+    def reset(self):
+        """1回分を読んで控え、次の回のために空にする。"""
+        self.collect()
+        self.path.write_text('', encoding='utf-8')
+
+    def collect(self):
+        try:
+            lines = self.path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError as e:
+            self.bad.append(f'（途中経過のファイルを読めません: {type(e).__name__}）')
+            return
+        plan, done, failed = {}, set(), set()
+        for line in lines:
+            kind, tab, name = line.partition('\t')
+            if not line.strip():
+                continue
+            if not tab or not name.strip() or kind not in ('plan', 'done', 'failed'):
+                self.bad.append(line.strip()[:200])
+            elif kind == 'plan':
+                plan[name.strip()] = True
+            else:
+                (done if kind == 'done' else failed).add(name.strip())
+        if not (plan or done or failed):
+            return
+        self.used = True
+        self.bad += [f'（予定に無い物を測ったと書いています: {n[:160]}）' for n in sorted((done | failed) - set(plan))]
+        measured = (done | failed) & set(plan)
+        self.total, self.done = len(plan), len(measured)
+        self.failed += [n for n in plan if n in failed and n not in self.failed]
+        self.left += [n for n in plan if n not in measured and n not in self.left]
+
+    def record(self):
+        return {'total': self.total, 'measured': self.done, 'failed': self.failed, 'left': self.left}
+
+    def say(self, limit=20):
+        if not self.used:
+            print('  どこまで測ったかは分かりません（段が途中経過を書いていません）。', file=sys.stderr)
+            return
+        print(f'  測った {self.done} 件・未測定 {len(self.left)} 件（予定 {self.total} 件）', file=sys.stderr)
+        for label, names in (('違反があった', self.failed), ('測っていない', self.left)):
+            for n in names[:limit]:
+                print(f'  - {label}: {n}', file=sys.stderr)
+            if len(names) > limit:
+                print(f'  - {label}: ほか {len(names) - limit} 件（全部は控えの progress にあります）', file=sys.stderr)
+
+
 def read_aborts(path):
     """段が自分で書いた「環境の理由で止めた」の理由の一覧。"""
     return read_report(path, ABORT_KINDS)[0]
@@ -594,13 +668,14 @@ def _die_by(signum):
     time.sleep(5)       # 合図が届くまで。届かなければ、呼んだ側が 2 を返す
 
 
-def classify(rc, timed_out, started, reports, bad_reports=(), aborts=(), lost=None):
+def classify(rc, timed_out, started, reports, bad_reports=(), aborts=(), lost=None, failed=()):
     """段の終わり方から (状態, 理由) を決める。
 
     **違反（0 と 2 以外）が最初です。**環境に何があっても、違反を中断や未実施に変えません。
     """
     if timed_out:
-        return 'aborted', 'timeout'
+        # 時間切れでも、測り終えた中に違反があれば違反（途中経過に書いてあるときだけ分かる・#232）
+        return ('fail', 'violation') if failed else ('aborted', 'timeout')
     if not started:
         return 'not_run', 'cannot_start'
     if rc not in (0, 2):
@@ -726,6 +801,8 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         (work / 'tmp').mkdir()
         report = work / 'report.txt'
         report.write_text('', encoding='utf-8')
+        progress = Progress(work / 'progress.txt')
+        progress.path.write_text('', encoding='utf-8')
     except OSError as e:
         full = e.errno == errno.ENOSPC
         return stop_here('aborted' if full else 'not_run', 'disk_full' if full else 'cannot_start',
@@ -734,11 +811,12 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     env = dict(os.environ)
     env[REPORT_ENV] = str(report)
     env[STAGE_TMP_ENV] = str(work / 'tmp')
+    env[PROGRESS_ENV] = str(progress.path)
     env[DEPTH_ENV] = str(stage_depth() + 1)
     server = None
     # 段とサーバーのプロセスを、一時フォルダの印に控える。この道具が強制終了されて段だけが残っても、
     # 次の検査が「使用中」と分かり、段が使っている作業フォルダを回収しない
-    info = {'on_start': lambda pid: stage_env.add_worker(work, pid)}
+    info = {'on_start': lambda pid: stage_env.add_worker(work, pid), 'before_each': progress.reset}
     stopped = False
     lost = None
     start = time.monotonic()
@@ -797,20 +875,38 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     finally:
         if server is not None:
             server.stop(_kill_tree)
+        progress.collect()
         stage_env.remove_folder(work)
 
     seconds = round(time.monotonic() - start, 2)
+    if progress.used:
+        rec['progress'] = progress.record()
     if stopped:
         why = stop.why()
         said = '呼び出し元が居なくなりました' if why == 'parent_gone' else f'止める合図（{why}）を受けました'
         print(f'中断: {said}。段「{name}」と、段が起こしたプロセスを止めました（確かめられなかった）',
               file=sys.stderr)
+        if progress.used:
+            progress.say()
         rec.update(status='aborted', reason='interrupted', exit_code=2, seconds=seconds,
                    timeout=timeout, signal=why)
         write_result(result_file, rec)
         return 2, stop.signum
 
-    status, reason = classify(rc, timed_out, started, reports, bad_reports, aborts, lost)
+    if timed_out:
+        progress.say()
+        if progress.failed:
+            print('  **測り終えた中に違反があるので、時間切れでも不合格にします。**', file=sys.stderr)
+    elif rc == 0:
+        if progress.left:
+            reports = reports + [f'予定 {progress.total} 件のうち {len(progress.left)} 件を測っていません: '
+                                 + '、'.join(progress.left[:5]) + (' ほか' if len(progress.left) > 5 else '')]
+        if progress.failed:
+            reports = reports + [f'終了コードは 0 なのに、違反があったと書いた件が {len(progress.failed)} 件あります: '
+                                 + '、'.join(progress.failed[:5])]
+        if progress.bad:
+            reports = reports + [f'途中経過に読めない行が {len(progress.bad)} 行あります: {progress.bad[0]!r}']
+    status, reason = classify(rc, timed_out, started, reports, bad_reports, aborts, lost, progress.failed)
     again = (stage_env.check_free(min_free) if min_free and started and not timed_out and status != 'pass'
              else [])
     if again and reason == 'stage_said':
@@ -1069,6 +1165,50 @@ def _self_test_body():
                     'この名前のコマンドは無い']) == 2
               and last('無いコマンド').get('reason') == 'cannot_start',
               '始められないコマンドを未実施（cannot_start）と控えていない')
+
+        # 途中経過（#232）: 時間切れで、測った物と測っていない物を出す
+        def told(nm, lines, tail='', *argv):
+            code = ('import os, time\n'
+                    'with open(os.environ["HARNESS_STAGE_PROGRESS"], "a", encoding="utf-8") as f:\n'
+                    f'    f.write({lines!r})\n{tail}')
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = go(nm, *argv, cmd=('-c', code))
+            return rc, last(nm), err.getvalue()
+        plan = ''.join(f'plan\t画面{i}\n' for i in range(1, 5))
+        hang = 'time.sleep(60)\n'
+        for limit in ('3', '30'):       # 混んでいて書く前に切れたら、長くしてもう1回
+            rc, d, err = told('途中', plan + 'done\t画面1\ndone\t画面3\n', hang, '--timeout', limit)
+            if d.get('progress'):
+                break
+        check(rc == 2 and d.get('reason') == 'timeout' and d.get('progress') == {
+            'total': 4, 'measured': 2, 'failed': [], 'left': ['画面2', '画面4']}
+            and '測った 2 件・未測定 2 件（予定 4 件）' in err and '測っていない: 画面2' in err,
+            f'時間切れで、測った件と測っていない件を出していない: {rc} {d} {err}')
+        for limit in ('3', '30'):
+            rc, d, err = told('途中・違反', plan + 'failed\t画面1\n', hang, '--timeout', limit)
+            if d.get('progress'):
+                break
+        check(rc == 1 and d.get('status') == 'fail' and '違反があった: 画面1' in err,
+              f'**測り終えた中の違反が、時間切れに隠れた**: {rc} {d} {err}')
+        rc, d, err = told('途中を書かない', '', hang, '--timeout', '1')
+        check(rc == 2 and 'progress' not in d and 'どこまで測ったかは分かりません' in err,
+              f'途中経過の無い時間切れで、分からないと言っていない: {rc} {d} {err}')
+        full = plan + ''.join(f'done\t画面{i}\n' for i in range(1, 5))
+        rc, d, _ = told('全部測った', full)
+        check(rc == 0 and d.get('status') == 'pass' and d['progress']['left'] == [], f'全部測った段が通らない: {rc} {d}')
+        for nm, lines, part in (('束が欠けた', plan + 'done\t画面1\n', '4 件のうち 3 件を測っていません'),
+                                ('違反なのに 0', plan + full[len(plan):].replace('done\t画面2', 'failed\t画面2'), '終了コードは 0 なのに'),
+                                ('予定に無い', full + 'done\t画面9\n', '予定に無い物'), ('読めない', full + 'done 画面1\n', '読めない行')):
+            rc, d, _ = told(nm, lines)
+            check(rc == 2 and d.get('reason') == 'self_reported' and part in d['reports'][0], f'{nm}: 通過にした: {rc} {d}')
+        rc, d, _ = told('違反のまま', plan, 'raise SystemExit(1)\n')
+        check(rc == 1 and d.get('status') == 'fail', f'測り残しで、違反が未実施に変わった: {rc} {d}')
+        flag = t / 'second.txt'
+        rc, d, _ = told('続けて・1回目だけ欠ける', plan, f'import pathlib\np = pathlib.Path({str(flag)!r})\n'
+                        'if p.exists():\n    open(os.environ["HARNESS_STAGE_PROGRESS"], "a", encoding="utf-8").write('
+                        f'{full[len(plan):]!r})\np.write_text("x")\n', '--repeat', '2')
+        check(rc == 2 and len(d['progress']['left']) == 4, f'続けて回した1回目の測り残しが、2回目に隠れた: {rc} {d}')
 
         # 準備不足: 回さずに未実施にして、何が無いかを控える
         marker = t / 'ran.txt'

@@ -89,7 +89,7 @@ KEYS = {'dependencies': ({'path', 'lock', 'install'}, set()), 'data': ({'path'},
         'beside': ({'path'}, {'how', 'why'})}
 LOCKS = re.compile(r'(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pubspec\.lock|Podfile\.lock)$')
 #: 外側の検査が持っている値。写しの検査に渡すと、外側の控えや作業フォルダに書く
-OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
+OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_PROGRESS', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
              'HARNESS_PORT', 'HARNESS_URL', 'HARNESS_CONFIG', 'CLAUDE_PROJECT_DIR')
 
 

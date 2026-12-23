@@ -116,6 +116,10 @@ trap drop_run_dir EXIT
 # `printf 'not_run\t理由\n' >> "$HARNESS_STAGE_REPORT"` と書けば、終了コード 0 でも未実施になります。
 # **形は `not_run<タブ>理由` だけです**（環境が理由なら `aborted<タブ>理由`）。echo で `\t` と書いた行・空白で区切った行・大文字・理由だけの行は
 # 読めない行として未実施にし、何と書いてあったかを出します（黙って通過にしません）。
+#
+# **画面の数が多い段は、途中経過を書きます**（#232）。測り始める前に `plan<タブ>名前` を全件、1件終わる
+# ごとに `done<タブ>名前`（違反があれば `failed`）を "$HARNESS_STAGE_PROGRESS" に足すと、時間切れのとき
+# 測った物と測っていない物が出ます。測り残しがあれば、終了コード 0 でも未実施です。
 _STAGE_OPTS=()
 needs() {  # needs <種類> <値> [直し方]
   _STAGE_OPTS+=(--needs "$1:$2${3:+::$3}")
@@ -130,6 +134,8 @@ after() {  # after <前提の段の名前>
 #   with_server 'node design/checks/serve.mjs out @PORT@'      # @PORT@ が、取ったポートになる
 #   server_config design/web-render.json                       # 設定の URL を差し替えた写しを作る
 #   step "表示の点検" node design/harness/engine/web_render_check.mjs @CONFIG@
+#   # 画面が多いときは束に分けて並べ、待ち時間を延ばす（欠けた束があれば通りません）
+#   HARNESS_STAGE_TIMEOUT=1800 step "表示の点検" node design/harness/engine/web_render_check.mjs --jobs 4 @CONFIG@
 #
 # 段には @URL@・@PORT@（環境変数 HARNESS_URL・HARNESS_PORT）で渡します。設定ファイルに URL を
 # 書いている道具には、server_config で写しを作り、@CONFIG@（HARNESS_CONFIG）で渡します。

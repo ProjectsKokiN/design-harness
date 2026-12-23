@@ -135,7 +135,9 @@ def why_of(d):
         return f'申告の形が違います（読める形は not_run<タブ>理由 か aborted<タブ>理由）: {rows}' if rows else '申告の形が違います'
     if reason == 'timeout':
         t = d.get('timeout')
-        return f'{t:g} 秒で終わらず止めました' if isinstance(t, (int, float)) else '時間切れで止めました'
+        said = f'{t:g} 秒で終わらず止めました' if isinstance(t, (int, float)) else '時間切れで止めました'
+        p = d.get('progress')
+        return said + (f'（予定 {p["total"]} 件のうち {p["measured"]} 件まで測りました）' if p else '')
     if reason == 'uncalled':
         return 'verify.sh に書いてありますが、この回に呼ばれていません（if で囲んで飛ばしていないか）'
     if reason == 'interrupted':
@@ -162,7 +164,9 @@ def why_of(d):
         return sr.LOST_JA.get(d.get('server_lost'), '検査用のサーバーが途中で止まりました') + '（段の結果は当てになりません）'
     if reason == 'violation':
         notes = d.get('env_notes') or []
-        return f'終了コード {d.get("exit_code")}' + (f'（環境の添え書き: {" / ".join(notes)}）' if notes else '')
+        p = d.get('progress')
+        rest = f'（予定 {p["total"]} 件のうち {len(p["left"])} 件は測っていません）' if p and p.get('left') else ''
+        return f'終了コード {d.get("exit_code")}' + (f'（環境の添え書き: {" / ".join(notes)}）' if notes else '') + rest
     if d.get('detail'):
         return str(d['detail'])
     return sr.REASON_JA.get(reason, str(reason))
@@ -504,6 +508,10 @@ def self_test() -> int:
     check(why_of({'reason': 'violation', 'exit_code': 3}) == '終了コード 3'
           and '準備不足' == why_of({'reason': 'missing'})
           and 'x' == why_of({'reason': 'bad_args', 'detail': 'x'}), '理由の言い方が変わった')
+    part = {'total': 9, 'measured': 4, 'failed': ['a'], 'left': ['b'] * 5}
+    check('予定 9 件のうち 4 件まで' in why_of({'reason': 'timeout', 'timeout': 5, 'progress': part})
+          and '5 件は測っていません' in why_of({'reason': 'violation', 'exit_code': 1, 'progress': part}),
+          '途中経過を、まとめに出していない')
     check(why_of({'reason': 'interrupted'}) == '止める合図で止めました'
           and why_of({'reason': 'disk_low'}) == sr.REASON_JA['disk_low']
           and why_of({'reason': 'env_reported'}) == '理由が書かれていません'

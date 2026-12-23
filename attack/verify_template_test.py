@@ -193,7 +193,7 @@ def build(base: Path, git: str):
 def run_env(home: Path, stub="", expected=None, extra=None):
     env = {k: v for k, v in os.environ.items()
            if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
-                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_TMP",
+                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_PROGRESS", "HARNESS_STAGE_TMP",
                         "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG",
                         "HARNESS_STAGE_DEPTH", "HARNESS_TARGET")}
     # **一時フォルダの置き場は、この試験だけの物にする**（#247）。検査は始めに、置き場に残った
