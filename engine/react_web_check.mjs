@@ -306,7 +306,7 @@ export function analyze(source, filename = 'input.tsx') {
       /^(?:React\.)?(?:memo|forwardRef)$/.test(p.expression.getText(sf))))) p = p.parent;
     return !!p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && /^[A-Z]/.test(p.name.text);
   }
-  const passed = '部品が受けたpropsのclassName/styleは、渡す側の属性で検査します（別のファイルで、別の名前や計算した名前を通して渡す値は未検証です）';
+  const passed = '部品が受けたpropsのclassName/styleは、渡す側の属性で検査します（部品と別のファイルで、部品やcreateElementを別の名前・計算した名前・オブジェクトを通して使って渡す値と、別の名前のpropsが同じstyleを指しているときの書き換えは未検証です）';
   // --- 受けた props と、中身の決まった定数が、途中で書き換えられていないか ---------------------------
   // **書き換えの形を並べて禁じない。読むだけと分かる使い方だけを認める**（2026-12-23 の監査）。別の名前に取ってから
   // 書き換える・`Object.assign(props.style, …)`・分割代入など、並べた形の外から通っていた。
@@ -351,10 +351,11 @@ export function analyze(source, filename = 'input.tsx') {
     n.parent.parent.arguments.indexOf(n.parent) > 0 &&
     /^(?:React\.)?use(?:Effect|LayoutEffect|InsertionEffect|Memo|Callback|ImperativeHandle)$/.test(n.parent.parent.expression.getText(sf));
   // props の写しや style を入れたオブジェクトも、JSX に渡すだけか（変数に取った写しは、style を共有する）
-  const objectIsRead = n => {
+  // `style` でない名前で入れた style は、変数に取ったあとの使い方を追えない（`{ s: props.style }` の `q.s.padding = …`）
+  const objectIsRead = (n, key = 'style') => {
     if (!ts.isObjectLiteralExpression(n)) return false;
     const p = (outlet(n) ?? n).parent;
-    return ts.isJsxSpreadAttribute(p) || (ts.isVariableDeclaration(p) && aliasIsRead(p, 'props'));
+    return ts.isJsxSpreadAttribute(p) || (ts.isVariableDeclaration(p) && key === 'style' && aliasIsRead(p, 'props'));
   };
   // 値を入れ直す所・消す所（`a.b = …`・`[a.b] = …`・`for (a.b of …)`・`delete a.b`・`a.b++`）か
   function isWritten(n) {
@@ -379,7 +380,8 @@ export function analyze(source, filename = 'input.tsx') {
     if (ts.isJsxExpression(p) || ts.isSpreadAssignment(p) || ts.isJsxSpreadAttribute(p) || inHookDeps(v)) return true; // 写しは別の物になる
     if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v)
       return !isWritten(p) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
-    if ((ts.isPropertyAssignment(p) && p.initializer === v) || ts.isShorthandPropertyAssignment(p)) return objectIsRead(p.parent);
+    if ((ts.isPropertyAssignment(p) && p.initializer === v) || ts.isShorthandPropertyAssignment(p))
+      return objectIsRead(p.parent, ts.isComputedPropertyName(p.name) ? null : p.name.text);
     if (ts.isVariableDeclaration(p) && p.initializer === v) return aliasIsRead(p, 'style');
     return false;
   }
@@ -448,6 +450,7 @@ export function analyze(source, filename = 'input.tsx') {
     if (usesArguments(fn)) return false;
     return ts.isIdentifier(param.name) ? usesAreRead(param, param.name.text, readsProps) : patternIsRead(param.name, 'props');
   }
+  const forwarding = new Set();                   // 受けた props を通した部品。使われ方を最後に見る（strayUses）
   // 部品が受けた props から来た名前か。{ whole: true } は props 全体（と残り全部）、{ key, fallback } はその中の1つ。
   function fromProps(id, seen = new Set()) {
     if (!ts.isIdentifier(id) || assigned.has(id.text)) return null;
@@ -460,6 +463,7 @@ export function analyze(source, filename = 'input.tsx') {
       if (none && !(ts.isObjectLiteralExpression(none) && !none.properties.length)) return null;
       // 分けて受けた className は文字なので、ほかの props が書き換えられても変わらない
       if (!(element && (element.propertyName ?? element.name).getText(sf) === 'className') && !propsAreRead(d.fn, d.param)) return null;
+      forwarding.add(d.fn);
       pattern = d.param.name;
     } else if (d.kind === 'const' && d.init && !seen.has(d.init)) {
       const init = unwrap(d.init);
@@ -625,8 +629,59 @@ export function analyze(source, filename = 'input.tsx') {
     if (f.getText(sf) === 'Object.assign' && args[0] && namesComponent(args[0])) for (const a of args.slice(1)) {
       const literal = constLiteral(a, ts.isObjectLiteralExpression, 'props');
       if (!literal) passedElsewhere(a);
-      else for (const p of literal.properties) if (p.name?.getText(sf) === 'defaultProps') ts.isPropertyAssignment(p) ? spread(p.initializer) : passedElsewhere(p);
+      else for (const p of literal.properties) {
+        const key = p.name && !ts.isComputedPropertyName(p.name) ? p.name.text : null;       // null は、spread と計算した名前
+        if (key === 'defaultProps' && ts.isPropertyAssignment(p)) spread(p.initializer);
+        else if (key === 'defaultProps' || key === null) passedElsewhere(p);
+      }
     }
+  }
+  // --- 部品の使われ方 ---------------------------------------------------------------------------
+  // **渡す書き方を並べて探さない。渡す側を見られると分かる使い方だけを認める**（2026-12-23 の監査）。`createElement` の別名・
+  // `jsx()`・部品の別名・オブジェクトに入れて呼ぶ・`defineProperty` など、並べた形の外から13通りが通っていた。
+  const wrapper = /^(?:(?:React\.)?(?:memo|forwardRef)|Object\.assign)$/;
+  function strayUses(fn) {
+    const stray = new Set(), seen = new Set();
+    // 部品を指す名前の使い方を全部見る。どの宣言か決められない同じ名前も、この部品とみなす
+    const names = (text, node) => {
+      if (seen.has(node)) return;
+      seen.add(node);
+      for (const id of references.get(text) ?? []) {
+        const p = id.parent, d = resolve(id);
+        if ((p.name === id && !ts.isExportSpecifier(p) && !ts.isShorthandPropertyAssignment(p)) || ts.isImportSpecifier(p)) continue;
+        if (!d || d.node === node) use(id);
+      }
+    };
+    const use = n => {
+      const v = outlet(n);
+      if (!v) return;
+      const p = v.parent;
+      if (ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p) ||
+          ts.isExportAssignment(p) || ts.isExportSpecifier(p) || ts.isExpressionStatement(p) || inHookDeps(v)) return;
+      if (ts.isVariableDeclaration(p) && p.initializer === v && ts.isIdentifier(p.name) && p.parent.flags & ts.NodeFlags.Const)
+        return names(p.name.text, p);
+      if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v) {
+        const key = ts.isPropertyAccessExpression(p) ? p.name.text : string(p.argumentExpression);
+        let top = p;
+        while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top) top = top.parent;
+        const sets = ts.isBinaryExpression(top.parent) && top.parent.left === top && top.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        const called = ts.isCallExpression(p.parent) && p.parent.expression === p;
+        if (key !== null && (key === 'defaultProps' ? sets : !called || ['call', 'apply', 'bind'].includes(key)) && namesComponent(v)) return;
+      } else if (ts.isCallExpression(p)) {
+        const f = unwrap(p.expression), text = f.getText(sf), first = p.arguments[0] === v;
+        if (p.expression === v && namesComponent(v)) return;                                // A({ style: … })
+        if (first && creator.test(text)) return;
+        if (first && wrapper.test(text)) return use(p);                                     // 包んだ物も、同じ部品
+        if (ts.isPropertyAccessExpression(f) && ['map', 'flatMap', 'from'].includes(f.name.text) && namesComponent(v)) return;
+      }
+      stray.add(v);
+    };
+    if (ts.isFunctionDeclaration(fn)) { if (fn.name) names(fn.name.text, fn); }
+    else {
+      if (fn.name && ts.isIdentifier(fn.name)) names(fn.name.text, fn);
+      use(fn);
+    }
+    return stray;
   }
   const walk = n => {
     if (ts.isCallExpression(n)) call(n);
@@ -655,6 +710,8 @@ export function analyze(source, filename = 'input.tsx') {
     ts.forEachChild(n, walk);
   };
   walk(sf);
+  for (const n of new Set([...forwarding].flatMap(fn => [...strayUses(fn)])))
+    unknown(n, '受けたpropsを通す部品を、渡す値を読み取れない形で使っています（別の名前・関数の引数・オブジェクトなど）');
   out.limits = [...new Set(out.limits)];
   return out;
 }
