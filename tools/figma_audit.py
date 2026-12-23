@@ -81,7 +81,7 @@ from figma_direct import (CODE_LIMIT, EXPORTERS, MAX_AGE_LIMIT, READ_ERRORS, Not
 #: use_figma の1回で読む層の数。時間切れになるなら --nodes-per-call で下げる
 NODES_PER_CALL = 8000
 #: 結果の形の版。変わったら読み直しを求める
-FORM = 2
+FORM = 3
 #: 項目ごとに、場所を書く数（audit_core.js の WHERE と同じ）
 WHERE = 40
 EPS = 1
@@ -356,7 +356,7 @@ def build(conf, how, at, files, pages, unread, parts, words):
             'targets': [{'page': p['name'], 'units': len(p['units']), 'sections': len(p['sections']), 'nodes': sum(u['nodes'] for u in p['units'])} for p in pages],
             # 名前・ページ・区画・[x, 幅]・画面か（文字や線だけの物は「ほか」）
             'units': {u['id']: [u['name'], p['name'], u['section'], u['box'] and [u['box']['x'], u['box']['w']],
-                                'ほか' if u['type'] not in SCREENS + MASTERS else '隠れている' if not u['vis'] else '部品の本体' if u['type'] in MASTERS else '画面']
+                                'ほか' if u['type'] not in SCREENS + MASTERS else '隠れている' if not u['vis'] else '部品の本体' if u['type'] in MASTERS else '画面（1つの部品）' if u['type'] == 'INSTANCE' else '画面']
                       for p in pages for u in p['units']},
             'counts': dict(sorted(counts.items())), 'where': dict(sorted(where.items())), 'unseen': unseen,
             'usage': {k: dict(sorted(v.items())) for k, v in usage.items()}, 'noPage': no_page, 'placeholders': list(tags.values()),
@@ -381,6 +381,8 @@ def state_findings(conf, d):
     zones = {h['section'] for h in d['headers']}
     screens = {i: u for i, u in d['units'].items() if i not in head_ids and (u[4] == '画面' or (u[4] == '部品の本体' and u[2] in zones))}
     out, why, n = {}, {}, {k: set() for k in [c['ideal'], *c['states']]}
+    # 画面そのものが1つの部品だと、中の部品は読めていない。**比べたことにしない**
+    why.update({i: '画面そのものが1つの部品なので、中の部品を見ていない' for i, u in d['units'].items() if i not in head_ids and u[4] == '画面（1つの部品）'})
     done = set()
     for h in d['headers']:
         members = {}
@@ -418,7 +420,7 @@ def state_findings(conf, d):
     for uid, w in why.items():
         if uid not in done:
             left.setdefault(w, []).append(uid)
-    unseen = [f'状態の列: {w}画面 {len(ids)} 枚（例: {"・".join(screens[i][0] + " " + i for i in ids[:3])}）' for w, ids in sorted(left.items())]
+    unseen = [f'状態の列: {w}画面 {len(ids)} 枚（例: {"・".join(d["units"][i][0] + " " + i for i in ids[:3])}）' for w, ids in sorted(left.items())]
     hidden = sum(u[4] == '隠れている' for u in d['units'].values())
     if hidden:
         unseen.append(f'状態の列: 隠れている画面 {hidden} 枚')
@@ -705,9 +707,13 @@ def self_test():
                 ('Ideal の画面が無い', {'parts': [part(used=ok['used'], headers=[{**head, 'columns': [['Loading', 400, 100]]}])]}, 'Ideal の画面が無い画面 2 枚'),
                 ('状態の画面が隠れている', {'parts': [ok], 'pages': moved(n1_3={'vis': False}, n1_4={'vis': False})}, '隠れている画面 2 枚'),
                 ('区画に入っていない', {'parts': [ok], 'pages': moved(n1_3={'section': None}, n1_4={'section': None})}, 'どの区画にも入っていない画面 2 枚'),
+                ('画面が1つの部品な', {'parts': [ok], 'pages': moved(n1_3={'type': 'INSTANCE'}, n1_4={'type': 'INSTANCE'})}, '中の部品を見ていない画面 2 枚'),
+                ('Ideal が1つの部品な', {'parts': [ok], 'pages': moved(n1_2={'type': 'INSTANCE'})}, 'Ideal の画面が無い画面 2 枚'),
                 ('大きさを読めない', {'parts': [ok], 'pages': moved(n1_3={'box': None}, n1_4={'box': None})}, '大きさを読めない画面 2 枚')):
             rc, out = go(setting=cols, **kw)
             ck(rc == 2 and '状態の列「Loading」は、1枚も比べられませんでした' in out and word in out, f'**{why}ので比べていないのに通したか、理由を言わない**（{rc}）{out}')
+        rc, out = go([ok], setting=cols, pages=moved(n1_4={'type': 'INSTANCE'}))
+        ck(rc == 0 and '比べた画面 2 枚' in out and '中の部品を見ていない画面 1 枚（例: 重なり 1:4）' in out, f'**画面そのものが1つの部品なのに、比べたと言った**（{rc}）{out}')
         rc, out = go([ok], setting={'stateColumns': {**cols['stateColumns'], 'states': ['Loading', 'Error']}})
         ck(rc == 2 and '状態の列「Error」は' in out, f'**1つの状態だけ1枚も比べていないのに通した**（{rc}）{out}')
         rc, out = go([ok], setting=cols, pages=moved(n1_5={'type': 'TEXT'}, n1_4={'type': 'COMPONENT'}))

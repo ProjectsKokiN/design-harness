@@ -35,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
-from figma_names import css_name  # noqa: E402
+from figma_names import css_name, original_name  # noqa: E402
 
 #: Figma の scopes → 用途
 SCOPE_USAGE = {"TEXT_FILL": "text", "FRAME_FILL": "surface", "SHAPE_FILL": "shape",
@@ -197,6 +197,12 @@ def figma_pairs(paths):
     return pairs
 
 
+def twin_names(paths):
+    """書き出しに `名前#ID` で入っている、同じ名前の部品（#239）の元の名前。"""
+    names = {n for p in paths for n in (json.loads(Path(p).read_text(encoding="utf-8")).get("componentSets") or {})}
+    return sorted({original_name(n) for n in names if original_name(n) != n})
+
+
 def check(cfg_path):
     if not cfg_path.exists():
         return 2, [f"設定がありません: {cfg_path}",
@@ -288,6 +294,10 @@ def check(cfg_path):
     odd = sorted(n for n in variables if _css(n).startswith("（"))
     if odd:
         head += f"\n  **見ていない変数 {len(odd)} 件**（名前が記号だけで、CSS の変数名にできない）: {'・'.join(odd[:5])}"
+    twins = twin_names([base / p for p in conf.get("frames") or []])
+    if twins:
+        head += (f"\n  **同じ名前の部品 {len(twins)} 件**（{'・'.join(twins[:5])}）は、画面に置いた物がどちらか決められないので、"
+                 "置いた先の面との組を表に入れていません。どれが正かを書き出し器の CANONICAL（REST は --canonical）で宣言してください")
     if used == 0:
         return 2, [head, "**役割の分かるトークンの使用が 0 件です。**0 件は「合っている」ではなく「見ていない」です"]
     if bad:
@@ -383,7 +393,18 @@ def self_test():
         keep[0][0].write_text(json.dumps(odd), encoding="utf-8")
         keep[1][0].write_text(keep[1][1].replace("fill=Text/Neutral/Default", 'fill=Text/Neutral/Default", "1|x|TEXT|1|1|0|0|fill=●'), encoding="utf-8")
         rc, out = run(good)
-        ck(rc == 0 and any("●" in x for x in out), f"**記号だけの名前の変数で落ちたか、見ていないと言わない**: {rc} {out}")
+        ck(rc == 0 and any("見ていない変数 1 件" in x and "●" in x for x in out), f"**記号だけの名前の変数で落ちたか、見ていないと言わない**: {rc} {out}")
+        for f, was in keep:
+            f.write_text(was, encoding="utf-8")
+        # 同じ名前の部品（`名前#ID`・#239）は、置いた先の面との組を作れないことを言う
+        twins = json.dumps({"componentSets": {f"Card#{i}": {"variants": {}} for i in ("1:1", "2:2")}})
+        (root / "figma" / "twins.json").write_text(twins, encoding="utf-8")
+        ck(twin_names([root / "figma" / "twins.json", root / "figma" / "frames.json"]) == ["Card"], "同じ名前の部品を見分けない")
+        c = json.loads(cfg.read_text(encoding="utf-8"))
+        c["frames"].append("figma/twins.json")
+        cfg.write_text(json.dumps(c), encoding="utf-8")
+        rc, out = check(cfg)
+        ck(rc == 0 and any("同じ名前の部品 1 件" in x and "Card" in x for x in out), f"**同じ名前の部品の組を見ていないと言わない**: {rc} {out}")
         for f, was in keep:
             f.write_text(was, encoding="utf-8")
         rc, out = run(".a{background:var(--text-neutral-default)}\n")
