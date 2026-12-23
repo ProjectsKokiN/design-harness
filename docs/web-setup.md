@@ -265,6 +265,55 @@ node design/harness/engine/web_render_check.mjs --jobs 4 design/web-render.json
 段の実行役から回すと、時間切れのときも、測った件・違反のあった件・測っていない件が出ます。
 並べる数を増やしすぎると、動きの記録が足りずに測れない件が出ます。そのときは減らしてください。
 
+## 8.6 画面の枠を、承認された参照と照らす（#207・#234）
+
+`engine/web_layout_check.mjs` は、画面の枠の位置と大きさを数値で照らします。照合をその場のスクリプトで書かず、
+`design/web-layout.json` に宣言します。パスは、いま居る場所（`--root` で変えられる）からの相対です。
+
+```json
+{
+  "references": {
+    "figma": {"kind": "figma", "file": "design/figma/frames.json"},
+    "公開版": {"kind": "approved", "file": "design/reference/dialog.json", "sha256": "…64桁…", "why": "この窓は Figma に無い"}
+  },
+  "screens": [{
+    "name": "一覧・通常・1440", "url": "http://127.0.0.1:8802/list", "viewport": {"width": 1440, "height": 960},
+    "steps": [{"click": "#filter"}],
+    "parts": [
+      {"name": "共通の部品", "reference": "figma", "frame": "12:34", "origin": "page",
+       "nodes": {"12:40": "[data-figma=\"12:40\"]", "12:51": "#rows"},
+       "skip": [{"node": "12:51", "dims": ["h"], "why": "実データの件数が違う"}]},
+      {"name": "絞り込みの窓", "reference": "公開版", "state": "絞り込み", "origin": "panel",
+       "nodes": {"panel": "#panel", "ok": "#panel .ok"}}
+    ]
+  }],
+  "exclude": [{"section": "旧版", "why": "公開しない"}, {"frame": "12:99", "why": "説明の絵"}],
+  "lists": [{"name": "見やすさの検査", "file": "design/a11y.json", "at": "screens", "key": "url"}]
+}
+```
+
+- **部位（parts）ごとに、参照・画面の ID・原点を書きます。**`origin` は `page`（画面の左上）か、原点にする枠の ID です。
+  窓（モーダル）は、窓の枠を原点にすると、窓の中の距離だけを照らせます
+- **書き出しの画面は、全部どこかに書きます。**状態や幅の違いも Figma では別の画面なので、同じ扱いです。載っていない画面は
+  一覧で出て不合格です。照らさない画面は `exclude` に理由を書きます（書き出しに無い宣言も不合格）
+- 照らすのは横・縦の位置、幅、高さです。**中身で高さが決まる枠（HUG）の高さも照らします。**照らせない寸法だけを `skip` に
+  理由つきで書きます。許す差は `tolerance`（既定 2px）
+- Figma の画面の幅と `viewport` の幅が違えば不合格です。窓だけを描いた画面など、外枠の無いものは部位に
+  `"noFrame": "理由"` と書き、`origin` を枠の ID にします
+- 画面に無い・見えていない・2つ以上に当たる枠は不合格です
+- `lists` に、ほかの検査の対象の一覧を書くと、照らす画面がそこにも載っているかを見ます（載せない画面は `except` に理由）
+- `nodes` に書いていない枠の数は、結果の `unmapped` に出ます（落としません）。照らしていない寸法と画面は `notes` に出ます
+- `--jobs N`・途中経過・測り残しの扱いは、表示の点検（8.5）と同じです
+
+**承認した時点の実測**は、画面に `"capture": {"panel": "#panel", "ok": "#panel .ok"}` を書いて作ります。
+
+```sh
+node design/harness/engine/web_layout_check.mjs --capture 絞り込み --out design/reference/dialog.json design/web-layout.json
+```
+
+作っただけでは承認になりません。**本人が承認してから**、出たハッシュを `references` に書きます。中身が変わると止まります。
+いまの実装をそのまま正解にしないでください（Figma にある枠は、Figma の書き出しを参照にします）。
+
 ## 9. 関門へ接続する
 
 `ci/verify.sh.template` を参照し、案件のverify入口と自動検査へ、禁止パターン、種まき、生成物一致、書き出しのハッシュ・鮮度、実装網羅、再現性、木の照合、期待値の出どころ、数値照合、WebKit、限界報告を接続します。

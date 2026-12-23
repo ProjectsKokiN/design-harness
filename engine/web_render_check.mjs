@@ -19,11 +19,10 @@
 // 判定は getBoundingClientRect・getComputedStyle・elementFromPoint・アニメーションのイベントだけで行う。
 // **画像の見比べで合否を決めない**（見た目の評価はデザイナー本人）。
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった（ブラウザが無い・動きが落ち着かない・宣言が足りない）。
-import { appendFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { chromium, webkit } from 'playwright';
+import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
@@ -477,32 +476,11 @@ function validate(config) {
   }
 }
 
-// 測る予定の全件（ブラウザ × 画面 × 幅と高さ）。名前は1件ずつ違う
-function planOf(config, browsers) {
-  const plan = [], used = new Map();
-  for (const browser of browsers) for (const p of config.pages) for (const vp of p.viewports) {
-    const base = `${browser} ${vp.width}x${vp.height} ${p.name ?? p.url}`.replace(/\s+/g, ' '), n = (used.get(base) ?? 0) + 1;
-    used.set(base, n);
-    plan.push({browser, p, vp, id: n > 1 ? `${base}（${n}つ目）` : base});
-  }
-  return plan;
-}
-
-// 途中経過。段の実行役（stage_run.py）が、時間切れのときに「測った物・測っていない物」を言うために読む
-function progress(kind, id) {
-  if (process.env.HARNESS_STAGE_PROGRESS) appendFileSync(process.env.HARNESS_STAGE_PROGRESS, `${kind}\t${id}\n`);
-}
-
 export async function check(config) {
   validate(config);
   const settleMs = config.settleMs ?? 5000;
-  const results = [];
-  const browsers = ['chromium', 'webkit'].filter(n => (config.browsers ?? ['chromium', 'webkit']).includes(n));
-  const plan = planOf(config, browsers);
-  if (!plan.length) throw new Error('測るブラウザがありません（対象0件）');
-  const jobs = config.jobs ?? 1;
-  if (!Number.isInteger(jobs) || jobs < 1) throw new Error(`jobs は 1 以上の整数で書きます: ${jobs}`);
-  for (const u of plan) progress('plan', u.id);
+  const browsers = pickBrowsers(config, ['chromium', 'webkit']);
+  const plan = named(browsers.flatMap(browser => config.pages.flatMap(p => p.viewports.map(vp => ({browser, p, vp, label: `${vp.width}x${vp.height} ${p.name ?? p.url}`})))));
 
   const measure = async (browser, {browser: name, p, vp}, results) => {
     const allow = (p.allow ?? []).map(a => ({check: a.check, selector: a.selector, by: a.by}));
@@ -586,37 +564,7 @@ export async function check(config) {
     } finally { await ctx.close(); }
   };
 
-  // 束ごとに自分のブラウザを起こす。1つの束のブラウザが落ちても、ほかの束は続く
-  const done = new Set();
-  const bundle = async units => {
-    let browser, name;
-    try {
-      for (const u of units) {
-        if (u.browser !== name) {
-          if (browser) await browser.close();
-          browser = null; name = u.browser;
-          browser = await (name === 'chromium' ? chromium : webkit).launch({headless: true, ...(name === 'chromium' && config.chromiumChannel ? {channel: config.chromiumChannel} : {})});
-        }
-        const own = [];
-        await measure(browser, u, own);
-        results.push(...own);
-        if (own.some(r => r.status === 'unverified')) continue;      // 測れなかった件は「測った」に入れない
-        done.add(u.id);
-        progress(own.some(r => r.status === 'failed') ? 'failed' : 'done', u.id);
-      }
-    } catch (e) {
-      results.push({browser: name, status: 'unverified', why: String(e)});
-    } finally { if (browser) await browser.close().catch(() => {}); }
-  };
-  // ブラウザごとに分ける（1つが起きなくても、もう1つは測る）。その中を束に分ける
-  for (const name of browsers) {
-    const units = plan.filter(u => u.browser === name), n = Math.min(jobs, units.length);
-    await Promise.all(Array.from({length: n}, (_, k) => bundle(units.filter((_, i) => i % n === k))));
-  }
-  // **予定の全件と突き合わせる。**欠けがあれば、違反が無くても確かめられなかった（2）
-  const left = plan.filter(u => !done.has(u.id)).map(u => u.id);
-  if (left.length) results.push({status: 'unverified', why: `${plan.length} 件のうち ${left.length} 件を測っていません`, left});
-  return {results, plan: {total: plan.length, measured: done.size, left}, limits: [
+  return {...await runPlan(config, plan, measure), limits: [
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS に書かれた規則だけで見分けます（スクリプトで出す物は hidden に数えます）',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',
@@ -631,6 +579,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (values.jobs !== undefined) config.jobs = Number(values.jobs);
     const result = await check(config);
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    process.exitCode = result.results.some(r => r.status === 'unverified') ? 2 : result.results.some(r => r.status === 'failed') ? 1 : 0;
+    process.exitCode = exitCode(result.results);
   } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 2; }
 }

@@ -1,0 +1,65 @@
+// ブラウザで画面を1件ずつ測る検査の、共通の回し方（#232・#234）。
+// web_render_check.mjs と web_layout_check.mjs が使う。単体では動かない
+//
+// - 予定の全件を先に決め、束に分けて並べて測る。束ごとに自分のブラウザを起こすので、1つが落ちてもほかは続く
+// - 予定と、測り終えた件を突き合わせる。**欠けがあれば確かめられなかった（2）**
+// - 途中経過を $HARNESS_STAGE_PROGRESS に書く。段の実行役（stage_run.py）が、時間切れのときに読む
+import { appendFileSync } from 'node:fs';
+import { chromium, webkit } from 'playwright';
+
+const TYPES = {chromium, webkit};
+
+function progress(kind, id) {
+  if (process.env.HARNESS_STAGE_PROGRESS) appendFileSync(process.env.HARNESS_STAGE_PROGRESS, `${kind}\t${id}\n`);
+}
+
+export function pickBrowsers(config, fallback) {
+  const wanted = config.browsers ?? fallback;
+  const browsers = Object.keys(TYPES).filter(n => Array.isArray(wanted) && wanted.includes(n));
+  if (!browsers.length) throw new Error('測るブラウザがありません（対象0件）');
+  return browsers;
+}
+
+// 測る件に、1件ずつ違う名前を付ける。units は {browser, label, …}
+export function named(units) {
+  const used = new Map();
+  return units.map(u => {
+    const base = `${u.browser} ${u.label}`.replace(/\s+/g, ' '), n = (used.get(base) ?? 0) + 1;
+    used.set(base, n);
+    return {...u, id: n > 1 ? `${base}（${n}つ目）` : base};
+  });
+}
+
+// plan を全部測り、{results, plan} を返す。measure(browser, unit, rows) が rows に {status} の行を足す
+export async function runPlan(config, plan, measure) {
+  const jobs = config.jobs ?? 1;
+  if (!Number.isInteger(jobs) || jobs < 1) throw new Error(`jobs は 1 以上の整数で書きます: ${jobs}`);
+  const results = [], done = new Set();
+  for (const u of plan) progress('plan', u.id);
+  const bundle = async (name, units) => {
+    let browser;
+    try {
+      browser = await TYPES[name].launch({headless: true, ...(name === 'chromium' && config.chromiumChannel ? {channel: config.chromiumChannel} : {})});
+      for (const u of units) {
+        const own = [];
+        await measure(browser, u, own);
+        results.push(...own);
+        if (own.some(r => r.status === 'unverified')) continue;      // 測れなかった件は「測った」に入れない
+        done.add(u.id);
+        progress(own.some(r => r.status === 'failed') ? 'failed' : 'done', u.id);
+      }
+    } catch (e) {
+      results.push({browser: name, status: 'unverified', why: String(e)});
+    } finally { if (browser) await browser.close().catch(() => {}); }
+  };
+  for (const name of new Set(plan.map(u => u.browser))) {
+    const units = plan.filter(u => u.browser === name), n = Math.min(jobs, units.length);
+    await Promise.all(Array.from({length: n}, (_, k) => bundle(name, units.filter((_, i) => i % n === k))));
+  }
+  const left = plan.filter(u => !done.has(u.id)).map(u => u.id);
+  if (left.length) results.push({status: 'unverified', why: `${plan.length} 件のうち ${left.length} 件を測っていません`, left});
+  return {results, plan: {total: plan.length, measured: done.size, left}};
+}
+
+// **違反が最初。**測れなかった件が混ざっても、見つけた違反を「確かめられなかった（2）」に紛れさせない
+export const exitCode = results => !results.length ? 2 : results.some(r => r.status === 'failed') ? 1 : results.some(r => r.status !== 'checked') ? 2 : 0;

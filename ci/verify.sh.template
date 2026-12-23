@@ -134,6 +134,8 @@ after() {  # after <前提の段の名前>
 #   with_server 'node design/checks/serve.mjs out @PORT@'      # @PORT@ が、取ったポートになる
 #   server_config design/web-render.json                       # 設定の URL を差し替えた写しを作る
 #   step "表示の点検" node design/harness/engine/web_render_check.mjs @CONFIG@
+#   # Web の画面の枠を、Figma の書き出しと承認した実測で照らす（docs/web-setup.md の 8.6）
+#   step "配置の照合" node design/harness/engine/web_layout_check.mjs @CONFIG@        # server_config design/web-layout.json
 #   # 画面が多いときは束に分けて並べ、待ち時間を延ばす（欠けた束があれば通りません）
 #   HARNESS_STAGE_TIMEOUT=1800 step "表示の点検" node design/harness/engine/web_render_check.mjs --jobs 4 @CONFIG@
 #

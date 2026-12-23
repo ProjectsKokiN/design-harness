@@ -4,6 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
+import { exitCode } from './web_run.mjs';
 
 // 見えている文字だけを集める。白い字・枠の外までは見ない（それは描画の点検の仕事）
 const squeeze=s=>s.replace(/\s+/g,'');
@@ -115,6 +116,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const result=await check(JSON.parse(await readFile(process.argv[2],'utf8')));
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
-    process.exitCode=result.results.some(r=>r.status==='unverified')?2:result.results.some(r=>r.status==='failed')?1:0;
+    process.exitCode=exitCode(result.results);
   } catch(e) {process.stderr.write(String(e)+'\n');process.exitCode=2;}
 }
