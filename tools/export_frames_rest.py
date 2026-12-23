@@ -39,6 +39,8 @@ FIGMA_TOKEN が要る（環境から読む。値は表示しない）。
     2  確かめられなかった（鍵が無い・応答が読めない・対象0件・変数の対応表が無い）
 """
 import argparse
+import contextlib
+import io
 import json
 import math
 import os
@@ -902,11 +904,15 @@ def frames_of(doc):
 
 
 def compare_hashes(manifest_path, rest_path):
-    """器が返した行のハッシュ（manifest）と、REST の行を比べる。違う行の番号を返す。"""
+    """器が返した行のハッシュ（manifest）と、REST の行を比べる。
+
+    返すのは（違う行の番号・比べた行の数・**REST の書き出しにあるのに一覧に無い画面**）。最後の物は比べて
+    いないので、呼ぶ側は合格にしない（2026-12-23。空の一覧が「0 行すべて一致」で通っていた）。"""
     m = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     m = m.get("frames", m)
     r = frames_of(json.loads(Path(rest_path).read_text(encoding="utf-8")))
     out, total = {}, 0
+    unseen = sorted(set(r) - set(m))
     for fid, info in m.items():
         rows = (r.get(fid) or {}).get("rows")
         if rows is None:
@@ -922,7 +928,7 @@ def compare_hashes(manifest_path, rest_path):
         if "idsHash" in info and info["idsHash"] != fnv(js((r.get(fid) or {}).get("ids"))):
             out[fid + " の ID の一覧"] = "違う"
             total += 1
-    return out, total
+    return out, total, unseen
 
 
 def compare(a_path, b_path):
@@ -1001,6 +1007,22 @@ def self_test():
         ck(main(["--compare-hashes", str(hs), str(b)]) == 1, "ハッシュが違うのに同じと言った")
         ai = Path(td) / "ai.json"
         ai.write_text(js({"frames": {"1": {"rows": ["0|A|FRAME|1|1|0|0|fill=X"], "ids": ["1:1"]}}}), encoding="utf-8")
+        # 空の一覧・一覧に無い画面・形の違う一覧を「一致」にしない（2026-12-23）
+        for name, doc, rest in (("空の一覧", {"frames": {}}, a), ("両方とも空", {"frames": {}}, None),
+                                ("行の無い画面だけ", {"frames": {"1": {"hashes": []}}}, "rowless"), ("形が違う一覧", [], a)):
+            he, target = Path(td) / "he.json", rest if isinstance(rest, Path) else Path(td) / "e.json"
+            he.write_text(js(doc), encoding="utf-8")
+            if not isinstance(rest, Path):
+                target.write_text(js({"frames": {"1": {"rows": []}} if rest else {}}), encoding="utf-8")
+            ck(main(["--compare-hashes", str(he), str(target)]) == 2, f"**{name}を一致と言った**")
+        (Path(td) / "e.json").write_text(js({"frames": {}}), encoding="utf-8")
+        ck(main(["--compare", str(Path(td) / "e.json"), str(Path(td) / "e.json")]) == 2, "**両方とも空の書き出しを一致と言った**")
+        two = Path(td) / "two.json"
+        two.write_text(js({"frames": {"1": {"rows": ["0|A|FRAME|1|1|0|0|fill=X"]}, "2": {"rows": ["0|B|FRAME|1|1|0|0"]}}}), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = main(["--compare-hashes", str(hs), str(two)])
+        ck(rc == 2 and "比べていません" in err.getvalue() and ": 2" in err.getvalue(), f"**一覧に無い画面を黙って通した**: rc={rc} {err.getvalue()}")
         hi = Path(td) / "hi.json"
         hi.write_text(js({"frames": {"1": {"total": 1, "hashes": [fnv("0|A|FRAME|1|1|0|0|fill=X")],
                                            "idsHash": fnv(js(["9:9"]))}}}), encoding="utf-8")
@@ -1208,8 +1230,6 @@ def self_test():
                 os.environ["FIGMA_TOKEN"] = keep_tok
 
     # ── 鍵を付ける通信の守り（#221）。**にせのサーバーと、にせの値だけ**で見る ──────────
-    import contextlib
-    import io
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
     FAKE = "FAKE-TOKEN-not-real-0002"
@@ -1327,14 +1347,23 @@ def main(argv=None):
             return self_test()
     if a.compare_hashes:
         try:
-            bad, total = compare_hashes(*a.compare_hashes)
-        except (OSError, KeyError, json.JSONDecodeError) as e:
+            bad, total, unseen = compare_hashes(*a.compare_hashes)
+        except (OSError, KeyError, TypeError, AttributeError, ValueError) as e:
             print(f"比べられません: {e}", file=sys.stderr)
             return 2
         if bad:
             n = sum(len(v) if isinstance(v, list) else 1 for v in bad.values())
             print(f"**{n} 行が違います**（{total} 行中）: " + js(bad), file=sys.stderr)
+        if unseen:
+            print(f"**REST の書き出しの {len(unseen)} 画面（変異）が、器の行のハッシュにありません。比べていません**: "
+                  + "、".join(unseen[:20]) + (" ほか" if len(unseen) > 20 else "")
+                  + "\n  器の戻りを分けて取ったときは、1つのファイルの frames にまとめてから渡してください", file=sys.stderr)
+        if bad:
             return 1
+        if unseen or not total:
+            if not total:
+                print("**1行も比べていません**（器の行のハッシュが空です）。一致したとは言えません", file=sys.stderr)
+            return 2
         print(f"{total} 行すべて一致しました（ハッシュ）")
         return 0
     if a.compare:
@@ -1348,6 +1377,9 @@ def main(argv=None):
             for d in diffs[:60]:
                 print("  " + d, file=sys.stderr)
             return 1
+        if not total:
+            print("**1行も比べていません**（どちらの書き出しも空です）。一致したとは言えません", file=sys.stderr)
+            return 2
         print(f"{total} 行すべて一致しました")
         return 0
     try:

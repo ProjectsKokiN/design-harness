@@ -93,6 +93,7 @@ return JSON.stringify({ $meta: { declared: c.declared, pages: c.pages }, result 
 
 - 変数は REST では id しか返らないので、`export_variables.js` の出力（2026-11-03 から `id`・`key`・全モードの値を書く）を `--variables` に渡す
 - 同じ行になるかは、器に行ごとのハッシュだけを返させ（`TRANSFER_MODE = 'manifest'`）、`--compare-hashes` で照合する
+  （REST の書き出しにあるのに器のハッシュに無い画面があれば、終了 2 で名前を出す。分けて取ったら1つの `frames` にまとめる）
 - portfolio の 23 画面（964 行）で 960 行が一致。残り 4 行は REST では区別できない違い（部品の上書きで、効果のスタイルだけか中身もか）
 - 両方の器で、部品の性質（props）は**名前の順**に並べる（Plugin API の返す順に決まりが無く、REST と合わせられないため）
 
