@@ -22,6 +22,15 @@ PlantTalk の取り込み（同日）で、もう 1 つ分かりました。
 - 原本の置き場が無い段が echo だけで終わり、**通った段と同じ表示・終了コード 0** だった
 - 依存が無くて組み立てが落ち、**そこから先の 18 段が落ちた**（準備の問題かコードの問題か分からない）
 
+同じ案件（2026-12-10〜17・#248・#247）で、環境が理由の失敗も「通常の不合格」に見えていました。
+
+- 親・制作・監査が同じポートで検査を並べて回し、**互いのサーバーを止め合った**（回し直すと通った）
+- 検査の一時フォルダが17個残って空きが尽き、**画面の段が3つ落ちた**（空きを作ると通った）
+
+そこで、検査用のサーバーは実行ごとに空いているポートで起こし、止める合図を受けたら段と
+サーバーを止め、強制終了で残った作業フォルダは次の検査の始めに回収するようにしました。
+ここでは**2本を同時に回す・途中で止める・強制終了する・空き容量を宣言する**を見ます。
+
 そこで段の結果を**通過・不合格・未実施・中断**に分けて控えるようにしました（2026-12-23）。
 ここでは決まった作り物（正常・実違反・準備不足・前提の段の失敗・時間切れ・呼ばれなかった段・
 段が自分で言う未実施・準備だけ見る入口）で、**ログの見え方と終了コードの両方**を見ます。
@@ -41,12 +50,16 @@ PlantTalk の取り込み（同日）で、もう 1 つ分かりました。
     1  どれかが違った
     2  **確かめられなかった**（git が無い・元ファイルを読めない・submodule を作れない）
 """
+import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -121,7 +134,7 @@ def build(base: Path, git: str):
     # **段を回す道具だけは本物**（#174）。作り物にすると、どの段も 0 を返して
     # 段の判定そのものを試せなくなる
     # 段の結果をまとめる道具も本物（#240）。作り物にすると、未実施が関門に届くかを試せない
-    for real in ("stage_run.py", "stage_result.py", "_utf8.py"):
+    for real in ("stage_run.py", "stage_result.py", "stage_env.py", "_utf8.py"):
         shutil.copy(HERE.parent / "tools" / real, up / "tools" / real)
     (up / "engine" / "design_check.py").write_text(STUB, encoding="utf-8")
 
@@ -153,19 +166,114 @@ def build(base: Path, git: str):
     return prj, None
 
 
-def run(prj: Path, home: Path, target=None, stub="", expected=None, extra=None):
+def run_env(home: Path, stub="", expected=None, extra=None):
     env = {k: v for k, v in os.environ.items()
            if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
-                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT")}
+                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_TMP",
+                        "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG")}
+    # **一時フォルダの置き場は、この試験だけの物にする**（#247）。検査は始めに、置き場に残った
+    # 持ち主の居ない作業フォルダを回収する。本物の置き場で回すと、並べて回したほかの試験の物や、
+    # この機体に残っている本物の作業フォルダまで回収してしまう
+    tmp = home.parent / "tmp"
+    tmp.mkdir(exist_ok=True)
     env.update(HOME=str(home), FIGMA_TOKEN="x", PYTHON=sys.executable,
-               PYTHONDONTWRITEBYTECODE="1", STUB_RC=stub)
+               PYTHONDONTWRITEBYTECODE="1", STUB_RC=stub, TMPDIR=str(tmp))
     env.update(extra or {})
     if expected is not None:
         env["HARNESS_EXPECTED_FAILURES"] = expected
+    return env
+
+
+def run(prj: Path, home: Path, target=None, stub="", expected=None, extra=None):
     cmd = ["bash", "design/verify.sh"] + ([target] if target else [])
-    r = subprocess.run(cmd, cwd=str(prj), env=env, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=300)
+    r = subprocess.run(cmd, cwd=str(prj), env=run_env(home, stub, expected, extra), capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=300)
     return r.returncode, r.stdout + r.stderr
+
+
+def spawn(prj: Path, home: Path, log: Path, target=None, extra=None):
+    """検査を裏で始める（同時に回す・途中で止める試験のため）。自分の組にして、合図を組へ送れるようにする。"""
+    cmd = ["bash", "design/verify.sh"] + ([target] if target else [])
+    with open(log, "wb") as f:
+        return subprocess.Popen(cmd, cwd=str(prj), env=run_env(home, extra=extra), stdout=f,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError, TypeError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def answers(port) -> bool:
+    """そのポートで、誰かが聞いているか（127.0.0.1 だけ）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=1):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def wait_words(path: Path, n: int, seconds=60):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if text.endswith("\n") and len(text.split()) >= n:
+            return text.split()
+        time.sleep(0.1)
+    return []
+
+
+def wait_gone(pids, seconds=20) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if not any(pid_alive(p) for p in pids):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+#: 段の役（#248・#247）。孫を起こし、自分・孫の PID、作業フォルダ、段ごとの一時フォルダ、ポートを
+#: 書き残してから待つ。**止めたあとに何が残るか**を見るため
+KID = '''import os, subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+tmp = os.environ.get("HARNESS_STAGE_TMP", "-")
+if tmp != "-":
+    open(os.path.join(tmp, "big.bin"), "w").write("x")
+with open(os.environ["STUB_OUT"], "w", encoding="utf-8") as f:
+    f.write(" ".join([str(os.getpid()), str(p.pid), os.environ.get("HARNESS_RUN_DIR", "-"), tmp,
+                      os.environ.get("HARNESS_PORT", "-")]) + "\\n")
+time.sleep(120)
+'''
+
+#: 段の役。渡された URL を読んで中身を確かめ、差し替えた設定の URL が同じサーバーを指すかを見る
+SEE = '''import json, os, socket, sys, time, urllib.parse
+time.sleep(1.5)                                   # 同時に回したとき、重なるようにする
+u = urllib.parse.urlsplit(sys.argv[1])
+c = socket.create_connection((u.hostname, u.port), timeout=10)
+c.sendall(b"GET /index.html HTTP/1.0\\r\\n\\r\\n")
+data = b""
+while True:
+    part = c.recv(4096)
+    if not part:
+        break
+    data += part
+conf = json.load(open(sys.argv[2], encoding="utf-8"))
+ok = data.endswith(os.environ["SITE_WANT"].encode()) \\
+    and conf["pages"][0]["url"] == sys.argv[1] + "/index.html" \\
+    and sys.argv[1] == os.environ["HARNESS_URL"]
+if os.environ.get("STUB_OUT"):
+    with open(os.environ["STUB_OUT"], "w", encoding="utf-8") as f:
+        f.write(os.environ.get("HARNESS_RUN_DIR", "-") + "\\n")
+sys.exit(0 if ok else 1)
+'''
 
 
 def results(path: Path):
@@ -199,6 +307,12 @@ class Variant:
 
 
 def main(argv=None):
+    # shell の `&` や nohup で起こされると SIGINT・SIGHUP が「無視」で引き継がれ、
+    # 途中で止める試験が、止まるのを待ち続ける（道具は無視を尊重する）。既定に戻してから回す
+    for name in ("SIGINT", "SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) == signal.SIG_IGN:
+            signal.signal(sig, signal.default_int_handler if name == "SIGINT" else signal.SIG_DFL)
     git = shutil.which("git")
     if not git or not shutil.which("bash"):
         print("git か bash がありません。**確かめられないので落とします**", file=sys.stderr)
@@ -518,7 +632,7 @@ def main(argv=None):
         #     見る道具は本物の stage_run.py と stage_result.py（stage_check.py だけ身代わり）
         real_tools = base / "real_tools"
         real_tools.mkdir()
-        for name in ("stage_run.py", "stage_result.py", "_utf8.py"):
+        for name in ("stage_run.py", "stage_env.py", "stage_result.py", "_utf8.py"):
             shutil.copy(HERE.parent / "tools" / name, real_tools / name)
         (real_tools / "stage_check.py").write_text(CHECK_STANDIN, encoding="utf-8")
         tiny = base / "tiny_verify.sh"
@@ -542,6 +656,212 @@ def main(argv=None):
            f"本物の stage_check.py が、段を回す道具の自己検査を通していない（rc={p.returncode}）", out)
         ck(list(got) == ["段の健全性"] and got["段の健全性"]["status"] == "pass",
            f"**道具の自己検査の作り物の段が、本物の控えに書かれた**: {sorted(got)}")
+
+        # ══ 検査を回す環境（ポート・後始末・作業フォルダ・空き容量。#248・#247・2026-12-23）══
+        py = sys.executable
+        # 一時フォルダの置き場を、この試験だけの物にする（検査の作業フォルダは $TMPDIR に作られる）。
+        # **本物の一時フォルダで回収を走らせない**: 並べて回したほかの試験の物を、互いに回収してしまう
+        tmpdir = base / "tmp"                       # run_env が渡している置き場
+        ck(tmpdir.is_dir() and list(tmpdir.iterdir()) == [],
+           f"ここまでの試験のあと、一時フォルダに物が残っている: {[x.name for x in tmpdir.iterdir()] if tmpdir.is_dir() else '置き場が無い'}")
+        tmp_env = {"TMPDIR": str(tmpdir)}
+        kid, see = base / "kid.py", base / "see.py"
+        kid.write_text(KID, encoding="utf-8")
+        see.write_text(SEE, encoding="utf-8")
+        conf = base / "web.json"
+        conf.write_text(json.dumps({"pages": [{"url": "http://127.0.0.1:8802/index.html"}]}),
+                        encoding="utf-8")
+        served = ('with_server "\\"$PY\\" -m http.server @PORT@ --bind 127.0.0.1 --directory \\"$SITE_DIR\\""\n'
+                  f'server_config "{conf}"\n'
+                  f'step "画面（検査用のサーバー）" "$PY" "{see}" @URL@ @CONFIG@\n')
+
+        # 28) **2本を同時に回す**: ポートがぶつからず、それぞれが自分のサーバーを読んで通る
+        with Variant(prj, QUICK_STAGE, served):
+            procs = []
+            for who in ("甲", "乙", "丙"):
+                site = base / f"site-{who}"
+                site.mkdir()
+                (site / "index.html").write_text(f"SITE-{who}", encoding="utf-8")
+                rf = base / f"同時-{who}.jsonl"
+                procs.append((who, rf, spawn(prj, home, base / f"同時-{who}.log", target="quick",
+                                             extra=dict(tmp_env, HARNESS_RESULT_FILE=str(rf),
+                                                        STUB_OUT=str(base / f"同時-{who}.dir"),
+                                                        SITE_DIR=str(site), SITE_WANT=f"SITE-{who}"))))
+            ports = []
+            run_dirs = []
+            for who, rf, p in procs:
+                try:
+                    rc = p.wait(timeout=300)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    rc = None
+                log = (base / f"同時-{who}.log").read_text(encoding="utf-8", errors="replace")
+                r = results(rf).get("画面（検査用のサーバー）", {}) if rf.exists() else {}
+                ck(rc == 0 and r.get("status") == "pass" and r.get("server", {}).get("port"),
+                   f"同時に回した検査（{who}）が通らない（rc={rc}・{r.get('status')}・{r.get('reason')}）", log)
+                if r.get("server"):
+                    ports.append(r["server"]["port"])
+                run_dirs += wait_words(base / f"同時-{who}.dir", 1, seconds=1)
+            ck(len(ports) == 3 and len(set(ports)) == 3, f"同時に回した検査のポートが重なった: {ports}")
+            ck(not any(answers(port) for port in ports), "同時に回したあと、検査用のサーバーが残っている")
+            ck(len(set(run_dirs)) == 3 and not any(Path(d).exists() for d in run_dirs),
+               f"同時に回した検査の作業フォルダが、同じか、残っている: {run_dirs}")
+
+            # 相手が違う中身を出しているときは、不合格のまま（サーバーつきでも、違反は違反）
+            rc, out = run(prj, home, target="quick",
+                          extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res), SITE_DIR=str(base / "site-甲"),
+                                     SITE_WANT="べつの中身"))
+            ck(rc == 1 and results(res)["画面（検査用のサーバー）"]["status"] == "fail",
+               f"サーバーつきの段の違反を、不合格にしない（rc={rc}）", out)
+
+        # 29) **途中で止めたあとに、何も残らない**: 段・段が起こした子・サーバー・作業フォルダ
+        stopped = ('with_server "\\"$PY\\" -m http.server @PORT@ --bind 127.0.0.1 --directory \\"$SITE_DIR\\""\n'
+                   f'step "止められる段" "$PY" "{kid}"\n')
+        left_run_dir = None
+        with Variant(prj, QUICK_STAGE, stopped):
+            for label, how in (("組へ SIGTERM（CI の取り消し・端末を閉じた形）", "group-term"),
+                               ("組へ SIGINT（端末の Ctrl-C の形）", "group-int"),
+                               ("検査の入口だけへ SIGTERM", "bash-term"),
+                               ("検査の入口を強制終了（SIGKILL）", "bash-kill")):
+                out_file = base / f"pids-{how}.txt"
+                rf = base / f"止める-{how}.jsonl"
+                log = base / f"止める-{how}.log"
+                p = spawn(prj, home, log, target="quick",
+                          extra=dict(tmp_env, HARNESS_RESULT_FILE=str(rf), STUB_OUT=str(out_file),
+                                     SITE_DIR=str(base / "site-甲")))
+                got = wait_words(out_file, 5)
+                if len(got) != 5:
+                    p.kill()
+                    ck(False, f"{label}: 段が始まらない", log.read_text(encoding="utf-8", errors="replace"))
+                    continue
+                stage_pid, grand_pid, run_dir, stage_tmp, port = got
+                ck(Path(run_dir).is_dir() and Path(stage_tmp).is_dir() and answers(port)
+                   and (Path(run_dir) / ".harness-owner.json").is_file(),
+                   f"{label}: 作業フォルダ・持ち主の印・段ごとの一時フォルダ・サーバーが用意されていない")
+                if how == "group-term":
+                    os.killpg(p.pid, signal.SIGTERM)
+                elif how == "group-int":
+                    os.killpg(p.pid, signal.SIGINT)
+                elif how == "bash-term":
+                    os.kill(p.pid, signal.SIGTERM)
+                else:
+                    os.kill(p.pid, signal.SIGKILL)
+                try:
+                    p.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    ck(False, f"{label}: 検査が終わらない")
+                gone = wait_gone([stage_pid, grand_pid])
+                ck(gone, f"**{label}: 止めたあとに、段か、段が起こした子のプロセスが残っている**")
+                # 検査の入口だけが止められたときは、段を回す道具が入口より後まで生きて後始末をする。
+                # **後始末が終わるまで待ってから見る**（待たずに見ると、機体が重いときだけ落ちる試験になる）
+                end = time.monotonic() + 20
+                while time.monotonic() < end and (answers(port) or Path(stage_tmp).exists()):
+                    time.sleep(0.1)
+                ck(not answers(port), f"**{label}: 止めたあとに、検査用のサーバーが残っている**")
+                ck(not Path(stage_tmp).exists(), f"{label}: 止めたあとに、段ごとの一時フォルダが残っている")
+                text = log.read_text(encoding="utf-8", errors="replace")
+                ck("すべての検証を通過しました" not in text, f"{label}: 止めたのに、通過したと言った", text)
+                if how == "bash-kill":
+                    # 強制終了は後始末を走らせられない。**作業フォルダは残る**（次の検査が回収する）
+                    ck(Path(run_dir).is_dir(), "強制終了のあと、作業フォルダが消えている（試験の前提が違う）")
+                    left_run_dir = Path(run_dir)
+                    r = results(rf).get("止められる段", {}) if rf.exists() else {}
+                    ck(r.get("status") == "aborted" and r.get("reason") == "interrupted"
+                       and r.get("signal") == "parent_gone",
+                       f"呼び出し元が居なくなったことを、中断と控えない: {r}")
+                else:
+                    ck(not Path(run_dir).exists(), f"{label}: 止めたあとに、検査の作業フォルダが残っている")
+                    for d in (kids for kids in [stage_pid, grand_pid] if pid_alive(kids)):
+                        os.kill(int(d), signal.SIGKILL)
+
+        # 30) **強制終了で残った作業フォルダは、次の検査の始めに回収する。**回収するのは、持ち主の印が
+        #     あって持ち主がもう居ない物だけ（使用中の物・案件が自分で残した物には触らない）
+        if left_run_dir is not None:
+            (left_run_dir / "大きな書き出し.bin").write_bytes(b"x" * 1024)
+            ck(sorted(x.name for x in left_run_dir.iterdir())
+               == sorted([".harness", ".harness-owner.json", "大きな書き出し.bin"]),
+               f"強制終了のあとの作業フォルダの中身が違う: {[x.name for x in left_run_dir.iterdir()]}")
+            parent = left_run_dir.parent
+            ck(os.path.realpath(parent) == os.path.realpath(tmpdir),
+               f"検査の作業フォルダが、$TMPDIR の下に作られていない: {left_run_dir}")
+            project_own = parent / f"mext-web-verify.試験{os.getpid()}"     # 案件が自分で残した物（印が無い）
+            project_own.mkdir()
+            (project_own / "out.bin").write_bytes(b"x")
+            in_use = parent / f"harness_run.使用中{os.getpid()}"            # ほかの検査が使っている物（持ち主はこの試験）
+            in_use.mkdir()
+            (in_use / ".harness-owner.json").write_text(json.dumps(
+                dict(json.loads((left_run_dir / ".harness-owner.json").read_text(encoding="utf-8")),
+                     pid=os.getpid(), started=None, path=os.path.realpath(in_use))), encoding="utf-8")
+            rc, out = run(prj, home, target="quick", extra=tmp_env)
+            ck(rc == 0 and "回収しました" in out and not left_run_dir.exists(),
+               f"**強制終了で残った作業フォルダを、次の検査が回収しない**（rc={rc}）", out)
+            ck(project_own.is_dir() and (project_own / "out.bin").exists(),
+               "**案件が自分で残した作業フォルダ（持ち主の印が無い物）を消した**", out)
+            ck(in_use.is_dir(), "**ほかの検査が使っている作業フォルダを消した**", out)
+            rc, out = run(prj, home, target="quick", extra=tmp_env)
+            ck(rc == 0 and "回収しました" not in out, "回収する物が無いのに、回収したと言った", out)
+            shutil.rmtree(project_own)
+            shutil.rmtree(in_use)
+        else:
+            ck(False, "強制終了の場合が回らなかったので、回収を確かめられない")
+
+        # 31) **空き容量は、案件が宣言したときだけ見る。**足りなければ、段を回さずに環境の問題として止まる
+        huge = f"{10 ** 9}G"
+        rec.unlink(missing_ok=True)
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=rundir",
+                      extra=dict(tmp_env, HARNESS_MIN_FREE=huge, STUB_OUT=str(rec)))
+        ck(rc == 2 and "=== 空き容量 ===" in out and "環境の問題" in out and not rec.exists(),
+           f"空きが宣言より少ないのに、段を回したか、環境の問題として止まらない（rc={rc}）", out)
+        ck("検証に失敗しました" not in out, "空きの不足を、検査の失敗として言った", out)
+        rc, out = run(prj, home, target="quick", extra=dict(tmp_env, HARNESS_MIN_FREE="1"))
+        ck(rc == 0, f"空きが足りているのに止めた（rc={rc}）", out)
+        with Variant(prj, QUICK_STAGE, f'min_free {huge}\n'):
+            rec.unlink(missing_ok=True)
+            rc, out = run(prj, home, target="quick", stub="config_schema_check=rundir",
+                          extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res), STUB_OUT=str(rec)))
+            r = results(res)
+            ck(rc == 1 and r[QUICK_STAGE]["status"] == "aborted" and r[QUICK_STAGE]["reason"] == "disk_low"
+               and not rec.exists(), f"段ごとの空きの宣言で、回さずに中断にしない（rc={rc}）", out)
+            ck("不合格 0 / 未実施 0 / 中断 1" in out and "中断（環境不足（空き容量が足りない））: 1 件" in out,
+               "空きの不足を、不合格と分けて数えない", out)
+            ck(r[PREV_STAGE]["status"] == "pass", "空きの宣言が、ほかの段にまで効いた")
+            rc, out = run(prj, home, target="preflight", extra=dict(tmp_env, HARNESS_RESULT_FILE=str(res)))
+            ck(rc == 2 and "空き容量" in out and "準備が足りません" in out,
+               f"準備だけ見る入口が、空きの不足を言わない（rc={rc}）", out)
+        rc, out = run(prj, home, target="preflight", extra=dict(tmp_env, HARNESS_MIN_FREE=huge))
+        ck("=== 空き容量 ===" not in out and "空き容量" in out and rc == 2,
+           f"準備だけ見る入口が、段ごとの不足を並べずに止まった（rc={rc}）", out)
+
+        # 32) 環境を見る道具が無い（submodule が古い）のに空きを宣言していたら、確かめられないので通さない
+        tool = prj / "design" / "harness" / "tools" / "stage_env.py"
+        moved = base / "stage_env.py.bak"
+        v = prj / "design" / "verify.sh"
+        orig = v.read_text(encoding="utf-8")
+        pin = orig.index('if [ -e design/harness/.git ]; then')
+        pin_end = orig.index('# 報せ。**走らせるが落とさない**')
+        v.write_text(orig[:pin] + orig[pin_end:], encoding="utf-8")   # ピンの段は別の試験が見る
+        shutil.move(str(tool), str(moved))
+        try:
+            rc, out = run(prj, home, target="quick", extra=dict(tmp_env, HARNESS_MIN_FREE="1"))
+        finally:
+            shutil.move(str(moved), str(tool))
+            v.write_text(orig, encoding="utf-8")
+        ck(rc == 2 and "空き容量を見る道具" in out, f"環境を見る道具が無いのに、空きの宣言を黙って飛ばした（rc={rc}）", out)
+
+        # 33) 検査の作業フォルダを作れない（空きが尽きた など）なら、環境の問題として 2 で止まる
+        fake_bin = base / "fake-bin"
+        fake_bin.mkdir()
+        (fake_bin / "mktemp").write_text("#!/bin/sh\necho 'mktemp: No space left on device' >&2\nexit 1\n",
+                                         encoding="utf-8")
+        (fake_bin / "mktemp").chmod(0o755)
+        rec.unlink(missing_ok=True)
+        rc, out = run(prj, home, target="quick", stub="config_schema_check=rundir",
+                      extra=dict(tmp_env, STUB_OUT=str(rec), PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"))
+        ck(rc == 2 and "=== 検査の作業フォルダ ===" in out and "環境の問題" in out and not rec.exists(),
+           f"作業フォルダを作れないのに、段を回したか、環境の問題として止まらない（rc={rc}）", out)
+        ck(list(tmpdir.iterdir()) == [],
+           f"試験のあと、一時フォルダに物が残っている: {[x.name for x in tmpdir.iterdir()]}")
 
     print("verify_template_test:", f"OK（{n_checks} 件の確かめ）" if ok else "NG")
     return 0 if ok else 1

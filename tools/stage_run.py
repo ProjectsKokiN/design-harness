@@ -47,7 +47,19 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
     cannot_start   コマンドを始められなかった（入っていない・実行できない）
     bad_args       この道具の呼び方が違う（回すコマンドが無い など）
 
-中断は `timeout`（時間切れ）です。
+中断になるのは次のときです（#248・#247・2026-12-23）。**どれも環境が理由で、コードの問題とは
+数えません。**
+
+    timeout        時間切れ
+    interrupted    止める合図（SIGTERM・SIGINT・SIGHUP）を受けた。呼び出し元が居なくなった
+    disk_low       空き容量が、案件の宣言より少ない。**コマンドは回しません**
+    disk_full      段が落ちたあと、空き容量が宣言を下回っていた（容量不足で落ちた見込み）
+    port_conflict  検査用のサーバーのポートで、ほかの誰かが答えている。**コマンドは回しません**
+    server_died    段が落ちたとき、検査用のサーバーが止まっていた（ほかの検査が止めた など）
+    env_reported   段が自分で「環境の理由で止めた」と書いた（下）
+
+検査用のサーバーが起きない（`server_failed`）・待っても答えない（`server_not_ready`）は
+未実施です。**コマンドは回しません。**
 
 `--needs` の書き方は `種類:値` で、後ろに `::直し方` を付けられます。
 
@@ -65,8 +77,54 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
 （原本が無いので3件中1件を飛ばした、など）。**echo だけで飛ばして 0 で終わらない**ための口です。
 
     [ -d "$PDF_DIR" ] || printf 'not_run\\t原本の PDF がありません\\n' >> "$HARNESS_STAGE_REPORT"
+
+`aborted<TAB>理由` の行を書くと、終了コードに関わらず**中断**として扱います（容量が尽きた・
+ほかの検査とぶつかった、を段が自分で見分けたとき）。
+
+## 止め方と後始末（#248・#247・2026-12-23）
+
+実測（変更前）: この道具に SIGTERM・SIGINT・SIGHUP を送ると、道具だけが終わり、**段のプロセスは
+動き続けた**（段は別の組で起こすので、端末の Ctrl-C も届かない）。控えには何も残らなかった。
+段が裏で起こしたまま終わった子（サーバーなど）も、そのまま残った。
+
+  - **止める合図を受けたら**、段が起こしたプロセスの組と、検査用のサーバーを止めてから、
+    「中断（interrupted）」と控えます。SIGINT のときは、後始末のあと SIGINT で終わります
+    （呼び出し元の shell が、次の段へ進まずに止まるため）。ほかは 2 で終わります
+  - **呼び出し元が居なくなったら**（検査の入口が強制終了された など）、同じように止めます
+  - **段が普通に終わったあとも**、同じ組に残ったプロセスを止めます（残っていたら、そう言います）
+  - 合図が始めから無視されているとき（`nohup` など）は、無視のままにします
+
+段には、段ごとの一時フォルダ `HARNESS_STAGE_TMP` を渡します。**段がどう終わっても消します。**
+
+## 空き容量（#247）
+
+    stage_run.py --name 組み立て --min-free 2G --min-free 500M@web/.next -- npm run build
+
+`--min-free 大きさ[@パス]`（無ければ環境変数 `HARNESS_MIN_FREE`。カンマで並べられる）を
+**宣言したときだけ**見ます。始める前に足りなければ回さずに「中断（disk_low）」、段が落ちたあとに
+足りなければ「中断（disk_full）」です。宣言が無ければ、何も見ません。
+
+## 検査用のサーバー（#248）
+
+    stage_run.py --name 表示の点検 --serve 'node design/checks/serve.mjs out @PORT@' \\
+                 --serve-config design/web-render.json -- \\
+                 node engine/web_render_check.mjs @CONFIG@
+
+空いているポートを取り、`--serve` のコマンドを起こし、答えるまで待ってから段を回し、
+**段がどう終わっても止めます。**ポートは実行ごとに違うので、並べて回してもぶつかりません。
+
+    @PORT@ / @URL@        取ったポートと、その URL（`http://127.0.0.1:<ポート>`）。
+                          `--serve` と段のコマンドの中で置き換えます
+    HARNESS_PORT / HARNESS_URL   同じものを、環境変数でも渡します（サーバーには PORT も）
+    @CONFIG@（@CONFIG1@・@CONFIG2@ …）   `--serve-config` の設定（JSON）の、手元の機体を指す
+                          URL の頭を実行のときのものに差し替えた写しのパス。環境変数は
+                          HARNESS_CONFIG（HARNESS_CONFIG1 …）
+
+**`--serve-config` を書いたら、段のコマンドにその写しを渡してください**（`@CONFIG@` か
+`$HARNESS_CONFIG`）。渡していなければ回しません（元の設定のまま回すと、固定のポートを読むため）。
 """
 import argparse
+import errno
 import json
 import os
 import shutil
@@ -78,9 +136,11 @@ import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
+import stage_env
 
 DEFAULT_TIMEOUT = 600   # 秒。段ごとに --timeout か HARNESS_STAGE_TIMEOUT で変える
 KILL_GRACE = 5          # 止める合図のあと、強制終了までに待つ秒数
+POLL = 0.2              # 秒。段を待つあいだ、止める合図と呼び出し元を見る間隔
 
 SCHEMA = 1
 #: 状態（機械が読む名前）と、人に見せる言い方。**stage_result.py と gate_summary.py が同じ表を読む**
@@ -97,17 +157,33 @@ REASON_JA = {
     'bad_args': '呼び方が違う',
     'timeout': '時間切れ',
     'uncalled': 'この回に呼ばれなかった',
+    # ── 環境が理由のもの（#248・#247）
+    'interrupted': '止める合図を受けた',
+    'disk_low': '環境不足（空き容量が足りない）',
+    'disk_full': '環境不足（空き容量が尽きた）',
+    'port_conflict': '環境の衝突（ポート）',
+    'server_died': '環境の衝突（検査用のサーバーが途中で止まった）',
+    'env_reported': '段が環境の理由で止めたと書いた',
+    'server_failed': '検査用のサーバーが起きない',
+    'server_not_ready': '検査用のサーバーが答えない',
 }
+#: 中断（環境が理由）の理由と、未実施のうちサーバーが理由のもの。**stage_result.py が同じ並びで出す**
+ABORT_REASONS = ('timeout', 'interrupted', 'disk_low', 'disk_full', 'port_conflict',
+                 'server_died', 'env_reported')
+SERVER_NOT_RUN = ('server_failed', 'server_not_ready')
 NEED_JA = {'path': 'ファイルかフォルダ', 'dir': '中身のあるフォルダ', 'submodule': 'submodule',
-           'env': '環境変数', 'envpath': '環境変数が指すパス', 'cmd': 'コマンド'}
+           'env': '環境変数', 'envpath': '環境変数が指すパス', 'cmd': 'コマンド', 'free': '空き容量'}
 RESULT_ENV = 'HARNESS_RESULT_FILE'
 REPORT_ENV = 'HARNESS_STAGE_REPORT'
-#: 段の申告の1行の先頭に書ける語（このどちらかだけ。大文字や別の語は読めない行として扱う）
+STAGE_TMP_ENV = 'HARNESS_STAGE_TMP'
+#: 段の申告の1行の先頭に書ける語（一部を確かめていない / 環境の理由で止めた）。
+#: **この語だけ。**大文字や別の語は、読めない行として扱う
 REPORT_KINDS = ('not_run', '未実施')
+ABORT_KINDS = ('aborted', '中断')
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
-SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR')
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV)
 
 
 def exit_code_of(status, rc):
@@ -273,32 +349,138 @@ def _kill_tree(proc):
             pass
 
 
-def _run(name, cmd, timeout, env=None):
-    """1回回して、(終了コード, 時間切れか, 始められたか) を返す。"""
+def _sweep_group(proc):
+    """段が終わったあと、同じ組に残ったプロセスを止める。残っていたら True。
+
+    段のプロセスはもう終わっているので、組の番号（＝段の PID）を持つのは残った子だけです。
+    終わった直後に見るので、その番号が別のプロセスに使い回されていることは、まずありません。
+    """
+    if os.name == 'nt':
+        return False        # 親が終わったあとの子は、taskkill /T で辿れない
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False        # 誰も残っていない（macOS は、終わった子しか居ないと EPERM を返す）
+    deadline = time.monotonic() + KILL_GRACE
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return True
+        time.sleep(0.05)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    return True
+
+
+class _Stopped(Exception):
+    """止める合図を受けたか、呼び出し元が居なくなったので、段を止めた。"""
+
+
+class _Stop:
+    """止める合図（SIGTERM・SIGINT・SIGHUP）と、呼び出し元が居なくなったことを見る。
+
+    合図の受け口は**印を付けるだけ**です（待っている側が POLL 秒ごとに見ます）。受け口から例外を
+    投げると、後始末の途中にも飛び込んで、止め損ねた子が残るためです。
+    """
+    NAMES = ('SIGTERM', 'SIGINT', 'SIGHUP', 'SIGBREAK')
+
+    def __init__(self):
+        self.signum = None
+        self.orphaned = False
+        self._old = {}
+        self._ppid = os.getppid()
+
+    def __enter__(self):
+        for name in self.NAMES:
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                old = signal.signal(sig, self._on)
+            except (ValueError, OSError):
+                continue                    # 主スレッドでない など。その合図は見ない
+            if old == signal.SIG_IGN:
+                signal.signal(sig, old)     # 始めから無視されている合図（nohup など）は、無視のまま
+                continue
+            self._old[sig] = old
+        return self
+
+    def __exit__(self, *exc):
+        for sig, old in self._old.items():
+            try:
+                signal.signal(sig, signal.SIG_DFL if old is None else old)
+            except (ValueError, OSError):
+                pass
+        self._old = {}
+        return False
+
+    def _on(self, signum, frame):
+        if self.signum is None:
+            self.signum = signum
+
+    def __call__(self):
+        """止めるべきか。"""
+        if self.signum is not None or self.orphaned:
+            return True
+        if os.name != 'nt' and self._ppid > 1 and os.getppid() != self._ppid:
+            self.orphaned = True
+        return self.orphaned
+
+    def why(self):
+        if self.signum is not None:
+            return signal.Signals(self.signum).name
+        return 'parent_gone'
+
+
+def _never():
+    return False
+
+
+def _run(name, cmd, timeout, env=None, stop=_never, info=None):
+    """1回回して、(終了コード, 時間切れか, 始められたか) を返す。止められたら _Stopped を投げる。"""
+    if stop():
+        raise _Stopped()
     try:
         proc = _start(cmd, env)
     except OSError as e:
         print(f'段「{name}」を始められませんでした: {e}（確かめられなかった）', file=sys.stderr)
         return 2, False, False
-    try:
-        return proc.wait(timeout=timeout), False, True
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        print(f'時間切れ: 段「{name}」が {timeout:g} 秒で終わりませんでした。'
-              f'止めました（確かめられなかった）', file=sys.stderr)
-        return 2, True, True
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            _kill_tree(proc)
+            print(f'時間切れ: 段「{name}」が {timeout:g} 秒で終わりませんでした。'
+                  f'止めました（確かめられなかった）', file=sys.stderr)
+            return 2, True, True
+        try:
+            rc = proc.wait(timeout=min(left, POLL))
+            break
+        except subprocess.TimeoutExpired:
+            if stop():
+                _kill_tree(proc)
+                raise _Stopped() from None
+    if _sweep_group(proc):
+        print(f'注意: 段「{name}」が終わったあとに、段が起こしたプロセスが残っていました。止めました。',
+              file=sys.stderr)
+        if info is not None:
+            info['leftover'] = True
+    return rc, False, True
 
 
-def run_once(name, cmd, timeout, env=None):
+def run_once(name, cmd, timeout, env=None, stop=_never, info=None):
     """1回回して、(終了コード, 時間切れか) を返す。"""
-    rc, timed_out, _ = _run(name, cmd, timeout, env)
+    rc, timed_out, _ = _run(name, cmd, timeout, env, stop, info)
     return rc, timed_out
 
 
-def run_repeat(name, cmd, timeout, times, env=None):
+def run_repeat(name, cmd, timeout, times, env=None, stop=_never, info=None):
     failed = []
     for i in range(1, times + 1):
-        rc, timed_out = run_once(name, cmd, timeout, env)
+        rc, timed_out = run_once(name, cmd, timeout, env, stop, info)
         if rc != 0:
             failed.append((i, rc, timed_out))
     if not failed:
@@ -313,12 +495,13 @@ def run_repeat(name, cmd, timeout, times, env=None):
     return 1
 
 
-def read_report(path):
-    """段が自分で書いた申告を読む。`(「確かめていない」の理由の一覧, 読めない行の一覧)`。
+def read_report(path, kinds=REPORT_KINDS):
+    """段が自分で書いた申告を読む。`(kinds の行の理由の一覧, 読めない行の一覧)`。
 
-    読める形は `not_run<タブ>理由`（`未実施<タブ>理由` も可）だけです。**形の違う行は捨てずに
-    返します。**捨てると、書き間違い1つで「確かめていない」が通過に紛れます（2026-12-23 の監査で
-    実測: echo で書いた `\\t`・空白区切り・大文字・理由だけ・skipped の5通りが、どれも通過になった）。
+    読める形は `not_run<タブ>理由` と `aborted<タブ>理由`（`未実施`・`中断` も可）だけです。
+    **形の違う行は捨てずに返します。**捨てると、書き間違い1つで「確かめていない」が通過に紛れます
+    （2026-12-23 の監査で実測: echo で書いた `\\t`・空白区切り・大文字・理由だけ・skipped の
+    5通りが、どれも通過になった）。
     """
     try:
         lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
@@ -329,11 +512,35 @@ def read_report(path):
         if not line.strip():
             continue
         kind, _, why = line.partition('\t')
-        if kind.strip() in REPORT_KINDS:
+        if kind.strip() in kinds:
             out.append(why.strip() or '（理由が書かれていません）')
-        else:
+        elif kind.strip() not in REPORT_KINDS + ABORT_KINDS:
             bad.append(line.strip()[:200])
     return out, bad
+
+
+def read_aborts(path):
+    """段が自分で書いた「環境の理由で止めた」の理由の一覧。"""
+    return read_report(path, ABORT_KINDS)[0]
+
+
+def _free_as_missing(short):
+    """空きの不足を、準備の不足と同じ形（preflight の表示）にする。"""
+    out = []
+    for s in short:
+        why = ('空きを測れません' if s.get('free') is None else
+               f'空き {stage_env.fmt_size(s["free"])} / 必要 {stage_env.fmt_size(s["need"])}')
+        out.append({'kind': 'free', 'value': s['path'], 'why': why, 'how': '空きを作る'})
+    return out
+
+
+def _die_by(signum):
+    """後始末のあと、受けた合図で終わる（呼び出し元の shell が、次へ進まずに止まるため）。"""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+    time.sleep(5)       # 合図が届くまで。届かなければ、呼んだ側が 2 を返す
 
 
 def classify(rc, timed_out, started, reports, bad_reports=()):
@@ -354,16 +561,19 @@ def classify(rc, timed_out, started, reports, bad_reports=()):
 
 
 def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None,
-              preflight=False, note=False):
+              preflight=False, note=False, min_free=(), serve=None, serve_ready='/',
+              serve_timeout=stage_env.READY_TIMEOUT, serve_configs=(), serve_from=None):
     """段を1つ回して、結果を控え、終了コードを返す。"""
     rec = {'schema': SCHEMA, 'name': name, 'note': bool(note)}
     missing = check_needs(needs)
     blocked = check_after(after, result_file, preflight)
+    short = stage_env.check_free(min_free) if min_free else []
 
     if preflight:
+        missing = missing + _free_as_missing(short)
         ready = not missing and not blocked
         rec.update(preflight=True, ready=ready, missing=missing, blocked_by=blocked,
-                   declared=len(needs) + len(after))
+                   declared=len(needs) + len(after) + len(min_free))
         write_result(result_file, rec)
         if ready:
             print('準備あり' if rec['declared'] else '準備の宣言なし（足りない物は、回したときに分かります）')
@@ -379,32 +589,154 @@ def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None
         write_result(result_file, rec)
         return 2
 
+    def stop_here(status, reason, lines, **extra):
+        """コマンドを回さずに終える（環境が理由）。"""
+        label = STATUS_JA[status]
+        print(f'{label}（{REASON_JA[reason]}）: 段「{name}」は実行していません。', file=sys.stderr)
+        for line in lines:
+            print(f'  {line}', file=sys.stderr)
+        print('  **これは検査の失敗ではありません。確かめていません。**', file=sys.stderr)
+        rec.update(status=status, reason=reason, exit_code=2, seconds=0.0, **extra)
+        write_result(result_file, rec)
+        return 2
+
+    if short:
+        print(f'中断（{REASON_JA["disk_low"]}）: 段「{name}」は実行していません。'
+              f'空き容量が、案件の宣言より少ないです。', file=sys.stderr)
+        stage_env.say_short(short)
+        print('  **これは検査の失敗ではありません。空きを作ってから回し直してください。**', file=sys.stderr)
+        rec.update(status='aborted', reason='disk_low', exit_code=2, seconds=0.0, free=short)
+        write_result(result_file, rec)
+        return 2
+
+    with _Stop() as stop:
+        code, sig = _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
+                                 min_free, serve, serve_ready, serve_timeout, serve_configs, serve_from)
+    if sig is not None and os.name != 'nt' and sig == signal.SIGINT:
+        _die_by(sig)
+    return code
+
+
+def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
+                 min_free, serve, serve_ready, serve_timeout, serve_configs, serve_from):
+    """段ごとの一時フォルダとサーバーを用意して回し、どう終わっても片づける。(終了コード, 合図) を返す。"""
     run_dir = os.environ.get('HARNESS_RUN_DIR') or ''
-    fd, report = tempfile.mkstemp(prefix='harness_stage_report.', suffix='.txt',
-                                  dir=run_dir if Path(run_dir).is_dir() and run_dir else None)
-    os.close(fd)
-    env = dict(os.environ)
-    env[REPORT_ENV] = report
-    start = time.monotonic()
     try:
-        started = True
+        work = Path(tempfile.mkdtemp(prefix='harness_stage.',
+                                     dir=run_dir if run_dir and Path(run_dir).is_dir() else None))
+        stage_env.write_mark(work, kind='stage')
+        (work / 'tmp').mkdir()
+        report = work / 'report.txt'
+        report.write_text('', encoding='utf-8')
+    except OSError as e:
+        full = e.errno == errno.ENOSPC
+        return stop_here('aborted' if full else 'not_run', 'disk_full' if full else 'cannot_start',
+                         [f'段ごとの一時フォルダを作れませんでした（{type(e).__name__}）']), None
+
+    env = dict(os.environ)
+    env[REPORT_ENV] = str(report)
+    env[STAGE_TMP_ENV] = str(work / 'tmp')
+    server = None
+    info = {}
+    stopped = False
+    server_died = False
+    start = time.monotonic()
+    rc, timed_out, started, reports, bad_reports, aborts = 2, False, True, [], [], []
+    try:
+        if serve:
+            server = stage_env.Server(serve, ready_path=serve_ready, ready_timeout=serve_timeout,
+                                      log=str(work / 'server.log'), stopped=stop)
+            why = server.start(_kill_tree, env)
+            if why == 'interrupted':
+                raise _Stopped()
+            if why:
+                lines = {'port_conflict': [f'取ったポートで、ほかのサーバーが答えています（{server.attempts} 回試しました）。',
+                                           'ほかの検査が同じ時に走っています。少し置いて回し直してください。'],
+                         'server_failed': [f'サーバーが、答える前に終わりました（{server.attempts} 回試しました）: {serve}'],
+                         'server_not_ready': [f'サーバーが {serve_timeout:g} 秒待っても答えません: {serve}',
+                                              '起こすコマンドに @PORT@ を渡しているか、見てください。'],
+                         }[why]
+                lines += [f'| {line}' for line in server.log_tail()]
+                status = 'aborted' if why == 'port_conflict' else 'not_run'
+                return stop_here(status, why, lines, server={'tries': server.attempts}), None
+            values = {'PORT': server.port, 'URL': server.url}
+            env.update(HARNESS_PORT=str(server.port), HARNESS_URL=server.url)
+            for i, src in enumerate(serve_configs, 1):
+                dst = work / f'config{i}{Path(src).suffix or ".json"}'
+                try:
+                    n = stage_env.rewrite_config(src, dst, server.url, only=serve_from)
+                except (OSError, ValueError) as e:
+                    return stop_here('not_run', 'bad_args',
+                                     [f'設定を読めませんでした（{src}）: {type(e).__name__}'],
+                                     detail=f'設定を読めません: {src}'), None
+                if n == 0:
+                    return stop_here('not_run', 'bad_args',
+                                     [f'設定（{src}）に、差し替える URL がありません。',
+                                      '手元の機体を指す URL（http://127.0.0.1:… など）を書いた設定を渡してください。'],
+                                     detail=f'差し替える URL がありません: {src}'), None
+                values[f'CONFIG{i}'] = dst
+                env[f'HARNESS_CONFIG{i}'] = str(dst)
+                if i == 1:
+                    values['CONFIG'] = dst
+                    env['HARNESS_CONFIG'] = str(dst)
+            cmd = [stage_env.fill(a, values) for a in cmd]
+            rec['server'] = {'port': server.port, 'url': server.url, 'tries': server.attempts}
         if repeat > 1:
-            rc = run_repeat(name, cmd, timeout, repeat, env)
+            rc = run_repeat(name, cmd, timeout, repeat, env, stop, info)
             timed_out = (rc == 2)
         else:
-            rc, timed_out, started = _run(name, cmd, timeout, env)
+            rc, timed_out, started = _run(name, cmd, timeout, env, stop, info)
+        server_died = server is not None and not server.alive()
         reports, bad_reports = read_report(report)
+        aborts = read_aborts(report)
+    except _Stopped:
+        stopped = True
     finally:
-        try:
-            os.unlink(report)
-        except OSError:
-            pass
+        if server is not None:
+            server.stop(_kill_tree)
+        shutil.rmtree(work, ignore_errors=True)
+
+    seconds = round(time.monotonic() - start, 2)
+    if stopped:
+        why = stop.why()
+        said = '呼び出し元が居なくなりました' if why == 'parent_gone' else f'止める合図（{why}）を受けました'
+        print(f'中断: {said}。段「{name}」と、段が起こしたプロセスを止めました（確かめられなかった）',
+              file=sys.stderr)
+        rec.update(status='aborted', reason='interrupted', exit_code=2, seconds=seconds,
+                   timeout=timeout, signal=why)
+        write_result(result_file, rec)
+        return 2, stop.signum
+
     status, reason = classify(rc, timed_out, started, reports, bad_reports)
+    if status != 'aborted':
+        again = stage_env.check_free(min_free) if min_free and status != 'pass' else []
+        if aborts:
+            status, reason = 'aborted', 'env_reported'
+            rec['aborts'] = aborts
+            print(f'中断（{REASON_JA[reason]}）: 段「{name}」', file=sys.stderr)
+            for a in aborts:
+                print(f'  - {a}', file=sys.stderr)
+        elif status == 'fail' or reason == 'stage_said':
+            if server_died:
+                status, reason = 'aborted', 'server_died'
+                print(f'中断（{REASON_JA[reason]}）: 段「{name}」が落ちたとき、検査用のサーバーが'
+                      f'止まっていました。', file=sys.stderr)
+                print('  ほかの検査が止めたか、サーバーが落ちました。**不合格には数えません。**'
+                      '回し直してください。', file=sys.stderr)
+            elif again:
+                status, reason = 'aborted', 'disk_full'
+                rec['free'] = again
+                print(f'中断（{REASON_JA[reason]}）: 段「{name}」が落ちたあと、空き容量が'
+                      f'案件の宣言を下回っていました。', file=sys.stderr)
+                stage_env.say_short(again)
+                print('  容量不足で落ちた見込みです。**不合格には数えません。**'
+                      '空きを作ってから回し直してください。', file=sys.stderr)
     code = exit_code_of(status, rc)
-    rec.update(status=status, reason=reason, exit_code=code,
-               seconds=round(time.monotonic() - start, 2), timeout=timeout)
+    rec.update(status=status, reason=reason, exit_code=code, seconds=seconds, timeout=timeout)
     if repeat > 1:
         rec['repeat'] = repeat
+    if info.get('leftover'):
+        rec['leftover_stopped'] = True
     if reports:
         rec['reports'] = reports
         print(f'未実施（段が一部を確かめていないと書いた）: 段「{name}」', file=sys.stderr)
@@ -419,14 +751,14 @@ def run_stage(name, cmd, timeout, repeat=1, needs=(), after=(), result_file=None
               file=sys.stderr)
         for r in bad_reports:
             print(f'  - {r!r}', file=sys.stderr)
-        print("  読める形は「not_run<タブ>理由」だけです（bash なら printf 'not_run\\t理由\\n'）。"
+        print("  読める形は「not_run<タブ>理由」と「aborted<タブ>理由」だけです（bash なら printf 'not_run\\t理由\\n'）。"
               'echo は \\t をタブにしません。空白で区切った行・大文字・理由だけの行も読めません。',
               file=sys.stderr)
         if status == 'not_run':
             print('  **読めない行を捨てると、確かめていない所が通過に紛れます。通過に数えません。**',
                   file=sys.stderr)
     write_result(result_file, rec)
-    return code
+    return code, None
 
 
 def self_test():
@@ -465,7 +797,27 @@ def _self_test_isolated():
     """呼び出し元の検査の環境変数を外してから、自己検査の本体を回す。通ったかどうかを返す。"""
     for k in SELFTEST_ENV_DROP:
         os.environ.pop(k, None)
-    return _self_test_body()
+    held = unignore_signals()
+    try:
+        return _self_test_body()
+    finally:
+        for sig, old in held.items():
+            signal.signal(sig, old)
+
+
+def unignore_signals():
+    """無視されている合図を、既定に戻す（自己検査用）。戻す前の状態を返す。
+
+    shell の `&` は SIGINT を、nohup は SIGHUP を「無視」にして起こし、子に引き継がれます。
+    この道具は無視を尊重するので、そのまま回すと**合図の自己検査だけが落ちます**
+    （2026-12-23 に実測。`bash design/verify.sh &` と打っただけで「段の健全性」が落ちる形）。
+    """
+    held = {}
+    for name in ('SIGINT', 'SIGHUP', 'SIGTERM'):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) == signal.SIG_IGN:
+            held[sig] = signal.signal(sig, signal.default_int_handler if name == 'SIGINT' else signal.SIG_DFL)
+    return held
 
 
 def _self_test_body():
@@ -640,6 +992,10 @@ def _self_test_body():
         check(rc == 2 and d.get('reason') == 'self_reported' and d.get('reports') == ['原本がありません']
               and d.get('bad_reports') == ['たぶん大丈夫'],
               f'正しい行と読めない行が混ざった申告の控えが違う: rc={rc} {d}')
+        two = t / 'two.txt'
+        two.write_text('aborted\tポート\nnot_run\t原本\nABORTED\t謎\n', encoding='utf-8')
+        check(read_report(two) == (['原本'], ['ABORTED\t謎']) and read_aborts(two) == ['ポート'],
+              '「中断」の正しい行を読めない行にした、または大文字の行を拾った')
         check(go('空の行だけ', cmd=report_cmd('\n  \n')) == 0 and last('空の行だけ').get('status') == 'pass',
               '空の行だけの申告を、読めない行として落とした')
         check(go('読めない行と違反', cmd=('-c', report_cmd('謎\n')[1] + 'raise SystemExit(1)\n')) == 1
@@ -702,7 +1058,497 @@ def _self_test_body():
           '時間切れが 0 秒以下なのに通した')
     check(main(['--name', '回数', '--repeat', '0', '--', py, '-c', 'pass']) == 2,
           '回数が 0 なのに通した（空振り）')
+
+    # ── 止め方・後始末・サーバー・空き容量（#248・#247）────────────────
+    check(_has_bare('x $HARNESS_CONFIG y', 'HARNESS_CONFIG') and not _has_bare('$HARNESS_CONFIG2', 'HARNESS_CONFIG')
+          and _has_bare('$HARNESS_CONFIG2 $HARNESS_CONFIG', 'HARNESS_CONFIG') and not _has_bare('', 'HARNESS_CONFIG'),
+          '設定の名前の見分け（後ろに数字があるか）が変わった')
+    check(set(ABORT_REASONS) | set(SERVER_NOT_RUN) <= set(REASON_JA), '理由の名前に、言い方の無いものがある')
+
+    with tempfile.TemporaryDirectory() as td2:
+        t = Path(td2)
+        res = t / 'results.jsonl'
+        me = str(Path(__file__).resolve())
+
+        def last(name):
+            rows = [d for d in read_results(res) if d['name'] == name]
+            return rows[-1] if rows else {}
+
+        def alive(pid):
+            try:
+                os.kill(int(pid), 0)
+            except (ProcessLookupError, ValueError, TypeError):
+                return False
+            except PermissionError:
+                return True
+            return True
+
+        def wait_text(path, seconds=20):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                try:
+                    text = Path(path).read_text(encoding='utf-8')
+                except OSError:
+                    text = ''
+                if text.endswith('\n'):
+                    return text.split()
+                time.sleep(0.05)
+            return []
+
+        # 段の役: 孫を起こし、自分・孫の PID と、渡された一時フォルダ・ポートを書いてから待つ
+        kid = t / 'kid.py'
+        kid.write_text(
+            'import os, subprocess, sys, time\n'
+            'p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+            'tmp = os.environ.get("HARNESS_STAGE_TMP", "")\n'
+            'if tmp:\n'
+            '    open(os.path.join(tmp, "big.bin"), "w").write("x")\n'
+            'with open(sys.argv[1], "w", encoding="utf-8") as f:\n'
+            '    f.write(" ".join([str(os.getpid()), str(p.pid), tmp or "-", os.environ.get("HARNESS_PORT", "-")]) + "\\n")\n'
+            'time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 60)\n'
+            'sys.exit(int(sys.argv[3]) if len(sys.argv) > 3 else 0)\n', encoding='utf-8')
+        site = t / 'site'
+        site.mkdir()
+        (site / 'index.html').write_text('HELLO', encoding='utf-8')
+        serve = f'"{py}" -m http.server @PORT@ --bind 127.0.0.1 --directory "{site}"'
+        # 段の役: 渡された URL を読んで、中身が合えば 0
+        fetch = t / 'fetch.py'
+        fetch.write_text(
+            'import socket, sys, urllib.parse\n'
+            'u = urllib.parse.urlsplit(sys.argv[1])\n'
+            'c = socket.create_connection((u.hostname, u.port), timeout=10)\n'
+            'c.sendall(("GET " + (u.path or "/") + " HTTP/1.0\\r\\n\\r\\n").encode())\n'
+            'data = b""\n'
+            'while True:\n'
+            '    part = c.recv(4096)\n'
+            '    if not part:\n'
+            '        break\n'
+            '    data += part\n'
+            'sys.exit(0 if data.endswith(sys.argv[2].encode()) else 1)\n', encoding='utf-8')
+
+        if os.name != 'nt':
+            # **止める合図**: 段・孫・サーバーを止め、一時フォルダを消し、中断と控える
+            for sig, want in ((signal.SIGTERM, 2), (signal.SIGHUP, 2), (signal.SIGINT, -signal.SIGINT)):
+                nm = f'止める段 {sig.name}'
+                out = t / f'pids.{sig.name}'
+                p = subprocess.Popen([py, me, '--name', nm, '--result-file', str(res), '--serve', serve,
+                                      '--', py, str(kid), str(out)],
+                                     stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     start_new_session=True)
+                got = wait_text(out)
+                check(len(got) == 4, f'{sig.name}: 段が始まらない')
+                if len(got) != 4:
+                    p.kill()
+                    continue
+                stage_pid, grand_pid, stage_tmp, port = got
+                check(Path(stage_tmp).is_dir() and stage_env.probe(int(port)) is not None,
+                      f'{sig.name}: 段ごとの一時フォルダか、サーバーが用意されていない')
+                p.send_signal(sig)
+                try:
+                    rc = p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    rc = None
+                time.sleep(0.3)
+                check(rc == want, f'{sig.name}: 終わり方が {rc}（{want} のはず）')
+                check(not alive(stage_pid) and not alive(grand_pid),
+                      f'{sig.name}: 止める合図のあと、段か、段が起こした子が残っている')
+                check(stage_env.probe(int(port)) is None, f'{sig.name}: 止める合図のあと、検査用のサーバーが残っている')
+                check(not Path(stage_tmp).exists() and not Path(stage_tmp).parent.exists(),
+                      f'{sig.name}: 止める合図のあと、段ごとの一時フォルダが残っている')
+                r = last(nm)
+                check(r.get('status') == 'aborted' and r.get('reason') == 'interrupted'
+                      and r.get('signal') == sig.name and r.get('exit_code') == 2,
+                      f'{sig.name}: 中断と控えていない: {r}')
+
+            # **端末の Ctrl-C の形**: 前面の組（shell とこの道具）に SIGINT。次の段へ進まない
+            out, mark = t / 'pids.ctrlc', t / 'next'
+            script = (f'"{py}" "{me}" --name 段1 -- "{py}" "{kid}" "{out}"; echo 次 > "{mark}"')
+            shell = shutil.which('bash') or shutil.which('sh')
+            p = subprocess.Popen([shell, '-c', script], stderr=subprocess.DEVNULL, start_new_session=True)
+            got = wait_text(out)
+            if len(got) == 4:
+                os.killpg(p.pid, signal.SIGINT)
+                p.wait(timeout=30)
+                time.sleep(0.3)
+                check(not alive(got[0]) and not alive(got[1]), 'Ctrl-C のあと、段か、段が起こした子が残っている')
+                check(not mark.exists(), 'Ctrl-C のあと、shell が次の段へ進んだ')
+            else:
+                p.kill()
+                check(False, 'Ctrl-C の形: 段が始まらない')
+
+            # **呼び出し元が居なくなった**（検査の入口が強制終了された）: 段を止める
+            out = t / 'pids.orphan'
+            mid = subprocess.Popen(
+                [py, '-c', 'import subprocess, sys, time\n'
+                           'subprocess.Popen(sys.argv[1:], stderr=subprocess.DEVNULL)\n'
+                           'time.sleep(60)\n',
+                 py, me, '--name', '親が消える段', '--result-file', str(res), '--', py, str(kid), str(out)])
+            got = wait_text(out)
+            if len(got) == 4:
+                mid.kill()
+                mid.wait()
+                end = time.monotonic() + 20
+                while time.monotonic() < end and (alive(got[0]) or alive(got[1])):
+                    time.sleep(0.1)
+                check(not alive(got[0]) and not alive(got[1]),
+                      '呼び出し元が居なくなったあと、段か、段が起こした子が残っている')
+                end = time.monotonic() + 10
+                while time.monotonic() < end and not last('親が消える段'):
+                    time.sleep(0.1)
+                r = last('親が消える段')
+                check(r.get('reason') == 'interrupted' and r.get('signal') == 'parent_gone',
+                      f'呼び出し元が居なくなったことを控えていない: {r}')
+            else:
+                mid.kill()
+                check(False, '呼び出し元が居なくなる形: 段が始まらない')
+
+            # **始めから無視されている合図**（nohup など）は、無視のまま
+            out = t / 'pids.ignored'
+            p = subprocess.Popen([py, '-c', 'import signal, subprocess, sys\n'
+                                            'signal.signal(signal.SIGHUP, signal.SIG_IGN)\n'
+                                            'sys.exit(subprocess.call(sys.argv[1:]))\n',
+                                  py, me, '--name', '無視', '--result-file', str(res), '--',
+                                  py, str(kid), str(out), '1.5'],
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+            got = wait_text(out)
+            if len(got) == 4:
+                os.killpg(p.pid, signal.SIGHUP)
+            check(p.wait(timeout=30) == 0 and last('無視').get('status') == 'pass',
+                  f'始めから無視されている合図で、段を止めた: {last("無視")}')
+
+            # **段が普通に終わったあと**に残った子も止める（結果は変えない）
+            out = t / 'pids.left'
+            rc = main(['--name', '子を残す段', '--result-file', str(res), '--', py, str(kid), str(out), '0.2'])
+            got = wait_text(out)
+            time.sleep(0.3)
+            check(rc == 0 and len(got) == 4 and not alive(got[1]), '段が終わったあと、段が起こした子が残っている')
+            check(last('子を残す段').get('status') == 'pass' and last('子を残す段').get('leftover_stopped') is True,
+                  f'子を残した段の控えが違う: {last("子を残す段")}')
+            check('leftover_stopped' not in last('通る段') and main(
+                ['--name', '通る段', '--result-file', str(res), '--', py, '-c', 'pass']) == 0
+                and 'leftover_stopped' not in last('通る段'), '子を残していない段を、残したことにした')
+
+        # **段ごとの一時フォルダ**: 通っても・落ちても・時間切れでも消す。検査の作業フォルダの下に作る
+        run_dir = t / 'run'
+        run_dir.mkdir()
+        keep_run = os.environ.get('HARNESS_RUN_DIR')
+        os.environ['HARNESS_RUN_DIR'] = str(run_dir)
+        try:
+            for nm, argv, want in (('一時・通る', ['0', '0'], 0), ('一時・落ちる', ['0', '1'], 1),
+                                   ('一時・止まる', ['60'], 2)):
+                out = t / f'pids.{nm}'
+                rc = main(['--name', nm, '--result-file', str(res), '--timeout', '3' if want == 2 else '30',
+                           '--', py, str(kid), str(out), *argv])
+                got = wait_text(out, 1)
+                check(rc == want and len(got) == 4 and got[2] != '-', f'{nm}: 終了コードが {rc}')
+                if len(got) == 4:
+                    check(str(Path(got[2]).resolve()).startswith(str(run_dir.resolve())),
+                          f'{nm}: 一時フォルダが、検査の作業フォルダの下に無い')
+                    check(not Path(got[2]).exists(), f'{nm}: 段ごとの一時フォルダが残っている')
+                    check(os.name == 'nt' or not alive(got[1]), f'{nm}: 段が起こした子が残っている')
+            check(list(run_dir.iterdir()) == [], f'検査の作業フォルダに、段の物が残っている: {list(run_dir.iterdir())}')
+        finally:
+            os.environ.pop('HARNESS_RUN_DIR', None)
+            if keep_run is not None:
+                os.environ['HARNESS_RUN_DIR'] = keep_run
+
+        # 検査の作業フォルダが無いとき（この道具だけで回したとき）は、一時フォルダの置き場に作り、
+        # **持ち主の印を付ける**（この道具が強制終了されても、次の検査の始めに回収できるように）
+        seen = t / 'seen.json'
+        peek = ('import json, os, shutil, sys\n'
+                'top = os.path.dirname(os.environ["HARNESS_STAGE_TMP"])\n'
+                'shutil.copy(os.path.join(top, ".harness-owner.json"), sys.argv[1])\n'
+                'open(sys.argv[1] + ".dir", "w", encoding="utf-8").write(top)\n')
+        keep_run = os.environ.pop('HARNESS_RUN_DIR', None)
+        try:
+            rc = main(['--name', '印', '--result-file', str(res), '--', py, '-c', peek, str(seen)])
+        finally:
+            if keep_run is not None:
+                os.environ['HARNESS_RUN_DIR'] = keep_run
+        try:
+            mark = json.loads(seen.read_text(encoding='utf-8'))
+            top = Path(str(seen) + '.dir').read_text(encoding='utf-8')
+        except (OSError, ValueError):
+            mark, top = {}, ''
+        check(rc == 0 and mark.get('pid') == os.getpid() and mark.get('kind') == 'stage'
+              and mark.get('tool') == stage_env.OWNER_TOOL and mark.get('path') == os.path.realpath(top)
+              and os.path.dirname(os.path.realpath(top)) == os.path.realpath(tempfile.gettempdir())
+              and not Path(top).exists(),
+              f'段ごとの一時フォルダに、持ち主の印が無いか、置き場が違う: {mark} {top}')
+
+        # 一時フォルダを作れない: 容量が尽きていれば中断、ほかは未実施。どちらもコマンドは回さない
+        ran = t / 'ran'
+        keep_mk = tempfile.mkdtemp
+        for no, want in ((errno.ENOSPC, ('aborted', 'disk_full')), (errno.EACCES, ('not_run', 'cannot_start'))):
+            def boom(*a, _no=no, **k):
+                raise OSError(_no, '作れない')
+            tempfile.mkdtemp = boom
+            try:
+                rc = main(['--name', f'作れない {no}', '--result-file', str(res), '--',
+                           py, '-c', f'open({str(ran)!r}, "w").close()'])
+            finally:
+                tempfile.mkdtemp = keep_mk
+            r = last(f'作れない {no}')
+            check(rc == 2 and (r.get('status'), r.get('reason')) == want and not ran.exists(),
+                  f'一時フォルダを作れないときの分け方が違う: {r}')
+
+        # ── 空き容量: 宣言したときだけ見る
+        huge = f'{10 ** 9}G'
+        rc = main(['--name', '空きが無い', '--result-file', str(res), '--min-free', huge, '--',
+                   py, '-c', f'open({str(ran)!r}, "w").close()'])
+        r = last('空きが無い')
+        check(rc == 2 and r.get('status') == 'aborted' and r.get('reason') == 'disk_low'
+              and r.get('free') and not ran.exists(), f'空きが足りないのに、回したか中断にしていない: {r}')
+        keep_env = os.environ.pop(stage_env.MIN_FREE_ENV, None)
+        try:
+            check(main(['--name', '宣言なし', '--result-file', str(res), '--', py, '-c', 'pass']) == 0,
+                  '宣言が無いのに、空き容量で止めた')
+            os.environ[stage_env.MIN_FREE_ENV] = f'1,{huge}@{t}'
+            check(main(['--name', '環境変数', '--result-file', str(res), '--', py, '-c', 'pass']) == 2
+                  and last('環境変数').get('reason') == 'disk_low', '環境変数の宣言（カンマ区切り）を読んでいない')
+            check(main(['--name', '引数が先', '--result-file', str(res), '--min-free', '1', '--',
+                        py, '-c', 'pass']) == 0, '引数の宣言より、環境変数の宣言を先に読んだ')
+        finally:
+            os.environ.pop(stage_env.MIN_FREE_ENV, None)
+            if keep_env is not None:
+                os.environ[stage_env.MIN_FREE_ENV] = keep_env
+        check(main(['--name', '足りる', '--result-file', str(res), '--min-free', f'1@{t}', '--',
+                    py, '-c', 'pass']) == 0 and last('足りる').get('status') == 'pass',
+              '空きが足りているのに止めた')
+        check(main(['--name', '書き方', '--result-file', str(res), '--min-free', 'たくさん', '--',
+                    py, '-c', 'pass']) == 2 and last('書き方').get('reason') == 'bad_args',
+              '読めない空き容量の宣言で、呼び方の違いにしていない')
+        rc = main(['--name', '準備・空き', '--result-file', str(res), '--preflight', '--min-free', huge,
+                   '--', py, '-c', 'pass'])
+        r = last('準備・空き')
+        check(rc == 2 and r.get('ready') is False and r.get('declared') == 1
+              and [m.get('kind') for m in r.get('missing', [])] and r['missing'][0]['kind'] == 'free',
+              f'準備だけ見る入口が、空きの不足を言わない: {r}')
+        check(main(['--name', '準備・空きあり', '--result-file', str(res), '--preflight', '--min-free', '1',
+                    '--', py, '-c', 'pass']) == 0, '準備だけ見る入口が、足りている空きで止めた')
+
+        # 段が落ちたあとに空きが足りない: 不合格ではなく中断。通った段は通過のまま
+        keep_free = stage_env.free_bytes
+        calls = {'n': 0}
+
+        def shrinking(path):
+            calls['n'] += 1
+            return 10 ** 12 if calls['n'] <= 1 else 5
+        try:
+            for nm, code, want in (('尽きた・落ちる', 1, ('aborted', 'disk_full', 2)),
+                                   ('尽きた・2', 2, ('aborted', 'disk_full', 2)),
+                                   ('尽きた・通る', 0, ('pass', 'passed', 0))):
+                calls['n'] = 0
+                stage_env.free_bytes = shrinking
+                rc = main(['--name', nm, '--result-file', str(res), '--min-free', f'100@{t}', '--',
+                           py, '-c', f'raise SystemExit({code})'])
+                r = last(nm)
+                check((r.get('status'), r.get('reason'), rc) == want,
+                      f'{nm}: 落ちたあとの空きの見方が違う: {r} rc={rc}')
+            check(last('尽きた・落ちる').get('free'), '尽きた空きを控えていない')
+            stage_env.free_bytes = lambda path: 10 ** 12
+            check(main(['--name', '空きあり・落ちる', '--result-file', str(res), '--min-free', f'100@{t}', '--',
+                        py, '-c', 'raise SystemExit(1)']) == 1
+                  and last('空きあり・落ちる').get('status') == 'fail',
+                  '空きが足りているのに、落ちた段を中断にした（本物の不合格が消える）')
+        finally:
+            stage_env.free_bytes = keep_free
+
+        # 段が自分で「環境の理由で止めた」と書いた
+        said = ('import os, sys\n'
+                'open(os.environ["HARNESS_STAGE_REPORT"], "a", encoding="utf-8").write("aborted\\t容量が尽きた\\n")\n'
+                'sys.exit(int(sys.argv[1]))\n')
+        for code in (1, 0):
+            nm = f'自分で中断 {code}'
+            rc = main(['--name', nm, '--result-file', str(res), '--', py, '-c', said, str(code)])
+            r = last(nm)
+            check(rc == 2 and r.get('status') == 'aborted' and r.get('reason') == 'env_reported'
+                  and r.get('aborts') == ['容量が尽きた'], f'{nm}: 段が書いた中断を読んでいない: {r}')
+        check(read_aborts(t / '無い') == [] and read_report(t / '無い') == ([], []), '無い控えを読んで落ちた')
+
+        # ── 検査用のサーバー
+        rc = main(['--name', '画面', '--result-file', str(res), '--serve', serve, '--',
+                   py, str(fetch), '@URL@/index.html', 'HELLO'])
+        r = last('画面')
+        check(rc == 0 and r.get('status') == 'pass' and r.get('server', {}).get('port')
+              and r['server'].get('url') == f'http://127.0.0.1:{r["server"]["port"]}',
+              f'サーバーを起こして段を通していない: {r}')
+        if r.get('server', {}).get('port'):
+            check(stage_env.probe(r['server']['port']) is None, '段が終わったあと、検査用のサーバーが残っている')
+        check(main(['--name', '画面・違う', '--result-file', str(res), '--serve', serve, '--',
+                    py, str(fetch), '@URL@/index.html', 'べつの中身']) == 1
+              and last('画面・違う').get('status') == 'fail', 'サーバーつきの段の不合格を、不合格にしていない')
+        check(main(['--name', '画面・環境変数', '--result-file', str(res), '--serve', serve, '--', py, '-c',
+                    'import os, subprocess, sys; sys.exit(subprocess.call([sys.executable, sys.argv[1], '
+                    'os.environ["HARNESS_URL"] + "/index.html", "HELLO"]) or '
+                    'int(os.environ["HARNESS_URL"] != "http://127.0.0.1:" + os.environ["HARNESS_PORT"]))',
+                    str(fetch)]) == 0, 'URL とポートを、環境変数で段に渡していない')
+        check(main(['--name', '画面・続けて', '--result-file', str(res), '--repeat', '2', '--serve', serve, '--',
+                    py, str(fetch), '@URL@/index.html', 'HELLO']) == 0, 'サーバーつきの段を続けて回せない')
+
+        # **2本を同時に回す**: ポートがぶつからず、それぞれ自分のサーバーを読む
+        procs = []
+        for who in ('甲', '乙'):
+            d = t / f'site-{who}'
+            d.mkdir()
+            (d / 'index.html').write_text(f'SITE-{who}', encoding='utf-8')
+            for i in range(3):
+                nm = f'同時 {who}{i}'
+                procs.append((nm, subprocess.Popen(
+                    [py, me, '--name', nm, '--result-file', str(t / f'{nm}.jsonl'), '--serve',
+                     f'"{py}" -m http.server @PORT@ --bind 127.0.0.1 --directory "{d}"', '--', py, '-c',
+                     'import subprocess, sys, time; time.sleep(1); '
+                     'sys.exit(subprocess.call([sys.executable, sys.argv[1], sys.argv[2], sys.argv[3]]))',
+                     str(fetch), '@URL@/index.html', f'SITE-{who}'],
+                    stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)))
+        ports = []
+        for nm, p in procs:
+            rc = p.wait(timeout=120)
+            rows = read_results(t / f'{nm}.jsonl')
+            check(rc == 0 and rows and rows[-1].get('status') == 'pass',
+                  f'{nm}: 同時に回すと通らない: rc={rc} {rows[-1] if rows else None}')
+            if rows and rows[-1].get('server'):
+                ports.append(rows[-1]['server']['port'])
+        check(len(ports) == 6 and len(set(ports)) == 6, f'同時に回した段のポートが重なった: {ports}')
+        check(all(stage_env.probe(port) is None for port in ports), '同時に回したあと、サーバーが残っている')
+
+        # 設定の URL を、実行のときのものに差し替えて渡す
+        conf = t / 'web.json'
+        conf.write_text(json.dumps({'pages': [{'url': 'http://127.0.0.1:8802/index.html'}],
+                                    'other': 'http://localhost:9999/x'}), encoding='utf-8')
+        see = ('import json, os, sys\n'
+               'd = json.load(open(sys.argv[1], encoding="utf-8"))\n'
+               'u = os.environ["HARNESS_URL"]\n'
+               'ok = d["pages"][0]["url"] == u + "/index.html" and sys.argv[1] != sys.argv[2] \\\n'
+               '    and (d["other"] == u + "/x") == (sys.argv[3] == "all")\n'
+               'sys.exit(0 if ok else 1)\n')
+        check(main(['--name', '設定', '--result-file', str(res), '--serve', serve, '--serve-config', str(conf),
+                    '--', py, '-c', see, '@CONFIG@', str(conf), 'all']) == 0,
+              '設定の URL を差し替えた写しを、段に渡していない')
+        check(main(['--name', '設定・名指し', '--result-file', str(res), '--serve', serve,
+                    '--serve-config', str(conf), '--serve-from', 'http://127.0.0.1:8802', '--',
+                    py, '-c', see, '@CONFIG1@', str(conf), 'one']) == 0,
+              '頭を名指ししたのに、ほかの URL まで差し替えた')
+        check(main(['--name', '設定・環境変数', '--result-file', str(res), '--serve', serve,
+                    '--serve-config', str(conf), '--', 'bash' if os.name != 'nt' else py,
+                    *(['-c', f'"{py}" -c \'{see}\' "$HARNESS_CONFIG" "{conf}" all'] if os.name != 'nt'
+                      else ['-c', 'import os; assert os.environ["HARNESS_CONFIG"]  # HARNESS_CONFIG'])]) == 0,
+              '差し替えた設定を、環境変数で段に渡していない')
+        check(json.loads(conf.read_text(encoding='utf-8'))['pages'][0]['url'].endswith(':8802/index.html'),
+              '元の設定を書き換えた')
+        for nm, extra, cmd in (
+                ('設定・渡し忘れ', ['--serve', serve, '--serve-config', str(conf)], [py, '-c', 'pass', str(conf)]),
+                ('設定・2つ目を渡し忘れ', ['--serve', serve, '--serve-config', str(conf), '--serve-config', str(conf)],
+                 [py, '-c', 'pass', '@CONFIG@']),
+                ('設定・サーバーなし', ['--serve-config', str(conf)], [py, '-c', 'pass', '@CONFIG@']),
+                ('頭・サーバーなし', ['--serve-from', 'http://127.0.0.1:1'], [py, '-c', 'pass']),
+                ('待つ秒数', ['--serve', serve, '--serve-timeout', '0'], [py, '-c', 'pass']),
+                ('空のサーバー', ['--serve', '  '], [py, '-c', 'pass'])):
+            ran.unlink(missing_ok=True)
+            rc = main(['--name', nm, '--result-file', str(res), *extra, '--', *cmd])
+            check(rc == 2 and last(nm).get('reason') == 'bad_args', f'{nm}: 呼び方の違いで止めていない: {last(nm)}')
+        nourl = t / 'nourl.json'
+        nourl.write_text('{"pages": [{"url": "https://example.invalid/"}]}', encoding='utf-8')
+        broken = t / 'broken.json'
+        broken.write_text('{壊れた', encoding='utf-8')
+        for nm, path in (('設定・URL なし', nourl), ('設定・壊れた', broken), ('設定・無い', t / '無い.json')):
+            ran.unlink(missing_ok=True)
+            rc = main(['--name', nm, '--result-file', str(res), '--serve', serve, '--serve-config', str(path),
+                       '--', py, '-c', f'open({str(ran)!r}, "w").close()', '@CONFIG@'])
+            r = last(nm)
+            check(rc == 2 and r.get('status') == 'not_run' and r.get('reason') == 'bad_args' and not ran.exists(),
+                  f'{nm}: 差し替えられない設定のまま回した: {r}')
+
+        # サーバーが起きない・答えない: 未実施。コマンドは回さない
+        for nm, cmd_s, tmo, want in (
+                ('起きない', f'"{py}" -c "print(\'起動の失敗\'); raise SystemExit(3)"', '10', 'server_failed'),
+                ('答えない', f'"{py}" -c "import time; time.sleep(60)"', '1', 'server_not_ready')):
+            ran.unlink(missing_ok=True)
+            rc = main(['--name', nm, '--result-file', str(res), '--serve', cmd_s, '--serve-timeout', tmo, '--',
+                       py, '-c', f'open({str(ran)!r}, "w").close()'])
+            r = last(nm)
+            check(rc == 2 and r.get('status') == 'not_run' and r.get('reason') == want and not ran.exists(),
+                  f'{nm}: サーバーが使えないのに回したか、理由が違う: {r}')
+
+        # ポートがぶつかった: 環境の衝突（中断）。コマンドは回さない
+        other = stage_env.Server(serve)
+
+        def hard_kill(proc):
+            proc.kill()
+            proc.wait()
+        keep_port = stage_env.free_port
+        try:
+            check(other.start(hard_kill) is None, '相手役のサーバーを起こせない')
+            stage_env.free_port = lambda host='127.0.0.1': other.port
+            ran.unlink(missing_ok=True)
+            rc = main(['--name', 'ぶつかる', '--result-file', str(res), '--serve', serve, '--',
+                       py, '-c', f'open({str(ran)!r}, "w").close()'])
+            r = last('ぶつかる')
+            check(rc == 2 and r.get('status') == 'aborted' and r.get('reason') == 'port_conflict'
+                  and not ran.exists(), f'ポートがぶつかったのに、環境の衝突にしていない: {r}')
+            check(other.alive(), 'ぶつかった相手のサーバーを止めた')
+        finally:
+            stage_env.free_port = keep_port
+            other.stop(hard_kill)
+
+        # 段が落ちたとき、サーバーが止まっていた: 不合格ではなく中断。通った段は通過のまま
+        dying = (f'"{py}" -c "import http.server, sys, threading, time; '
+                 f's = http.server.HTTPServer((\'127.0.0.1\', int(sys.argv[1])), http.server.SimpleHTTPRequestHandler); '
+                 f'threading.Thread(target=s.serve_forever, daemon=True).start(); time.sleep(1.5)" @PORT@')
+        for nm, code, want in (('止まった・落ちる', 1, ('aborted', 'server_died', 2)),
+                               ('止まった・通る', 0, ('pass', 'passed', 0))):
+            rc = main(['--name', nm, '--result-file', str(res), '--serve', dying, '--', py, '-c',
+                       f'import time; time.sleep(3); raise SystemExit({code})'])
+            r = last(nm)
+            check((r.get('status'), r.get('reason'), rc) == want, f'{nm}: サーバーが止まったときの分け方が違う: {r}')
+        # 時間切れでも、サーバーを止める
+        rc = main(['--name', '止まる・サーバー', '--result-file', str(res), '--timeout', '2', '--serve', serve, '--',
+                   py, '-c', 'import time; time.sleep(60)'])
+        r = last('止まる・サーバー')
+        check(rc == 2 and r.get('reason') == 'timeout' and r.get('server', {}).get('port')
+              and stage_env.probe(r['server']['port']) is None, f'時間切れのあと、サーバーが残っている: {r}')
+
+    stop = _Stop()
+    check(not stop() and stop.why() == 'parent_gone', '何も起きていないのに、止めることにした')
+    stop._on(signal.SIGTERM, None)
+    stop._on(signal.SIGINT, None)
+    check(stop() and stop.why() == 'SIGTERM', '最初に受けた合図を覚えていない')
+    gone = _Stop()
+    gone._ppid = 2 ** 22 + 7      # 今の呼び出し元とは違う番号（呼び出し元が替わった形）
+    check((gone() and gone.why() == 'parent_gone') or os.name == 'nt', '呼び出し元が替わったのに、止めることにしていない')
+    first = _Stop()
+    if hasattr(signal, 'SIGHUP'):    # 無視で引き継がれた合図を既定に戻し、終わったら元に戻せること
+        was = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        got = unignore_signals()
+        check(signal.getsignal(signal.SIGHUP) != signal.SIG_IGN and got.get(signal.SIGHUP) == signal.SIG_IGN,
+              '無視で引き継がれた合図を、自己検査の前に既定へ戻していない（`&` や nohup で回すと落ちる）')
+        signal.signal(signal.SIGHUP, was)
+    first._ppid = 1               # 始めから init の子（launchd が直に起こした など）
+    check(not first(), '始めから呼び出し元が init なのに、止めることにした')
+    with tempfile.TemporaryDirectory() as td:
+        ran = Path(td) / 'ran'
+        try:
+            _run('止められた段', [py, '-c', 'import sys; open(sys.argv[1], "w").close()', str(ran)], 30,
+                 stop=lambda: True)
+            check(False, '始める前に止められているのに、段を回した')
+        except _Stopped:
+            pass
+        time.sleep(0.5)
+        check(not ran.exists(), '**始める前に止められているのに、段のコマンドを起こした**')
+
     return ok
+
+
+def _has_bare(text, name):
+    """name が、後ろに数字を伴わない形で text に在るか（HARNESS_CONFIG と HARNESS_CONFIG2 を分ける）。"""
+    i = text.find(name)
+    while i != -1:
+        after = text[i + len(name):i + len(name) + 1]
+        if not after.isdigit():
+            return True
+        i = text.find(name, i + 1)
+    return False
 
 
 def main(argv=None):
@@ -727,6 +1573,17 @@ def main(argv=None):
                     help=f'段の結果を1行ずつ足す控え（既定は環境変数 {RESULT_ENV}）')
     ap.add_argument('--preflight', action='store_true', help='回さずに、準備が揃っているかだけ見る')
     ap.add_argument('--note', action='store_true', help='報せの段（落とさない段）として控える')
+    ap.add_argument('--min-free', action='append', default=[], metavar='大きさ[@パス]',
+                    help=f'要る空き容量（無ければ環境変数 {stage_env.MIN_FREE_ENV}）。足りなければ回さず中断')
+    ap.add_argument('--serve', default=None, metavar='コマンド',
+                    help='検査用のサーバーを起こすコマンド（@PORT@ が取ったポートになる）')
+    ap.add_argument('--serve-ready', default='/', metavar='パス', help='サーバーが答えるかを見るパス（既定 /）')
+    ap.add_argument('--serve-timeout', type=float, default=stage_env.READY_TIMEOUT,
+                    help=f'サーバーが答えるまで待つ秒数（既定 {stage_env.READY_TIMEOUT}）')
+    ap.add_argument('--serve-config', action='append', default=[], metavar='設定.json',
+                    help='URL を実行のときのものに差し替える設定（写しを @CONFIG@ で渡す）')
+    ap.add_argument('--serve-from', default=None, metavar='URL の頭',
+                    help='差し替える URL の頭を名指しする（既定は、手元の機体を指す URL の全部）')
     args = ap.parse_args(argv)
 
     def refuse(msg):
@@ -750,9 +1607,35 @@ def main(argv=None):
             return refuse(f'--needs の書き方が違います: {text!r}（種類:値。種類は '
                           f'{"・".join(NEED_JA)}）。確かめていません。')
         needs.append(n)
+    min_free = []
+    for text in ([t for v in args.min_free for t in stage_env.split_decls(v)]
+                 or stage_env.split_decls(os.environ.get(stage_env.MIN_FREE_ENV))):
+        d = stage_env.parse_min_free(text)
+        if d is None:
+            return refuse(f'空き容量の宣言の書き方が違います: {text!r}（大きさ[@パス]。大きさは 500M・2G など）。'
+                          f'確かめていません。')
+        min_free.append(d)
+    if not args.serve and (args.serve_config or args.serve_from):
+        return refuse('--serve-config・--serve-from は、--serve と一緒に書いてください。確かめていません。')
+    if args.serve_timeout <= 0:
+        return refuse(f'サーバーを待つ秒数が {args.serve_timeout:g} です。0 より大きくしてください。確かめていません。')
+    if args.serve and not args.serve.strip():
+        return refuse('--serve のコマンドが空です。確かめていません。')
+    joined = '\n'.join(cmd)
+    for i, src in enumerate(args.serve_config, 1):
+        names = [f'@CONFIG{i}@', f'HARNESS_CONFIG{i}'] + (['@CONFIG@', 'HARNESS_CONFIG'] if i == 1 else [])
+        # HARNESS_CONFIG は HARNESS_CONFIG2 の頭にも合うので、後ろが数字でないことまで見る
+        used = any(n in joined and (not n.endswith('CONFIG') or _has_bare(joined, n)) for n in names)
+        if not used:
+            return refuse(f'--serve-config {src} の写しを、段のコマンドに渡していません'
+                          f'（@CONFIG{i}@ か $HARNESS_CONFIG{i} を書いてください）。'
+                          f'元の設定のまま回すと固定のポートを読むので、確かめていません。')
     return run_stage(args.name, cmd, args.timeout, repeat=args.repeat, needs=needs,
                      after=args.after, result_file=args.result_file,
-                     preflight=args.preflight, note=args.note)
+                     preflight=args.preflight, note=args.note, min_free=min_free,
+                     serve=args.serve, serve_ready=args.serve_ready,
+                     serve_timeout=args.serve_timeout, serve_configs=args.serve_config,
+                     serve_from=args.serve_from)
 
 
 if __name__ == '__main__':

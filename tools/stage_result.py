@@ -132,12 +132,34 @@ def why_of(d):
         return ' / '.join(d.get('reports') or []) or '理由が書かれていません'
     if reason == 'bad_report':
         rows = ' / '.join(repr(r) for r in d.get('bad_reports') or [])
-        return f'申告の形が違います（読める形は not_run<タブ>理由）: {rows}' if rows else '申告の形が違います'
+        return f'申告の形が違います（読める形は not_run<タブ>理由 か aborted<タブ>理由）: {rows}' if rows else '申告の形が違います'
     if reason == 'timeout':
         t = d.get('timeout')
         return f'{t:g} 秒で終わらず止めました' if isinstance(t, (int, float)) else '時間切れで止めました'
     if reason == 'uncalled':
         return 'verify.sh に書いてありますが、この回に呼ばれていません（if で囲んで飛ばしていないか）'
+    if reason == 'interrupted':
+        if d.get('signal') == 'parent_gone':
+            return '呼び出し元が居なくなったので止めました'
+        return f'止める合図（{d.get("signal")}）で止めました' if d.get('signal') else '止める合図で止めました'
+    if reason in ('disk_low', 'disk_full'):
+        items = []
+        for f in d.get('free') or []:
+            if isinstance(f.get('free'), int) and isinstance(f.get('need'), int):
+                items.append(f'空き {sr.stage_env.fmt_size(f["free"])} / 必要 '
+                             f'{sr.stage_env.fmt_size(f["need"])}（{f.get("path")}）')
+            else:
+                items.append(f'空きを測れません（{f.get("path")}）')
+        head = '回していません。' if reason == 'disk_low' else '落ちたあとに測りました。'
+        return head + ' / '.join(items) if items else sr.REASON_JA[reason]
+    if reason == 'env_reported':
+        return ' / '.join(d.get('aborts') or []) or '理由が書かれていません'
+    if reason == 'port_conflict':
+        tries = (d.get('server') or {}).get('tries')
+        return ('回していません。ほかの検査が同じポートを使っています'
+                + (f'（{tries} 回試しました）' if tries else ''))
+    if reason == 'server_died':
+        return '落ちたとき、検査用のサーバーが止まっていました（不合格には数えません）'
     if reason == 'violation':
         return f'終了コード {d.get("exit_code")}'
     if d.get('detail'):
@@ -172,13 +194,19 @@ def summary(result_file, out=None) -> int:
             print(f'    {d.get("name")}{mark} — {why_of(d)}', file=out)
 
     all_rows = list(runs.values())
-    for reason in ('missing', 'blocked', 'uncalled', 'self_reported', 'bad_report', 'stage_said',
-                   'cannot_start', 'bad_args'):
+    not_run = ('missing', 'blocked', 'uncalled', 'self_reported', 'bad_report', 'stage_said',
+               'cannot_start', 'bad_args') + tuple(sr.SERVER_NOT_RUN)
+    for reason in not_run:
         block(f'未実施（{sr.REASON_JA[reason]}）',
               [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') == reason])
     block('未実施（理由の控えなし）',
-          [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') not in sr.REASON_JA])
-    block('中断（時間切れ）', [d for d in all_rows if d.get('status') == 'aborted'])
+          [d for d in all_rows if d.get('status') == 'not_run' and d.get('reason') not in not_run])
+    # **中断は理由ごとに分けます**（#248・#247）。どれも環境が理由で、コードの問題とは数えません
+    for reason in sr.ABORT_REASONS:
+        block(f'中断（{sr.REASON_JA[reason]}）',
+              [d for d in all_rows if d.get('status') == 'aborted' and d.get('reason') == reason])
+    block('中断（理由の控えなし）',
+          [d for d in all_rows if d.get('status') == 'aborted' and d.get('reason') not in sr.ABORT_REASONS])
     block('不合格（確かめて違反）', [d for d in all_rows if d.get('status') == 'fail'])
     unknown = [d for d in all_rows if d.get('status') not in sr.STATUS_JA]
     block('状態が読めない控え', unknown)
@@ -313,6 +341,37 @@ def self_test() -> int:
         check('通過に数えていません' in out and '別に判定します' in out,
               '未実施を通過に数えないことと、宣言の判断が別であることを言っていない')
 
+        # **環境が理由の中断は、理由ごとに分けて出す**（#248・#247）。不合格には数えない
+        put(ok_rec, tmo,
+            rec('止めた段', 'aborted', 'interrupted', 2, signal='SIGTERM'),
+            rec('親が消えた段', 'aborted', 'interrupted', 2, signal='parent_gone'),
+            rec('組み立て', 'aborted', 'disk_low', 2,
+                free=[{'path': '/tmp/x', 'need': 2 * 1024 ** 3, 'free': 117 * 1024 ** 2}]),
+            rec('書き出し', 'aborted', 'disk_full', 2, free=[{'path': '/tmp/y', 'need': 5, 'free': None}]),
+            rec('表示の点検', 'aborted', 'port_conflict', 2, server={'tries': 3}),
+            rec('操作の点検', 'aborted', 'server_died', 2),
+            rec('大きな書き出し', 'aborted', 'env_reported', 2, aborts=['容量が尽きた']),
+            rec('知らない中断', 'aborted', '知らない理由', 2),
+            rec('動きの点検', 'not_run', 'server_failed', 2),
+            rec('配置の点検', 'not_run', 'server_not_ready', 2),
+            rec('知らない未実施', 'not_run', '知らない理由', 2))
+        rc, out = run(['--summary'])
+        check(rc == 2 and '不合格 0' in out and '中断 9' in out and '未実施 3' in out,
+              '環境が理由の中断を、不合格に数えたか数え落とした:\n' + out)
+        for want in ('中断（時間切れ）: 1 件', '中断（止める合図を受けた）: 2 件', '止める合図（SIGTERM）で止めました',
+                     '呼び出し元が居なくなったので止めました',
+                     '中断（環境不足（空き容量が足りない））: 1 件', '空き 117.0MB / 必要 2.0GB（/tmp/x）',
+                     '中断（環境不足（空き容量が尽きた））: 1 件', '空きを測れません（/tmp/y）',
+                     '中断（環境の衝突（ポート））: 1 件', '3 回試しました',
+                     '中断（環境の衝突（検査用のサーバーが途中で止まった））: 1 件',
+                     '中断（段が環境の理由で止めたと書いた）: 1 件', '容量が尽きた',
+                     '中断（理由の控えなし）: 1 件', '未実施（検査用のサーバーが起きない）: 1 件',
+                     '未実施（検査用のサーバーが答えない）: 1 件', '未実施（理由の控えなし）: 1 件'):
+            check(want in out, f'まとめに「{want}」が無い:\n' + out)
+        rc, out = run(['--failed-list'])
+        check(rc == 0 and out.count('\t2') == 12 and '\t1' not in out,
+              '環境が理由の中断と未実施を、終了コード 2 の段として挙げていない:\n' + out)
+
         # 不合格があれば 1
         put(ok_rec, miss, fail_rec)
         rc, out = run(['--summary'])
@@ -322,7 +381,7 @@ def self_test() -> int:
         put(ok_rec, badrep)
         rc, out = run(['--summary'])
         check(rc == 2 and '未実施（段の申告に読めない行がある）: 1 件' in out and 'NOT_RUN' in out
-              and '読める形は not_run<タブ>理由' in out,
+              and '読める形は not_run<タブ>理由 か aborted<タブ>理由' in out,
               f'申告の書き間違いを、未実施として理由つきで出していない: {rc}\n{out}')
 
         # 報せの段だけが未実施なら、必須の段は通過
@@ -439,6 +498,12 @@ def self_test() -> int:
     check(why_of({'reason': 'violation', 'exit_code': 3}) == '終了コード 3'
           and '準備不足' == why_of({'reason': 'missing'})
           and 'x' == why_of({'reason': 'bad_args', 'detail': 'x'}), '理由の言い方が変わった')
+    check(why_of({'reason': 'interrupted'}) == '止める合図で止めました'
+          and why_of({'reason': 'disk_low'}) == sr.REASON_JA['disk_low']
+          and why_of({'reason': 'env_reported'}) == '理由が書かれていません'
+          and why_of({'reason': 'port_conflict'}) == '回していません。ほかの検査が同じポートを使っています'
+          and why_of({'reason': 'server_failed'}) == sr.REASON_JA['server_failed'],
+          '環境が理由の言い方が変わった')
 
     print('self-test: ' + ('OK' if ok else 'NG'))
     return 0 if ok else 1

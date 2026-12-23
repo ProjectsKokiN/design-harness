@@ -22,24 +22,39 @@ HARNESS="design/harness"
 PY="${PYTHON:-python3}"
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 FAILED=0
-# **落ちた段の名前を控えます**（design-harness #124）。末尾で「まだ測れない」の
-# 宣言と突き合わせます。**表示は落ちたままにし、関門だけを通します。**
-# **`-t` の雛形には `XXXXXX` が要ります。**GNU の mktemp（Linux・CI）は
-# 無いと `too few X's in template` で失敗します。macOS では通るので、
-# **手元で気づけません**（2026-09-19、CI で実際に踏みました）。
-FAILED_LIST="$(mktemp -t harness_failed.XXXXXX)"
-# **「これから直す段」の控え**（#139）。呼ぶ側が HARNESS_EXPECTED_FAILURES で予告する
-EXPECTED_LIST="$(mktemp -t harness_expected.XXXXXX)"
-EXPECTED_OK_LIST="$(mktemp -t harness_expected_ok.XXXXXX)"
-# **全部の段の結果**（名前とコード）。最後に「条件ごとに何を保証したか」を出すため（#135）
-GATE_LIST="$(mktemp -t harness_gate.XXXXXX)"
 # **検査1回ごとの作業フォルダ**（#175・2026-11-03）。段が組み立てる・測るものは
 # ここに置く（`$HARNESS_RUN_DIR`）。共有の出力先（dist-preview など）に組み立てると、
 # 検査の外で別の組み直しが走ったときに測る対象がすり替わる。
 # 実害（2026-10-25・portfolio）: push 前の検査中に別の作業で `build.mjs --preview` を
 # 回し、画面の段が「測れませんでした」、別の確認ではカードが0件と出た。
-HARNESS_RUN_DIR="$(mktemp -d -t harness_run.XXXXXX)"
+#
+# **置き場は `$TMPDIR`（無ければ /tmp）です**（#247・2026-12-23）。`mktemp -t` は使いません。
+# macOS の `mktemp -t` は `$TMPDIR` を見ないので、段を回す道具（python の一時フォルダ）と置き場が
+# 分かれます。置き場が1つなら、回収する場所も1つで済み、試験も自分の置き場だけで回せます。
+# 雛形の `XXXXXX` は要ります（GNU の mktemp は、無いと `too few X's in template` で失敗します）。
+#
+# **この検査が作る一時ファイルは、全部この作業フォルダの中に置きます**（#247・2026-12-23）。
+# 検査が強制終了されても、残るのはこのフォルダ1つだけで、次の検査の始めに回収できます
+# （下の「検査の環境」）。作れないとき（空きが尽きた など）は、環境の問題として 2 で止まります。
+_HARNESS_TMP="${TMPDIR:-/tmp}"
+HARNESS_RUN_DIR="$(mktemp -d "${_HARNESS_TMP%/}/harness_run.XXXXXX")" || HARNESS_RUN_DIR=""
+if [ -z "$HARNESS_RUN_DIR" ] || ! mkdir "$HARNESS_RUN_DIR/.harness"; then
+  echo "=== 検査の作業フォルダ ==="
+  echo "**これは検査の失敗ではありません。環境の問題です。**段は1つも回していません。"
+  echo "  一時フォルダ（${_HARNESS_TMP%/}）に、検査の作業フォルダを作れませんでした（空き容量が尽きていないか見てください）。"
+  [ -z "$HARNESS_RUN_DIR" ] || rm -rf "$HARNESS_RUN_DIR"
+  exit 2
+fi
 export HARNESS_RUN_DIR
+# **落ちた段の名前を控えます**（design-harness #124）。末尾で「まだ測れない」の
+# 宣言と突き合わせます。**表示は落ちたままにし、関門だけを通します。**
+FAILED_LIST="$HARNESS_RUN_DIR/.harness/failed"
+# **「これから直す段」の控え**（#139）。呼ぶ側が HARNESS_EXPECTED_FAILURES で予告する
+EXPECTED_LIST="$HARNESS_RUN_DIR/.harness/expected"
+EXPECTED_OK_LIST="$HARNESS_RUN_DIR/.harness/expected_ok"
+# **全部の段の結果**（名前とコード）。最後に「条件ごとに何を保証したか」を出すため（#135）
+GATE_LIST="$HARNESS_RUN_DIR/.harness/gate"
+: > "$FAILED_LIST"; : > "$EXPECTED_LIST"; : > "$EXPECTED_OK_LIST"; : > "$GATE_LIST"
 # **段の結果の控え**（#240・#225・2026-12-23）。1段1行の JSON で、段ごとに
 # **通過（pass）・不合格（fail）・未実施（not_run）・中断（aborted）**と理由を控えます。
 # 書くのは `stage_run.py`、読んでまとめるのは `stage_result.py` です。
@@ -61,7 +76,7 @@ export HARNESS_RESULT_FILE
 # **変数名のすぐ後ろに全角の字を書かない（`${名前}` と書く）**。macOS の bash 3.2 は、UTF-8 の
 # locale だと全角の閉じかっこまでを変数名と読み、`set -u` で「unbound variable」と止まります
 # （2026-12-23 の監査で実測。上の「書けません」の行と、検査エンジンが無いときの案内の2か所）
-trap 'rm -f "$FAILED_LIST" "$EXPECTED_LIST" "$EXPECTED_OK_LIST" "$GATE_LIST"; rm -rf "$HARNESS_RUN_DIR"' EXIT
+trap 'rm -rf "$HARNESS_RUN_DIR"' EXIT
 
 # **段は時間切れつきで回す**（#174・2026-11-03）。止まった段は「確かめられなかった（2）」。
 # 実害（2026-10-24・portfolio）: 画面の段が20分以上止まり、時間切れが無かったので
@@ -80,7 +95,7 @@ trap 'rm -f "$FAILED_LIST" "$EXPECTED_LIST" "$EXPECTED_OK_LIST" "$GATE_LIST"; rm
 # **段の中で `[ -d ... ] || { echo 飛ばします; exit 0; }` と書かないでください。**
 # 通った段と見分けがつかなくなります（#240）。段の一部だけ確かめられないときは、段の中から
 # `printf 'not_run\t理由\n' >> "$HARNESS_STAGE_REPORT"` と書けば、終了コード 0 でも未実施になります。
-# **形は `not_run<タブ>理由` だけです。**echo で `\t` と書いた行・空白で区切った行・大文字・理由だけの行は
+# **形は `not_run<タブ>理由` だけです**（環境が理由なら `aborted<タブ>理由`）。echo で `\t` と書いた行・空白で区切った行・大文字・理由だけの行は
 # 読めない行として未実施にし、何と書いてあったかを出します（黙って通過にしません）。
 _STAGE_OPTS=()
 needs() {  # needs <種類> <値> [直し方]
@@ -88,6 +103,34 @@ needs() {  # needs <種類> <値> [直し方]
 }
 after() {  # after <前提の段の名前>
   _STAGE_OPTS+=(--after "$1")
+}
+# **検査用のサーバーを使う段は、ポートを固定しません**（#248・2026-12-23）。段の直前に宣言すると、
+# 空いているポートを取ってサーバーを起こし、答えるまで待ってから段を回し、**段がどう終わっても
+# 止めます。**並べて回してもぶつかりません（次の step / note の1回にだけ効きます）。
+#
+#   with_server 'node design/checks/serve.mjs out @PORT@'      # @PORT@ が、取ったポートになる
+#   server_config design/web-render.json                       # 設定の URL を差し替えた写しを作る
+#   step "表示の点検" node design/harness/engine/web_render_check.mjs @CONFIG@
+#
+# 段には @URL@・@PORT@（環境変数 HARNESS_URL・HARNESS_PORT）で渡します。設定ファイルに URL を
+# 書いている道具には、server_config で写しを作り、@CONFIG@（HARNESS_CONFIG）で渡します。
+# **server_config を書いたら、段のコマンドに @CONFIG@ を渡してください**（渡さないと回しません）。
+#
+# 実害（2026-12-10・12-16・文科省の案件）: 親・制作・監査が同じポート（5311・5320・5322）で検査を
+# 並べて回し、互いのサーバーを止め合った。残った古いサーバーの画面を読んで2段、ポートがぶつかって
+# 4段が落ちた（回し直すと通った）。
+with_server() {  # with_server <サーバーを起こすコマンド>
+  _STAGE_OPTS+=(--serve "$1")
+}
+server_config() {  # server_config <設定.json> [差し替える URL の頭]
+  _STAGE_OPTS+=(--serve-config "$1")
+  if [ -n "${2:-}" ]; then _STAGE_OPTS+=(--serve-from "$2"); fi
+}
+# **空き容量は、案件が宣言したときだけ見ます**（#247）。全部の段に効かせるなら、この行より上で
+# `export HARNESS_MIN_FREE="2G"`（カンマで並べられる。`500M@web/.next` のようにパスも書ける）。
+# 1段だけなら、段の直前に `min_free 2G`。足りなければ回さずに「中断（環境不足）」です。
+min_free() {  # min_free <大きさ[@パス]>
+  _STAGE_OPTS+=(--min-free "$1")
 }
 run_stage() {  # run_stage <名前> <コマンド...>
   _rs_name="$1"
@@ -144,6 +187,36 @@ if ! need_py "$PY"; then
     echo "  直し方: Homebrew の python を入れて PATH を通すか、PYTHON=/path/to/python3 を付けて回してください。"
     exit 2
   fi
+fi
+
+# --- 検査の環境（作業フォルダの回収・空き容量）（#247・2026-12-23）-----------
+# **検査の作業フォルダは、終われば消えます。消えないのは、検査が強制終了されたときです。**
+# 作業フォルダに持ち主の印（この検査の PID）を付け、始めに、**印があって持ち主がもう居ない物だけ**
+# を回収します。印の無い物（案件が自分で残している作業フォルダやディスクイメージ）には触りません。
+#
+# 実害（2026-12-14・文科省の案件）: 検査の一時フォルダ（1個 約1.7GB）が17個残り、空きが 117MB に
+# なってコマンドが動かなくなった。別の日は空きが尽きて画面の段が3つ落ち、空きを作ると通った。
+#
+# **空き容量は、案件が `HARNESS_MIN_FREE` を宣言したときだけ見ます。**足りなければ、段を1つも
+# 回さずに 2 で止まります（**検査の失敗ではなく、環境の問題**として）。
+if [ -f "$HARNESS/tools/stage_env.py" ]; then
+  "$PY" "$HARNESS/tools/stage_env.py" mark "$HARNESS_RUN_DIR" --pid $$ \
+    || echo "注意: 検査の作業フォルダに持ち主の印を付けられませんでした（強制終了されると残ります）。" >&2
+  "$PY" "$HARNESS/tools/stage_env.py" reap --parent "$(dirname "$HARNESS_RUN_DIR")" \
+    || echo "注意: 持ち主の居ない作業フォルダを回収しきれませんでした（検査は続けます）。" >&2
+  if [ -n "${HARNESS_MIN_FREE:-}" ] && [ "${1:-all}" != "preflight" ]; then
+    if ! "$PY" "$HARNESS/tools/stage_env.py" free > /dev/null; then
+      echo "=== 空き容量 ==="
+      echo "**これは検査の失敗ではありません。環境の問題です。**段は1つも回していません。"
+      echo "  宣言: HARNESS_MIN_FREE=$HARNESS_MIN_FREE"
+      exit 2
+    fi
+  fi
+elif [ -n "${HARNESS_MIN_FREE:-}" ]; then
+  echo "=== 空き容量 ==="
+  echo "空き容量を見る道具（$HARNESS/tools/stage_env.py）がありません。submodule が古いままです。" \
+       "**宣言（HARNESS_MIN_FREE）を確かめられないので通しません。**" >&2
+  exit 2
 fi
 
 step() {  # step <名前> <コマンド...>
@@ -279,7 +352,7 @@ settle_results() {  # settle_results [quick など、途中の出口の名前]
       FAILED=1; printf '%s\t%s\n' "段の結果の控え（呼ばれなかった段を数えられません）" 2 >> "$FAILED_LIST"
     fi
   fi
-  _sr_list="$(mktemp -t harness_settle.XXXXXX)"
+  _sr_list="$HARNESS_RUN_DIR/.harness/settle"
   if "$PY" "$HARNESS/tools/stage_result.py" --failed-list --expected-file "$EXPECTED_LIST" > "$_sr_list"; then
     while IFS= read -r _sr_line; do
       [ -n "$_sr_line" ] || continue
