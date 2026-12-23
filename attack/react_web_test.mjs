@@ -105,6 +105,11 @@ const readable = [
   ['分けて受けた残り', 'function A(props){const {a,className,...rest}=props; return <div {...rest} className={className}/>;}'],
   ['memo・forwardRef', 'const A=memo(forwardRef(({className,...rest},ref)=> <div {...rest} className={className} style={rest.style}/>));'],
   ['受けた style', 'const A=({style})=> <div style={style}/>;'],
+  ['見た目でない名前だけ書き換えた写し', 'const A=({on,...rest})=> {const c={...rest}; delete (c as any)["aria-pressed"]; if(on) (c as any)["aria-current"]="page"; return <a {...c}/>;};'],
+  ['読むだけの別名', 'function A(props){const q=props; const {style,...rest}=q; return <div {...rest} style={style} data-n={style ? 1 : 0}/>;}'],
+  ['読むだけの style の中', 'const A=({style,...rest})=> <div {...rest} style={style} data-w={style?.width}/>;'],
+  ['clsx の && の左（値にならない）', M+'import clsx from "clsx"; const A=()=> <div className={clsx("p-[16px]" && styles.a)}/>;'],
+  ['ファイルの部品を、値なしで作る', 'const A=(p)=> <div {...p}/>; const B=()=> React.createElement(A,{id:"a"}); A.defaultProps={id:"b"};'],
   ['中身の分かる spread', M+'const A=({className,...rest})=> {const common={...rest,className,id:"a","data-x":1}; return <div {...common}/>;};'],
 ];
 const still = [                                   // [名前, 中身, 直値の数]
@@ -117,6 +122,31 @@ const still = [                                   // [名前, 中身, 直値の�
   ['入れ直した className', 'const A=({className})=> {className=f(); return <div className={className}/>;};', 0],
   ['書き換えた props', 'const A=(props)=> {props.style=f(); return <div {...props}/>;};', 0],
   ['消した props・渡した props', 'const A=(props)=> {fix(props); return <div {...props}/>;};', 0],
+  // 別の名前・中身・分割代入を通した書き換え（2026-12-23 の監査。形を並べて禁じると、並べた外から通る）
+  ['別名の props', 'const A=(props)=> {const q=props; q.style={padding:16}; return <div {...props}/>;};', 0],
+  ['別名の残り', 'const A=({a,...rest})=> {const q=rest; q.className="p-[16px]"; return <div {...rest}/>;};', 0],
+  ['props.style の別名', 'const A=(props)=> {const s=props.style; s.padding=16; return <div {...props}/>;};', 0],
+  ['分けて受けた style', 'const A=(props)=> {const {style}=props; style.padding=16; return <div {...props}/>;};', 0],
+  ['props.style に足す', 'const A=(props)=> {Object.assign(props.style,{padding:16}); return <div {...props}/>;};', 0],
+  ['分割代入', 'const A=(props)=> {({a:props.style}={a:{padding:16}}); return <div {...props}/>;};', 0],
+  ['計算した名前に入れる', 'const A=(props)=> {for(const k of ["style"]) props[k]={padding:16}; return <div {...props}/>;};', 0],
+  ['繰り返しの変数に入れる', 'const A=(props)=> {for(props.style of [{padding:16}]); return <div {...props}/>;};', 0],
+  ['別名の、計算した名前に入れる', 'const A=(props)=> {const q=props; for(const k of ["style"]) q[k]={padding:16}; return <div {...props}/>;};', 0],
+  ['別名の className を繰り返しの変数に', 'const A=(props)=> {const q=props; for(q.className of ["p-[16px]"]); return <div {...props}/>;};', 0],
+  ['内側の関数から', 'const A=(props)=> {const f=()=>{props.style={padding:16};}; f(); return <div {...props}/>;};', 0],
+  ['オブジェクトに入れて', 'const A=(props)=> {const o={p:props}; o.p.style={padding:16}; return <div {...props}/>;};', 0],
+  ['写しの style の中', 'const A=(props)=> {const c={...props}; c.style.padding=16; return <div {...props}/>;};', 0],
+  ['arguments から', 'function A(props){arguments[0].style={padding:16}; return <div {...props}/>;}', 0],
+  ['型を書き添えて', 'const A=(props)=> {(props as any).style={padding:16}; return <div {...props}/>;};', 0],
+  ['定数に型を書き添えて', 'const c={id:"a"}; (c as any).className="p-[16px]"; const A=()=> <div {...c}/>;', 0],
+  ['定数の style の中', 'const c={style:{padding:"var(--a)"}}; Object.assign(c.style,{padding:16}); const A=()=> <div {...c}/>;', 0],
+  ['対応の表に分割代入', 'const T={a:"x"}; [T.a]=["p-[16px]"]; const A=({k})=> <div className={T[k]}/>;', 0],
+  ['配列に足す', 'const T=["x"]; const U=T; U.push("p-[16px]"); const A=()=> <div className={T.join(" ")}/>;', 0],
+  // 受けた側を通す分、JSX の属性でない渡し方は渡す側で見る
+  ['配列から部品を作る', 'const A=({className})=> <i className={className}/>; const L=()=> [{className:"p-[16px]"}].map(A);', 0],
+  ['中身の分からない props で作る', 'const A=(p)=> <div {...p}/>; const B=({o})=> React.createElement(A,o);', 0],
+  ['中身の分からない既定の props', 'const A=(p)=> <div {...p}/>; A.defaultProps=make();', 0],
+  ['bind で渡す', 'const A=(p)=> <div {...p}/>; const B=A.bind(null,{style:{padding:16}});', 0],
   ['書き換えた spread', 'const c={id:"a"}; c.className="p-[16px]"; const A=()=> <div {...c}/>;', 0],
   ['計算した名前の spread', 'const A=({k})=> <div {...{[k]:"p-[16px]"}}/>;', 0],
   ['同じ名前の引数', M+'const A=({styles})=> <div className={styles.x}/>;', 0],
@@ -138,10 +168,15 @@ const raw = [                                     // 読めるようになった
   ['spread の中', 'const A=({...rest})=> {const c={...rest,className:"p-[16px]",style:{padding:16}}; return <div {...c}/>;};', 2],
   ['その場の spread', 'const A=({on})=> <div {...(on ? {style:{color:"#fff"}} : {})}/>;', 1],
   ['受けた className の既定の値', 'const A=({className="p-[16px]",style={padding:8}})=> <div className={className} style={style}/>;', 2],
+  ['createElement', 'const A=(p)=> <div {...p}/>; const B=()=> React.createElement(A,{style:{padding:16},className:"p-[8px]"});', 2],
+  ['cloneElement', 'const A=({children})=> React.cloneElement(children,{style:{padding:16}});', 1],
+  ['部品を関数で呼ぶ', 'const A=(p)=> <div {...p}/>; const B=()=> A({style:{padding:16}});', 1],
+  ['既定の props', 'const A=(p)=> <div {...p}/>; A.defaultProps={style:{padding:16}};', 1],
+  ['既定の props を1つずつ', 'const A=(p)=> <div {...p}/>; A.defaultProps.className="p-[16px]";', 1],
   ['部品に渡す属性', 'const A=()=> <B className="p-[16px]" style={{padding:16}}/>;', 2],
 ];
 for (const suffix of ['tsx','jsx']) {
-  const run=src=>analyze(suffix==='jsx' ? src.replace(' as const','') : src,`a.${suffix}`);
+  const run=src=>analyze(suffix==='jsx' ? src.replace(/ as (?:const|any)/g,'') : src,`a.${suffix}`);
   for (const [name,src] of readable) test(`${suffix}: 読める・${name}`,()=> {
     const r=run(src); assert.deepEqual(r.unknown,[]); assert.equal(r.violations.length,0); assert.ok(r.parsed>0);
   });

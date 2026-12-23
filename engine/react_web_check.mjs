@@ -74,24 +74,24 @@ export function analyze(source, filename = 'input.tsx') {
   gather(sf);
   const mutated = new Set();
   const assigned = new Set();    // 名前そのものに入れ直した物。文字列は、関数に渡されても変わらない
-  const touched = new Set();     // mutated から、中の値のメソッドを呼んだだけの物（`props.title.trim()`）を除いた物
   const identifierOf = n => {
-    while (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) n = n.expression;
+    while (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isParenthesizedExpression(n) ||
+      ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n)) n = n.expression;
     return ts.isIdentifier(n) ? n.text : null;
   };
   const findMutations = n => {
     if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
         n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      mutated.add(identifierOf(n.left)); touched.add(identifierOf(n.left));
+      mutated.add(identifierOf(n.left));
       const names = m => ts.isIdentifier(m) ? assigned.add(m.text) : ts.forEachChild(m, names);
       names(n.left);
     }
     if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) &&
         [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(n.operator)) mutated.add(identifierOf(n.operand));
-    if (ts.isDeleteExpression(n)) { mutated.add(identifierOf(n.expression)); touched.add(identifierOf(n.expression)); }
+    if (ts.isDeleteExpression(n)) mutated.add(identifierOf(n.expression));
     if (ts.isCallExpression(n)) {
       if (ts.isPropertyAccessExpression(n.expression)) mutated.add(identifierOf(n.expression.expression));
-      for (const a of n.arguments) if (ts.isIdentifier(a)) { mutated.add(a.text); touched.add(a.text); }
+      for (const a of n.arguments) if (ts.isIdentifier(a)) mutated.add(a.text);
     }
     ts.forEachChild(n, findMutations);
   };
@@ -267,7 +267,10 @@ export function analyze(source, filename = 'input.tsx') {
     for (let p = id.parent; p; p = p.parent) {
       if (ts.isFunctionLike(p)) {
         const param = p.parameters.find(x => declares(x.name, text));
-        if (param) return { kind: 'param', fn: p, param, element: patternElement(param.name, text) };
+        if (param) {
+          const element = patternElement(param.name, text);
+          return { kind: 'param', fn: p, param, element, node: element ?? param };
+        }
         if ((ts.isFunctionExpression(p)) && p.name?.text === text) return null;
       }
       if (ts.isCatchClause(p) && p.variableDeclaration && declares(p.variableDeclaration.name, text)) return null;
@@ -289,7 +292,8 @@ export function analyze(source, filename = 'input.tsx') {
         if (!declares(d.name, text)) continue;
         const loop = !ts.isVariableStatement(l.parent);
         return l.flags & ts.NodeFlags.Const && !loop
-          ? { kind: 'const', init: d.initializer, element: patternElement(d.name, text), pattern: d.name } : null;
+          ? { kind: 'const', init: d.initializer, element: patternElement(d.name, text), pattern: d.name,
+            node: patternElement(d.name, text) ?? d } : null;
       }
     }
     return null;
@@ -302,7 +306,148 @@ export function analyze(source, filename = 'input.tsx') {
       /^(?:React\.)?(?:memo|forwardRef)$/.test(p.expression.getText(sf))))) p = p.parent;
     return !!p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && /^[A-Z]/.test(p.name.text);
   }
-  const passed = '部品が受けたpropsのclassName/styleは、渡す側の属性で検査します（JSX以外から渡す値は未検証です）';
+  const passed = '部品が受けたpropsのclassName/styleは、渡す側の属性で検査します（別のファイルで、別の名前や計算した名前を通して渡す値は未検証です）';
+  // --- 受けた props と、中身の決まった定数が、途中で書き換えられていないか ---------------------------
+  // **書き換えの形を並べて禁じない。読むだけと分かる使い方だけを認める**（2026-12-23 の監査）。別の名前に取ってから
+  // 書き換える・`Object.assign(props.style, …)`・分割代入など、並べた形の外から通っていた。
+  const references = new Map();
+  const isReference = n => {
+    const p = n.parent;
+    if ((ts.isPropertyAccessExpression(p) || ts.isPropertyAssignment(p) || ts.isJsxAttribute(p) || ts.isMethodDeclaration(p)) && p.name === n) return false;
+    if (ts.isBindingElement(p)) return p.initializer === n;
+    if ((ts.isParameter(p) || ts.isVariableDeclaration(p)) && p.name === n) return false;
+    for (let q = p; q && !ts.isStatement(q); q = q.parent) if (ts.isTypeNode(q)) return false;
+    return true;
+  };
+  const gatherReferences = n => {
+    if (ts.isIdentifier(n) && isReference(n)) {
+      const list = references.get(n.text) ?? [];
+      list.push(n); references.set(n.text, list);
+    }
+    ts.forEachChild(n, gatherReferences);
+  };
+  gatherReferences(sf);
+  const isLogical = n => ts.isBinaryExpression(n) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken,
+    ts.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind);
+  // 値がそのまま出ていく所まで上がる。`null` は、真偽や比較に使うだけで値が出ていかない（読むだけ）
+  function outlet(n) {
+    for (let p = n.parent; ; n = p, p = n.parent) {
+      if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) ||
+          ts.isNonNullExpression(p) || ts.isTypeAssertionExpression(p)) continue;
+      if (ts.isConditionalExpression(p)) { if (p.condition === n) return null; continue; }
+      if (isLogical(p)) {
+        if (p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && p.left === n) return null;
+        continue;
+      }
+      if (ts.isTypeOfExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken)) return null;
+      if ((ts.isIfStatement(p)) && p.expression === n) return null;
+      if (ts.isBinaryExpression(p) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.InKeyword]
+        .includes(p.operatorToken.kind)) return null;
+      return n;
+    }
+  }
+  const inHookDeps = n => ts.isArrayLiteralExpression(n.parent) && ts.isCallExpression(n.parent.parent) &&
+    n.parent.parent.arguments.indexOf(n.parent) > 0 &&
+    /^(?:React\.)?use(?:Effect|LayoutEffect|InsertionEffect|Memo|Callback|ImperativeHandle)$/.test(n.parent.parent.expression.getText(sf));
+  // props の写しや style を入れたオブジェクトも、JSX に渡すだけか（変数に取った写しは、style を共有する）
+  const objectIsRead = n => {
+    if (!ts.isObjectLiteralExpression(n)) return false;
+    const p = (outlet(n) ?? n).parent;
+    return ts.isJsxSpreadAttribute(p) || (ts.isVariableDeclaration(p) && aliasIsRead(p, 'props'));
+  };
+  // 値を入れ直す所・消す所（`a.b = …`・`[a.b] = …`・`for (a.b of …)`・`delete a.b`・`a.b++`）か
+  function isWritten(n) {
+    for (let p = n.parent; p && !ts.isStatement(p) && !ts.isFunctionLike(p); n = p, p = n.parent) {
+      if (ts.isDeleteExpression(p) || ts.isPostfixUnaryExpression(p)) return true;
+      if (ts.isPrefixUnaryExpression(p)) return [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(p.operator);
+      if (ts.isBinaryExpression(p)) {
+        const op = p.operatorToken.kind;
+        if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) { if (p.left === n) return true; }
+        else return false;
+      } else if (ts.isCallExpression(p) || ts.isJsxExpression(p) || ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) ||
+                 ts.isConditionalExpression(p)) return false;
+    }
+    const p = n.parent;
+    return !!p && (ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === n;
+  }
+  // style の値（オブジェクト）を、読むだけの使い方か
+  function readsStyle(n) {
+    const v = outlet(n);
+    if (!v) return true;
+    const p = v.parent;
+    if (ts.isJsxExpression(p) || ts.isSpreadAssignment(p) || ts.isJsxSpreadAttribute(p) || inHookDeps(v)) return true; // 写しは別の物になる
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v)
+      return !isWritten(p) && !(ts.isCallExpression(p.parent) && p.parent.expression === p);
+    if ((ts.isPropertyAssignment(p) && p.initializer === v) || ts.isShorthandPropertyAssignment(p)) return objectIsRead(p.parent);
+    if (ts.isVariableDeclaration(p) && p.initializer === v) return aliasIsRead(p, 'style');
+    return false;
+  }
+  // props の全体（と残り全部）を、読むだけの使い方か
+  function readsProps(n) {
+    const v = outlet(n);
+    if (!v) return true;
+    const p = v.parent;
+    if (ts.isJsxSpreadAttribute(p) || inHookDeps(v)) return true;
+    if (ts.isSpreadAssignment(p)) return objectIsRead(p.parent);
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v) {
+      const key = ts.isPropertyAccessExpression(p) ? p.name.text : string(p.argumentExpression);
+      if (key === 'style') return !isWritten(p) && readsStyle(p);
+      return key !== null && (key !== 'className' || !isWritten(p));    // ほかの名前は、書き換えても見た目の値にならない
+    }
+    if (ts.isVariableDeclaration(p) && p.initializer === v) return aliasIsRead(p, 'props');
+    return false;
+  }
+  // クラスの名前（文字）だけが並ぶ配列・対応の表を、読むだけの使い方か
+  const listReaders = new Set(['join', 'filter', 'map', 'includes', 'indexOf', 'slice', 'concat', 'at']);
+  function readsTable(n) {
+    const v = outlet(n);
+    if (!v) return true;
+    const p = v.parent;
+    if (ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || inHookDeps(v)) return true;
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === v)
+      return !isWritten(p) && (!(ts.isCallExpression(p.parent) && p.parent.expression === p) ||
+        (ts.isPropertyAccessExpression(p) && listReaders.has(p.name.text)));
+    if (ts.isVariableDeclaration(p) && p.initializer === v) return aliasIsRead(p, 'table');
+    return false;
+  }
+  const readers = { style: readsStyle, props: readsProps, table: readsTable };
+  const readOnly = new Map();
+  // 宣言 node を指す text の使い方が、全部読むだけか
+  function usesAreRead(node, text, reads) {
+    const memo = readOnly.get(node);
+    if (memo !== undefined) return memo;
+    readOnly.set(node, true);                     // 互いに参照する間は、ほかの使い方で決める
+    const ok = (references.get(text) ?? []).every(id => resolve(id)?.node !== node || reads(id));
+    readOnly.set(node, ok);
+    return ok;
+  }
+  // `const q = props`・`const { style, ...rest } = props` の、受けた側の名前も全部見る
+  function aliasIsRead(d, kind) {
+    if (!(d.parent.flags & ts.NodeFlags.Const)) return false;
+    if (ts.isIdentifier(d.name)) return usesAreRead(d, d.name.text, readers[kind]);
+    return patternIsRead(d.name, kind);
+  }
+  function patternIsRead(pattern, kind) {
+    if (!ts.isObjectBindingPattern(pattern)) return false;
+    if (kind !== 'props') return true;            // 中の値は文字か数。取り出しても元は変わらない
+    return pattern.elements.every(e => {
+      const key = e.propertyName ?? e.name;
+      if (e.dotDotDotToken) return ts.isIdentifier(e.name) && usesAreRead(e, e.name.text, readsProps);
+      if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) return false;   // 計算した名前
+      if (key.text !== 'style') return true;
+      return ts.isIdentifier(e.name) ? usesAreRead(e, e.name.text, readsStyle) : patternIsRead(e.name, 'style');
+    });
+  }
+  // `arguments[0]` は、受けた props の別の名前になる
+  const usesArguments = fn => !ts.isArrowFunction(fn) && (references.get('arguments') ?? []).some(id => {
+    for (let p = id.parent; p; p = p.parent) if (p === fn) return true;
+    return false;
+  });
+  function propsAreRead(fn, param) {
+    if (usesArguments(fn)) return false;
+    return ts.isIdentifier(param.name) ? usesAreRead(param, param.name.text, readsProps) : patternIsRead(param.name, 'props');
+  }
   // 部品が受けた props から来た名前か。{ whole: true } は props 全体（と残り全部）、{ key, fallback } はその中の1つ。
   function fromProps(id, seen = new Set()) {
     if (!ts.isIdentifier(id) || assigned.has(id.text)) return null;
@@ -313,17 +458,18 @@ export function analyze(source, filename = 'input.tsx') {
       if (!isComponent(d.fn) || d.fn.parameters[0] !== d.param) return null;
       const none = d.param.initializer;       // `({ className } = {})`
       if (none && !(ts.isObjectLiteralExpression(none) && !none.properties.length)) return null;
+      // 分けて受けた className は文字なので、ほかの props が書き換えられても変わらない
+      if (!(element && (element.propertyName ?? element.name).getText(sf) === 'className') && !propsAreRead(d.fn, d.param)) return null;
       pattern = d.param.name;
     } else if (d.kind === 'const' && d.init && !seen.has(d.init)) {
       const init = unwrap(d.init);
       if (!ts.isIdentifier(init) || !fromProps(init, new Set([...seen, d.init]))?.whole) return null;
       pattern = d.pattern;
     } else return null;
-    if (!element) return touched.has(id.text) ? null : { whole: true };
+    if (!element) return { whole: true };
     if (element.parent !== pattern || !ts.isObjectBindingPattern(pattern)) return null; // 入れ子の中身は見ない
-    if (element.dotDotDotToken) return touched.has(id.text) ? null : { whole: true };
+    if (element.dotDotDotToken) return { whole: true };
     const key = element.propertyName ?? element.name;
-    if (key.text !== 'className' && mutated.has(id.text)) return null;
     return ts.isIdentifier(key) || ts.isStringLiteral(key) ? { key: key.text, fallback: element.initializer } : null;
   }
   // `props.className` と、分けて受けた `className` の両方。渡す側で検査する名前（className・style）だけを認める。
@@ -343,14 +489,14 @@ export function analyze(source, filename = 'input.tsx') {
   }
   const isNothing = n => ts.isNumericLiteral(n) || [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.FalseKeyword,
     ts.SyntaxKind.TrueKeyword].includes(n.kind) || (ts.isIdentifier(n) && n.text === 'undefined');
-  // 中身が変わらない const の配列・オブジェクト
-  function constLiteral(n, test) {
+  // 中身が変わらない const の配列・オブジェクト。kind は、その定数の使い方の見方（`readers`）
+  function constLiteral(n, test, kind = 'table') {
     n = unwrap(n);
     if (test(n)) return n;
-    if (!ts.isIdentifier(n) || mutated.has(n.text)) return null;
+    if (!ts.isIdentifier(n)) return null;
     const d = resolve(n);
     const init = d?.kind === 'const' && !d.element && d.init ? unwrap(d.init) : null;
-    return init && test(init) ? init : null;
+    return init && test(init) && aliasIsRead(d.node, kind) ? init : null;
   }
   function classList(elements, seen) {
     for (const e of elements) {
@@ -439,7 +585,7 @@ export function analyze(source, filename = 'input.tsx') {
     if (ts.isConditionalExpression(n)) { spread(n.whenTrue, seen); spread(n.whenFalse, seen); return; }
     if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return spread(n.right, seen);
     if (fromProps(n)?.whole) { out.parsed++; out.limits.push(passed); return; }
-    const literal = constLiteral(n, ts.isObjectLiteralExpression);
+    const literal = constLiteral(n, ts.isObjectLiteralExpression, 'props');
     if (!literal || seen.has(literal)) { unknown(n, 'JSXスプレッドに含まれるstyle/classNameは未解析です'); return; }
     out.parsed++;
     for (const p of literal.properties) {
@@ -453,7 +599,50 @@ export function analyze(source, filename = 'input.tsx') {
       else (p.name.text === 'style' ? styles : classes)(v);
     }
   }
+  // --- JSX の属性でない渡し方 ---------------------------------------------------------------------
+  // 受けた側（`{...props}`）を通すので、渡す側はどの書き方でも見る（2026-12-23 の監査。前は受けた側で止まっていた）
+  const creator = /^(?:React\.)?(?:createElement|cloneElement)$/;
+  // 部品の名前か（このファイルの部品か、大文字で始まる名前で読み込んだ物）
+  function namesComponent(n) {
+    n = unwrap(n);
+    if (!ts.isIdentifier(n) || !/^[A-Z]/.test(n.text)) return false;
+    for (let p = n.parent; p; p = p.parent) for (const st of (ts.isBlock(p) || ts.isSourceFile(p)) ? p.statements : [])
+      if (ts.isFunctionDeclaration(st) && st.name?.text === n.text) return true;
+    const d = resolve(n);
+    if (d?.kind === 'import') return true;
+    let init = d?.kind === 'const' && !d.element && d.init ? unwrap(d.init) : null;
+    while (init && ts.isCallExpression(init) && /^(?:React\.)?(?:memo|forwardRef)$/.test(init.expression.getText(sf))) init = unwrap(init.arguments[0]);
+    return !!init && ts.isFunctionLike(init);
+  }
+  const passedElsewhere = n => unknown(n, '部品に渡すpropsのstyle/classNameは未解析です');
+  function call(n) {
+    const f = unwrap(n.expression), args = n.arguments;
+    if (creator.test(f.getText(sf))) { if (args[1]) spread(args[1]); return; }
+    if (namesComponent(f)) { if (args[0]) spread(args[0]); return; }                 // A({ style: … })
+    if (!ts.isPropertyAccessExpression(f)) return;
+    if (['call', 'apply', 'bind'].includes(f.name.text) && namesComponent(f.expression)) passedElsewhere(n);
+    if (['map', 'flatMap', 'from'].includes(f.name.text)) for (const a of args) if (namesComponent(a)) passedElsewhere(a);
+    if (f.getText(sf) === 'Object.assign' && args[0] && namesComponent(args[0])) for (const a of args.slice(1)) {
+      const literal = constLiteral(a, ts.isObjectLiteralExpression, 'props');
+      if (!literal) passedElsewhere(a);
+      else for (const p of literal.properties) if (p.name?.getText(sf) === 'defaultProps') ts.isPropertyAssignment(p) ? spread(p.initializer) : passedElsewhere(p);
+    }
+  }
   const walk = n => {
+    if (ts.isCallExpression(n)) call(n);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {      // A.defaultProps = …
+      const path = [];
+      let l = unwrap(n.left);
+      while (ts.isPropertyAccessExpression(l) || ts.isElementAccessExpression(l)) {
+        path.unshift(ts.isPropertyAccessExpression(l) ? l.name.text : string(l.argumentExpression)); l = unwrap(l.expression);
+      }
+      if (path[0] === 'defaultProps' && namesComponent(l)) {
+        if (path.length === 1) spread(n.right);
+        else if (path.length === 2 && path[1] === 'style') styles(n.right);
+        else if (path.length === 2 && path[1] === 'className') classes(n.right);
+        else if (path[1] === null || path[1] === 'style') passedElsewhere(n);
+      }
+    }
     if (ts.isJsxAttribute(n) && ['style', 'className'].includes(n.name.getText(sf))) {
       const v = n.initializer;
       if (!v) unknown(n, '値のないstyle/classNameです');
