@@ -605,6 +605,7 @@ def scan(content, config, path, project_root, soften=False):
                 hit(rule, i, lines[i - 1] if i <= len(lines) else finding["value"])
             if result["unparsed"]:
                 errors.append(f"- [React未解析] {where}: {result['unparsed']}件。検証できていません")
+            errors.extend(css_module_gaps(result.get("cssModules") or [], path, where, config, project_root))
             continue
 
         # Reactの生値は構文解析で属性だけを見る。説明文字列を旧CSSパターンで拾わない。
@@ -807,6 +808,36 @@ def scan_path(path, config, project_root, hooks):
     soften = bool(hooks.get("soften") and hooks["soften"](path, project_root))
     errors, warns, obs = scan(content, config, path, project_root, soften)
     return errors, warns, obs, True
+
+
+def css_module_gaps(modules, path, where, config, project_root) -> list:
+    """className が指す CSS Modules のファイルが、**この検査の対象に入っているか**（#238・2026-12-23）。
+
+    TSX の側では「中身は .module.css の側で検査する」として通す。そのファイルが対象の外（拡張子に無い・
+    exclude_paths で外れている・CSS に当たるルールが無い）なら、**直値がどこでも見られない**ので、通さない。
+    """
+    out = []
+    for m in modules:
+        spec = m["from"]
+        if spec.startswith("."):
+            found = [path.parent / spec]
+        else:       # `@/components/a.module.css` のような別名。設定は読まず、上のフォルダから実物を探す
+            tail = spec.split("/", 1)[-1]
+            ups = [d for d in path.resolve().parents if d == project_root.resolve() or project_root.resolve() in d.parents]
+            found = [f for d in ups for f in (d / tail, d / "src" / tail) if f.is_file()][:1]
+        line = f"- [React未解析] {where}:{m['line']}: CSS Modules の {spec} "
+        if not found or not found[0].is_file():
+            out.append(line + "が見つかりません。中身を検査できているか確かめられません")
+            continue
+        css = found[0].resolve()
+        ruled = any(r.get("type") != "react-web" and r.get("pattern")
+                    and css.suffix in (r.get("extensions") or config.get("file_extensions") or [])
+                    and (not r.get("paths") or any(s in css.as_posix() for s in r["paths"]))
+                    for r in config.get("rules", []))
+        if not ruled or not is_target(css, config, project_root):
+            out.append(line + "が検査の対象に入っていません。クラスの中の直値を誰も見ていないので、"
+                       "file_extensions・exclude_paths・CSS に当たるルールを直してください")
+    return out
 
 
 #: 記録を書かなかった場所（1回の検査で git に聞くのは1度だけ）。`{場所: 書くと作業ツリーが汚れるか}`

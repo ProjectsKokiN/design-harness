@@ -79,6 +79,45 @@ class Improvements(unittest.TestCase):
             self.assertIn('解析できなかった 1件',r.stdout)
             self.assertNotIn('コードが綺麗という意味',r.stdout)
 
+    def test_css_modules_are_checked_somewhere(self):
+        """className の CSS Modules を通すのは、**その CSS がこの検査の対象に入っているときだけ**（#238）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / 'design').mkdir()
+            (root / 'web/parts').mkdir(parents=True)
+            rules = root / 'design/rules.json'
+            base = {'extends': [str(ROOT / 'rules/web.json')], 'file_extensions': ['.css', '.tsx'],
+                    'project_root': '..', 'rules': []}
+            css = root / 'web/parts/a.module.css'
+            source = root / 'web/parts/view.tsx'
+            def run(spec='./a.module.css', body='className={styles.card}', argv=(), **over):
+                rules.write_text(json.dumps({**base, **over}), encoding='utf-8')
+                source.write_text(f'import styles from "{spec}";\nexport const A=()=> <div {body}/>;\n', encoding='utf-8')
+                return subprocess.run([sys.executable, str(ROOT / 'engine/design_check.py'), '--rules', str(rules), *argv],
+                    input=json.dumps({'tool_input': {'file_path': str(source)}}), capture_output=True,
+                    text=True, encoding='utf-8', env={**os.environ, 'HARNESS_SOURCE': 'test'})
+            css.write_text('.card { color: var(--text); }\n', encoding='utf-8')
+            for spec in ('./a.module.css', '@/parts/a.module.css'):
+                r = run(spec)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # 同じファイルの直値は、今までどおり止まる
+            r = run(body='className={styles.card} style={{padding:16}}')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('no-react-raw-values', r.stderr)
+            # CSS の側の直値は、CSS の側で止まる（TSX で通した分の代わりがある）
+            css.write_text('.card { color: #ff0000; }\n', encoding='utf-8')
+            r = run(argv=['--all'])
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn('a.module.css', r.stderr)
+            # CSS が対象の外なら、直値を誰も見ない → 通さない
+            for over in ({'exclude_paths': ['web/parts/a.module.css']}, {'exclude_files': ['a.module.css']}):
+                r = run(**over)
+                self.assertEqual(r.returncode, 2, (over, r.stdout))
+                self.assertIn('検査の対象に入っていません', r.stderr)
+            r = run('./b.module.css')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('が見つかりません', r.stderr)
+
     def test_directory_input(self):
         with tempfile.TemporaryDirectory() as td:
             r=subprocess.run([sys.executable,str(ROOT/'tools/design_md_check.py'),'--project',td,'--harness',td],

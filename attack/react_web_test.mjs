@@ -85,3 +85,74 @@ test('Webの期待値の直書きを検出する',()=>{
   const embedded=analyzeExpectations('await evaluate(`(()=>{return getComputedStyle(el).backdropFilter === "blur(8px)";})()`);');
   assert.equal(embedded.violations.length,1);
 });
+
+// #238: CSS Modules の className と、部品が受けた props は読める。**読めない物と直値は、今までどおり残る。**
+const M='import styles from "./a.module.css";\n';
+const readable = [
+  ['CSS Modules', M+'const A=()=> <div className={styles.x}/>;'],
+  ['CSS Modules・角括弧', M+'const A=({n})=> <div className={styles[`size${n}`]}/>;'],
+  ['CSS Modules・名前つき', 'import { card } from "./a.module.scss"; const A=()=> <div className={card}/>;'],
+  ['CSS Modules・まとめて', 'import * as s from "@/a.module.css"; const A=()=> <div className={s.card}/>;'],
+  ['条件と論理', M+'const A=({on})=> <div className={on ? styles.a : on && styles.b}/>;'],
+  ['配列をつなぐ', M+'const A=({on,className})=> <div className={[styles.a, on && styles.b, on ? styles.c : null, className].filter(Boolean).join(" ")}/>;'],
+  ['テンプレートと入れ子', M+'const A=({on})=> <div className={`${styles.a}${on ? ` ${styles.b}` : ""}`}/>;'],
+  ['定数・同じ名前が2つの部品にある', M+'const A=()=> {const c=styles.a; return <div className={c}/>;}; const B=()=> {const c=styles.b; return <div className={c}/>;};'],
+  ['対応の表', M+'const T={a:styles.a,b:styles.b} as const; const A=({k})=> <div className={T[k]}/>;'],
+  ['clsx', M+'import clsx from "clsx"; const A=({on,className})=> <div className={clsx(styles.a,{[styles.b]:on,"p-xs":on},[on && styles.c],className)}/>;'],
+  ['受けた props', 'function A(props){return <div {...props}/>;}'],
+  ['中の値のメソッドを呼んだ props', 'function A(props){const t=props.title.trim(); return <div {...props} title={t}/>;}'],
+  ['受けた残り', 'const A=({a,...rest})=> <div {...rest}/>;'],
+  ['分けて受けた残り', 'function A(props){const {a,className,...rest}=props; return <div {...rest} className={className}/>;}'],
+  ['memo・forwardRef', 'const A=memo(forwardRef(({className,...rest},ref)=> <div {...rest} className={className} style={rest.style}/>));'],
+  ['受けた style', 'const A=({style})=> <div style={style}/>;'],
+  ['中身の分かる spread', M+'const A=({className,...rest})=> {const common={...rest,className,id:"a","data-x":1}; return <div {...common}/>;};'],
+];
+const still = [                                   // [名前, 中身, 直値の数]
+  ['props ではない spread', 'const A=()=> <div {...getProps()}/>;', 0],
+  ['部品ではない関数の引数', 'const a=(props)=> <div {...props}/>;', 0],
+  ['配列の中の spread', 'const A=({units})=> units.map((u)=> <B {...u}/>);', 0],
+  ['受けた props の中の1つ', 'const A=({inputProps})=> <div {...inputProps}/>;', 0],
+  ['入れ子で受けた物', 'const A=({input:{className,style}})=> <div className={className} style={style}/>;', 0],
+  ['渡す側で検査しない名前', 'const A=({labelClass})=> <div className={labelClass}/>;', 0],
+  ['入れ直した className', 'const A=({className})=> {className=f(); return <div className={className}/>;};', 0],
+  ['書き換えた props', 'const A=(props)=> {props.style=f(); return <div {...props}/>;};', 0],
+  ['消した props・渡した props', 'const A=(props)=> {fix(props); return <div {...props}/>;};', 0],
+  ['書き換えた spread', 'const c={id:"a"}; c.className="p-[16px]"; const A=()=> <div {...c}/>;', 0],
+  ['計算した名前の spread', 'const A=({k})=> <div {...{[k]:"p-[16px]"}}/>;', 0],
+  ['同じ名前の引数', M+'const A=({styles})=> <div className={styles.x}/>;', 0],
+  ['CSS Modules ではない読み込み', 'import styles from "./styles"; const A=()=> <div className={styles.x}/>;', 0],
+  ['let', M+'const A=()=> {let c=styles.a; return <div className={c}/>;};', 0],
+  ['内側の var', M+'const A=()=> {{var styles={x:"p-[16px]"};} return <div className={styles.x}/>;};', 0],
+  ['途中で切れた任意値', 'const A=()=> <div className={`p-[${16}px]`}/>;', 0],
+  ['途中で切れた任意値・足し算', 'const n=16; const A=()=> <div className={"p-[" + n + "px]"}/>;', 0],
+  ['空白でない区切り', M+'const A=()=> <div className={["p-[16","px]"].join("")}/>;', 0],
+  ['知らない関数', M+'const A=()=> <div className={cx(styles.a)}/>;', 0],
+];
+const raw = [                                     // 読めるようになった形の中の直値
+  ['CSS Modules と並ぶ任意値', M+'const A=()=> <div className={`${styles.a} p-[16px]`}/>;', 1],
+  ['CSS Modules と style', M+'const A=()=> <div className={styles.a} style={{padding:16}}/>;', 1],
+  ['条件の両側', M+'const A=({on})=> <div className={on ? "p-[16px]" : "m-[8px]"}/>;', 2],
+  ['配列の中', M+'const A=()=> <div className={[styles.a,"p-[16px]"].join(" ")}/>;', 1],
+  ['clsx の名前と値', M+'import clsx from "clsx"; const A=({on})=> <div className={clsx({"p-[16px]":on},"m-[8px]")}/>;', 2],
+  ['対応の表の中', M+'const T={a:styles.a,b:"p-[16px]"}; const A=({k})=> <div className={T[k]}/>;', 1],
+  ['spread の中', 'const A=({...rest})=> {const c={...rest,className:"p-[16px]",style:{padding:16}}; return <div {...c}/>;};', 2],
+  ['その場の spread', 'const A=({on})=> <div {...(on ? {style:{color:"#fff"}} : {})}/>;', 1],
+  ['受けた className の既定の値', 'const A=({className="p-[16px]",style={padding:8}})=> <div className={className} style={style}/>;', 2],
+  ['部品に渡す属性', 'const A=()=> <B className="p-[16px]" style={{padding:16}}/>;', 2],
+];
+for (const suffix of ['tsx','jsx']) {
+  const run=src=>analyze(suffix==='jsx' ? src.replace(' as const','') : src,`a.${suffix}`);
+  for (const [name,src] of readable) test(`${suffix}: 読める・${name}`,()=> {
+    const r=run(src); assert.deepEqual(r.unknown,[]); assert.equal(r.violations.length,0); assert.ok(r.parsed>0);
+  });
+  for (const [name,src,hits] of still) test(`${suffix}: 未解析に残る・${name}`,()=> {
+    const r=run(src); assert.ok(r.unparsed>0,JSON.stringify(r)); assert.equal(r.violations.length,hits);
+  });
+  for (const [name,src,hits] of raw) test(`${suffix}: 直値を出す・${name}`,()=> {
+    const r=run(src); assert.equal(r.violations.length,hits,JSON.stringify(r)); assert.deepEqual(r.unknown,[]);
+  });
+}
+test('使った CSS Modules のファイルを返す（検査の対象に入っているかは、呼ぶ側が見る）',()=> {
+  const r=analyze(M+'const A=()=> <div className={styles.a}><b className={styles.b}/></div>;');
+  assert.deepEqual(r.cssModules,[{from:'./a.module.css',line:2}]);
+});
