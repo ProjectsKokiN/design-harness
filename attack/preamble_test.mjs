@@ -82,6 +82,27 @@ check(typeof revZ({ itemReverseZIndex: true }) === 'boolean',
         === 'override=48x48->48x96', '高さだけの上書きを見ていない');
 }
 
+// ── #239: 同名の部品は ID で区別して続け、正は宣言で決める ─────────────
+{
+  const AF = Object.getPrototypeOf(async function () {}).constructor;
+  const node = (type, id, name) => ({ type, id, name, parent: { type: 'FRAME' } });
+  const sets = [node('COMPONENT_SET', '1:1', 'Lists'), node('COMPONENT_SET', '1:2', 'Lists'), node('COMPONENT_SET', '1:3', 'Tabs')];
+  const singles = [node('COMPONENT', '1:4', 'Tabs'), node('COMPONENT', '1:5', 'Header')];
+  const page = { name: 'Comp', loadAsync: async () => {},
+                 findAllWithCriteria: ({ types }) => (types[0] === 'COMPONENT_SET' ? sets : singles) };
+  const go = (canon) => new AF('figma', src.replace(/^const ALLOW_PAGES[^\n]*$/m, "const ALLOW_PAGES = ['Comp'];")
+    .replace(/^const CANONICAL[^\n]*$/m, `const CANONICAL = ${JSON.stringify(canon)};`) + '\nreturn collect();')({ root: { children: [page] } });
+  const names = (c) => [...c.sets.keys(), ...c.singles.keys()].join(' ');
+  const a = await go({});
+  check(names(a) === 'Lists#1:1 Lists#1:2 Tabs#1:3 Tabs#1:4 Header', `同名を ID で区別していない: ${names(a)}`);
+  check(JSON.stringify(a.duplicates) === '{"Lists":{"ids":["1:1","1:2"],"正":null},"Tabs":{"ids":["1:3","1:4"],"正":null}}',
+        `同名を名指ししていない: ${JSON.stringify(a.duplicates)}`);
+  const b = await go({ Lists: '1:2' });
+  check(b.sets.get('Lists')?.id === '1:2' && !names(b).includes('Lists#') && b.duplicates.Lists.正 === '1:2', `宣言した正を元の名前で書いていない: ${names(b)}`);
+  check(b.declared.componentSets === 2 && b.declared.singleComponents === 2, `書いた数と宣言した数が違う: ${JSON.stringify(b.declared)}`);
+  check((await go({ Lists: '9:9' })).error, '見つからない部品を正と宣言したのに止まらない');
+}
+
 // ── ハッシュが動くこと ──────────────────────────────────────────
 check(h('a') !== h('b'), 'ハッシュが別の文字列で同じ');
 check(h('a') === h('a'), 'ハッシュが同じ文字列で違う');

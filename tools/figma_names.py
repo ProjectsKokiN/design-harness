@@ -55,6 +55,35 @@ def to_identifier(name: str) -> str:
     return ident
 
 
+#: CSS の変数名に使えない文字（字・数字・`_`・`-` のほか全部）の並び
+_NOT_CSS = re.compile(r'[^\w-]+')
+
+
+def css_name(name: str) -> str:
+    """Figma の変数名 → CSS の変数名。**規則はここ1つだけ**（#239・2026-12-24）。
+
+    使えない文字の並びを `-` 1つにし、小文字にして、端の `-` を落とす。
+
+        Frame/Neutral/Default    → --frame-neutral-default
+        Chart/Primary/4(Subtle)  → --chart-primary-4-subtle
+
+    それまで空白と `/` しか置き換えず、括弧の残った `--chart-primary-4(subtle)` になっていた
+    （CSS として読めないので、その変数だけ黙って効かない）。
+    """
+    ident = _NOT_CSS.sub('-', name).strip('-').lower()
+    if not ident:
+        raise ValueError(f'CSS の変数名にできない名前です: {name!r}')
+    return '--' + ident
+
+
+def css_collisions(names) -> dict:
+    """違う名前が同じ CSS の変数名になる組。`{CSS の名前: [元の名前, …]}`"""
+    seen: dict = {}
+    for n in sorted(set(names)):
+        seen.setdefault(css_name(n), []).append(n)
+    return {k: v for k, v in seen.items() if len(v) > 1}
+
+
 #: 区切りの中の大文字の切れ目。`DropShadow` → `Drop` + `Shadow`、`XXL` → `XXL`。
 _CAMEL = re.compile(r'[0-9]+|[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+')
 
@@ -106,6 +135,18 @@ def self_test() -> int:
             pass
         else:
             print(f'self-test NG: {bad_name!r} を通した'); bad[bad_name] = ('例外', '通過')
+    css = {'Frame/Neutral/Default': '--frame-neutral-default', 'Chart/Primary/4(Subtle)': '--chart-primary-4-subtle',
+           'Gap / 0.5': '--gap-0-5', 'Width&Height/M': '--width-height-m', '余白/M': '--余白-m', 'A-B_c': '--a-b_c'}
+    for k, want in css.items():
+        if css_name(k) != want:
+            print(f'self-test NG: CSS {k!r} → {css_name(k)}（期待 {want}）'); bad[k] = (want, css_name(k))
+    if css_collisions(['A/B', 'A(B)', 'C']) != {'--a-b': ['A(B)', 'A/B']}:
+        print('self-test NG: 同じ CSS の名前になる組を言わない'); bad['css'] = ('組', '無し')
+    try:
+        css_name('()')
+        print('self-test NG: 空の CSS の名前を通した'); bad['css()'] = ('例外', '通過')
+    except ValueError:
+        pass
     print('self-test:', 'OK' if not bad else 'NG')
     return 1 if bad else 0
 

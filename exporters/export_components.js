@@ -430,13 +430,13 @@ function placement(node) {
   return { board: board.name, order: [Math.round(bb.y), Math.round(bb.x), Math.round(nb.y), Math.round(nb.x)] };
 }
 const c = await collect();
-if (c.error) return safe(JSON.stringify(c));    // 止める（同名・許可ページ無し）
+if (c.error) return safe(JSON.stringify(c));    // 止める（許可ページ無し・宣言した正が無い）
 
 const out = {};
 const dupVariants = [];
 for (const [kind, list] of [['set', c.sets], ['single', c.singles]]) {
   for (const [name, node] of list) {
-    if (ONLY.length && !ONLY.includes(name)) continue;
+    if (ONLY.length && !ONLY.includes(name) && !ONLY.includes(node.name)) continue;
     const variants = {};
     const all = kind === 'set' ? node.children.filter((v) => v.type === 'COMPONENT') : [node];
     const vs = all.slice(VARIANT_SLICE[0], VARIANT_SLICE[1]);
@@ -462,7 +462,9 @@ const body = JSON.stringify(out);
 return safe(JSON.stringify({
   $meta: { declared: c.declared, pages: c.pages, only: ONLY,
            variantSlice: [VARIANT_SLICE[0], VARIANT_SLICE[1] === Infinity ? null : VARIANT_SLICE[1]],
-           読めなかったもの: NOT_READ },
+           読めなかったもの: NOT_READ,
+           // 同じ名前の部品（#239）。正の宣言が無ければ `名前#ID` で書いてある
+           ...(Object.keys(c.duplicates).length ? { 同名の部品: c.duplicates } : {}) },
   componentSets: out,
   digest: { algo: 'FNV-1a 32bit', sets: Object.keys(out).length,
             variants: Object.values(out).reduce((a, s) => a + Object.keys(s.variants).length, 0),

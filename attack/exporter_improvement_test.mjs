@@ -119,3 +119,42 @@ test('変数の key を書く（候補6）',async()=>{
   const d=JSON.parse(await new AsyncFunction('figma',src)(figma));
   assert.equal(d.collections['色'].variables[0].key,'k123');
 });
+
+/** 変数の書き出し器を、見本の Figma で回す（#239・#235） */
+async function variables(vars,cols,extra={}) {
+  const src=await readFile(new URL('exporters/export_variables.js',root),'utf8');
+  const by=Object.fromEntries(vars.map(v=>[v.id,{resolvedType:'COLOR',scopes:[],variableCollectionId:'C:1',...v}]));
+  const figma={fileKey:'fixture',variables:{getLocalVariableCollectionsAsync:async()=>cols,getVariableByIdAsync:async id=>by[id]||null,
+    getLocalVariablesAsync:async()=>Object.values(by).filter(v=>!v.remote&&!v.hiddenFromList)},
+    getLocalTextStylesAsync:async()=>[],getLocalEffectStylesAsync:async()=>[],getLocalPaintStylesAsync:async()=>[],...extra};
+  return JSON.parse(await new AsyncFunction('figma',src)(figma));
+}
+const col=(ids,more={})=>({id:'C:1',name:'色',variableIds:ids,defaultModeId:'l',modes:[{modeId:'l',name:'Light'},{modeId:'d',name:'Dark'}],...more});
+const alias=id=>({type:'VARIABLE_ALIAS',id});
+const red={r:1,g:0,b:0};
+test('別名に不透明度を掛けた色を、NaN にせず書く（#239）',async()=>{
+  const d=await variables([{id:'v1',name:'Primary',valuesByMode:{l:red,d:red}},
+    {id:'v2',name:'Effects/Primary',valuesByMode:{l:{color:alias('v1'),opacity:40},d:{color:red,opacity:alias('v3')}}},
+    {id:'v3',name:'Opacity/M',resolvedType:'FLOAT',valuesByMode:{l:40,d:40}},
+    {id:'v4',name:'知らない形',valuesByMode:{l:{hue:1},d:red}}],[col(['v1','v2','v3','v4'])]);
+  const v=Object.fromEntries(d.collections['色'].variables.map(x=>[x.name,x.values]));
+  assert.deepEqual(v['Effects/Primary'],{Light:{color:{alias:'Primary'},opacity:40},Dark:{color:'#ff0000',opacity:{alias:'Opacity/M'}}});
+  assert.equal(v.Primary.Light,'#ff0000');
+  assert.ok(!JSON.stringify(d).includes('NaN'));
+  assert.deepEqual(v['知らない形'],{Light:{unread:'{"hue":1}'},Dark:'#ff0000'});
+  assert.deepEqual(d.$meta['読めなかったもの'].map(x=>x.variable),['色/知らない形/Light']);
+});
+test('コレクションの一覧に出ない変数を、値つきで名指しする（#239）',async()=>{
+  const vars=[{id:'v1',name:'Track',valuesByMode:{l:alias('v2'),d:red}},{id:'v2',name:'Chart/3(Default)',hiddenFromList:true,valuesByMode:{l:red}},
+    {id:'v5',name:'迷子',valuesByMode:{l:red}},{id:'v6',name:'外部',remote:true,valuesByMode:{l:red}},{id:'v7',name:'作業用',variableCollectionId:'C:2',valuesByMode:{x:red}}];
+  const d=await variables(vars,[col(['v1']),{id:'C:2',name:'作業',variableIds:['v7'],modes:[{modeId:'x',name:'M'}],defaultModeId:'x'}]);
+  const got=d.$meta['一覧に出ない変数'];
+  assert.deepEqual(got.map(x=>[x.name,x.from]),[['迷子','ファイルの変数の一覧'],['Chart/3(Default)','別名の先']]);
+  assert.deepEqual(got[1].values,{l:'#ff0000'});
+  assert.equal(d.$meta.declared.variables,2);   // 本体には混ぜない
+});
+test('コレクションの既定のモードを書く（#235）',async()=>{
+  const d=await variables([{id:'v1',name:'A',valuesByMode:{l:red,d:red}}],[col(['v1'],{defaultModeId:'d'})]);
+  assert.equal(d.collections['色'].defaultMode,'Dark');
+  assert.deepEqual(d.collections['色'].modes,['Light','Dark']);
+});

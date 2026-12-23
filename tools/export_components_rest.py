@@ -27,7 +27,8 @@ assemble.py で componentSets の形に組み替えた。そのとき次の3つ�
 ## 器と同じにしていること
 
 - セットを先に、単体をあとに、それぞれページの中の出てくる順で並べる（器の collect() と同じ）
-- 同じ名前のセット・単体、同じ名前の変異があれば止める（どちらが正か機械で決められない）
+- 同じ名前のセット・単体は、`名前#ID` で全部書いて警告する。どれが正かは `--canonical`（{"名前": "ID"}）で決める（#239）
+- 同じ名前の変異があれば止める（どちらが正か機械で決められない）
 - 置き場所は器の placement() と同じ読み方（ページの直下のボードの y・x、部品の y・x）
 - 確かめた方法: --self-test（REST の応答を差し替えて、組み替え・外したセット・引き継ぎ・止まる場面を見る）
 """
@@ -46,12 +47,34 @@ import figma_http  # 自己試験のあいだ、外への通信を塞ぐ（#221�
 CARRY = ("restDigests", "bodyHash", "既知の差")
 
 
-def structure(file_key, pages, tok=None):
+def resolve_names(found, canonical):
+    """同名の部品を分ける。`exporters/_preamble.js` の collect() と同じ決まり（#239）。
+
+    found は (名前, 中身) の並び。宣言の無い同名は、全部を `名前#ID` で書く（元の名前では書かない）。
+    戻り: ({書く名前: 中身}, {名前: {"ids": …, "正": …}})
+    """
+    by_name = {}
+    for name, s in found:
+        by_name.setdefault(name, []).append(s["id"])
+    stale = [f"{n}({i})" for n, i in canonical.items() if i not in by_name.get(n, [])]
+    if stale:
+        raise RuntimeError(f"正と宣言した部品が見つかりません: {stale}")
+    dup = {n: {"ids": ids, "正": canonical.get(n)} for n, ids in by_name.items() if len(ids) > 1}
+    out = {}
+    for name, s in found:
+        d = dup.get(name)
+        if d and d["正"] and d["正"] != s["id"]:
+            continue
+        out[f'{name}#{s["id"]}' if d and not d["正"] else name] = s
+    return out, dup
+
+
+def structure(file_key, pages, tok=None, canonical=None):
     """許可ページのセットと単体を、器の collect() と同じ順で集める。置き場所も測る。"""
     doc = rest.get(f"/files/{file_key}", None, tok)
     keys_cs = {k: v.get("key") for k, v in (doc.get("componentSets") or {}).items()}
     keys_c = {k: v.get("key") for k, v in (doc.get("components") or {}).items()}
-    sets, singles, dup, seen = {}, {}, [], []
+    sets, singles, seen = [], [], []
 
     def place(board, node):
         bb = board.get("absoluteBoundingBox") or {}
@@ -64,20 +87,16 @@ def structure(file_key, pages, tok=None):
             b = board or c
             t = c.get("type")
             if t == "COMPONENT_SET":
-                if c["name"] in sets or c["name"] in singles:
-                    dup.append(c["name"])
                 vs = [[v["name"], v["id"], keys_c.get(v["id"])] for v in c.get("children") or []
                       if v.get("type") == "COMPONENT"]
                 bname, order = place(b, c)
-                sets[c["name"]] = {"id": c["id"], "kind": "set", "key": keys_cs.get(c["id"]), "variants": vs,
-                                   "board": bname, "order": order}
+                sets.append((c["name"], {"id": c["id"], "kind": "set", "key": keys_cs.get(c["id"]), "variants": vs,
+                                         "board": bname, "order": order}))
             elif t == "COMPONENT" and not in_set:
-                if c["name"] in sets or c["name"] in singles:
-                    dup.append(c["name"])
                 bname, order = place(b, c)
-                singles[c["name"]] = {"id": c["id"], "kind": "single", "key": keys_c.get(c["id"]),
-                                      "variants": [["-", c["id"], keys_c.get(c["id"])]],
-                                      "board": bname, "order": order}
+                singles.append((c["name"], {"id": c["id"], "kind": "single", "key": keys_c.get(c["id"]),
+                                            "variants": [["-", c["id"], keys_c.get(c["id"])]],
+                                            "board": bname, "order": order}))
             if t != "INSTANCE":
                 visit(c, b, t == "COMPONENT_SET")
 
@@ -85,15 +104,14 @@ def structure(file_key, pages, tok=None):
         if pg.get("name") in pages:
             seen.append(pg["name"])
             visit(pg, None, False)
-    return {**sets, **singles}, seen, sorted(set(dup))
+    named, dup = resolve_names(sets + singles, canonical or {}) if seen else ({}, {})
+    return named, seen, dup
 
 
-def build(file_key, pages, var_paths, excluded, previous=None, tok=None):
-    found, seen, dup = structure(file_key, pages, tok)
+def build(file_key, pages, var_paths, excluded, previous=None, tok=None, canonical=None):
+    found, seen, dup = structure(file_key, pages, tok, canonical)
     if not seen:
         raise RuntimeError(f"許可ページが見つかりません: {pages}")
-    if dup:
-        raise RuntimeError(f"同名のコンポーネント: {dup}")
     unknown = sorted(set(excluded) - set(found))
     if unknown:
         raise RuntimeError(f"外すと宣言したセットが Figma にありません: {unknown}")
@@ -135,6 +153,8 @@ def build(file_key, pages, var_paths, excluded, previous=None, tok=None):
         "source": "REST（tools/export_components_rest.py）。行は export_frames_rest.py の export() が作る",
         "読めなかったもの": frames["$meta"]["読めなかったもの"],
     }
+    if dup:
+        meta["同名の部品"] = dup
     carried = []
     for k in CARRY:
         if previous and k in (previous.get("$meta") or {}):
@@ -181,7 +201,7 @@ def self_test():
         "componentSets": {"S:1": {"key": "ks1"}, "S:2": {"key": "ks2"}},
         "components": {"V:1": {"key": "kv1"}, "V:2": {"key": "kv2"}, "C:9": {"key": "kc9"}}}
     nodes = {"nodes": {k: {"document": v, "components": {}, "componentSets": {}} for k, v in
-                       (("V:1", btn["children"][0]), ("V:2", btn["children"][1]), ("C:9", header))}}
+                       (("V:1", btn["children"][0]), ("V:2", btn["children"][1]), ("C:9", header), ("C:7", comp("C:7", "Header", 0, 0)))}}
     nodes["nodes"]["V:1"]["components"] = {"V:1": {"name": "Size=M", "componentSetId": "S:1"},
                                            "V:2": {"name": "Size=L", "componentSetId": "S:1"}}
     set_node = {"nodes": {"S:1": {"document": {k: v for k, v in btn.items() if k != "children"}}}}
@@ -230,9 +250,17 @@ def self_test():
                     ck(False, f"{why}で止まらない")
                 except RuntimeError:
                     pass
+            # **同名の部品**（#239）: 宣言が無ければ ID で区別して両方書き、元の名前では書かない
+            two, _ = build("F", ["System", "Sandbox"], [str(vf)], {"Icons": {"why": "字形はフォント"}})
+            ck(list(two["componentSets"]) == ["Button", "Header#C:9", "Header#C:7"],
+               f"**同名の部品を ID で区別していない**: {list(two['componentSets'])}")
+            ck(two["$meta"].get("同名の部品") == {"Header": {"ids": ["C:9", "C:7"], "正": None}}, "同名の部品を名指ししない")
+            ck("同名の部品" not in doc["$meta"], "同名が無いのに欄を書いた")
+            one, _ = build("F", ["System", "Sandbox"], [str(vf)], {"Icons": {"why": "字形はフォント"}}, canonical={"Header": "C:7"})
+            ck(one["componentSets"]["Header"]["id"] == "C:7" and len(one["componentSets"]) == 2, "宣言した正を元の名前で書いていない")
             try:
-                build("F", ["System", "Sandbox"], [str(vf)], {})
-                ck(False, "同名の部品（別ページの Header）で止まらない")
+                build("F", ["System"], [str(vf)], {}, canonical={"Header": "C:7"})
+                ck(False, "正と宣言した部品が無いのに止まらない")
             except RuntimeError:
                 pass
             try:
@@ -251,6 +279,11 @@ def self_test():
                 ck(main(["--file", "F", "--page", "System", "--variables", str(vf), "--exclude", str(ex),
                          "--previous", str(pv), "--out", str(out)]) == 0
                    and json.loads(out.read_text(encoding="utf-8"))["$meta"]["bodyHash"] == "b", "入口から書き出せない")
+                canon = Path(td) / "canon.json"
+                canon.write_text(rest.js({"$why": "見本", "Header": "C:7"}), encoding="utf-8")
+                ck(main(["--file", "F", "--page", "System", "--page", "Sandbox", "--variables", str(vf), "--exclude", str(ex),
+                         "--canonical", str(canon), "--out", str(out)]) == 0
+                   and json.loads(out.read_text(encoding="utf-8"))["componentSets"]["Header"]["id"] == "C:7", "--canonical が効かない")
                 ck(main(["--file", "F", "--variables", str(vf)]) == 2, "ページと出力先が無いのに 2 でない")
                 ck(main(["--file", "F", "--page", "None", "--variables", str(vf), "--out", str(out)]) == 2,
                    "許可ページが無いのに 2 でない")
@@ -303,6 +336,7 @@ def main(argv=None):
     ap.add_argument("--page", action="append", default=[], help="許可ページ（page-scope の allowed）。複数可")
     ap.add_argument("--variables", action="append", default=[])
     ap.add_argument("--exclude", type=Path, help='外すセットの宣言 {"名前": {"why": "…"}}')
+    ap.add_argument("--canonical", type=Path, help='同名の部品のうち正の物の宣言 {"名前": "ノード ID"}（#239）')
     ap.add_argument("--previous", type=Path, help="いまの書き出し（restDigests・bodyHash・既知の差を引き継ぐ）")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--self-test", action="store_true")
@@ -316,8 +350,10 @@ def main(argv=None):
     try:
         excluded = json.loads(a.exclude.read_text(encoding="utf-8")) if a.exclude else {}
         excluded = {k: v for k, v in excluded.items() if not k.startswith("$")}
+        canonical = json.loads(a.canonical.read_text(encoding="utf-8")) if a.canonical else {}
+        canonical = {k: v for k, v in canonical.items() if not k.startswith("$")}
         previous = json.loads(a.previous.read_text(encoding="utf-8")) if a.previous and a.previous.exists() else None
-        doc, carried = build(a.file, a.page, a.variables, excluded, previous)
+        doc, carried = build(a.file, a.page, a.variables, excluded, previous, canonical=canonical)
     except (RuntimeError, OSError, json.JSONDecodeError, KeyError) as e:
         print(f"書き出せませんでした: {e}", file=sys.stderr)
         return 2
@@ -326,6 +362,10 @@ def main(argv=None):
     print(f"セット {d['componentSets']}・単体 {d['singleComponents']}（外した {d['excludedSets']}）・"
           f"変異 {d['variants']}・行 {d['rows']} を書きました: {a.out}"
           f"（読めなかったもの {len(doc['$meta']['読めなかったもの'])} 件・引き継いだ {', '.join(carried) or 'なし'}）")
+    for name, d in (doc["$meta"].get("同名の部品") or {}).items():
+        print(f"**同じ名前の部品が {len(d['ids'])} つあります: {name}（{'・'.join(d['ids'])}）。**"
+              + (f"正と宣言した {d['正']} だけを書きました" if d["正"] else "ID で区別して全部書きました。どれが正かは --canonical で宣言してください"),
+              file=sys.stderr)
     print("**器との照合をやり直してください**（export_frames_rest.py --compare-hashes）")
     return 0
 

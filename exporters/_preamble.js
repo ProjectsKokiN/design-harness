@@ -27,13 +27,19 @@
 //   - **許可リスト方式**（除外方式にしない）。除外方式だと Figma に新しい
 //     ページが増えたとき黙って書き出しに入る
 //   - **件数は器が数えて書く。** 手で書いた分母は必ずずれる
-//   - **同名があれば止める。** どちらが正かは機械で決められない。黙って
-//     上書きすると、1件が別物にすり替わったまま下流の照合が全部通る
+//   - **同名があれば、ID で区別して全部書き、警告する**（#239・2026-12-24）。
+//     どちらが正かは機械で決められないので、`CANONICAL` の宣言で決める。
+//     宣言が無い間は `名前#ID` で書き、**元の名前では書かない**。黙って1つを
+//     選ぶと、1件が別物にすり替わったまま下流の照合が全部通る
 //   - **許可ページが1枚も無ければ止める。** 空の書き出しを返すと
 //     「Figma が空」に見える
 
 /** 参照してよいページ。案件の design/figma/page-scope.json の allowed と揃える。 */
 const ALLOW_PAGES = ['⚙️_Styles&Components'];   // ← 案件ごとに書き換える
+
+/** 同名の部品のうち、どれが正か（名前 → ノード ID）。正の物は元の名前で書き、残りは書かずに
+ *  `$meta.同名の部品` に ID を残す。宣言の無い同名は、全部を `名前#ID` で書く（#239） */
+const CANONICAL = {};   // ← 例: { 'Header': '12:3' }
 
 /**
  * 値を1つ安全に読む。**`figma.mixed` を文字列に入れない。**
@@ -92,12 +98,13 @@ function h(s) {
  * 単体の判定: 親が COMPONENT_SET でない COMPONENT。
  * （COMPONENT_SET の子は「バリアント」であって単体ではない）
  *
- * 戻り: { sets, singles, pages, declared } または { error, ... }
+ * 戻り: { sets, singles, pages, declared, duplicates } または { error, ... }
+ *   duplicates = { 名前: { ids: [全部の ID], 正: 宣言した ID か null } }
  */
 async function collect() {
   const sets = new Map();
   const singles = new Map();
-  const dup = [];
+  const found = [];   // [種類, ノード]（見つけた順）
   const seenPages = [];
 
   for (const page of figma.root.children) {
@@ -106,14 +113,12 @@ async function collect() {
     await page.loadAsync();
 
     for (const n of page.findAllWithCriteria({ types: ['COMPONENT_SET'] })) {
-      if (sets.has(n.name) || singles.has(n.name)) dup.push(n.name);
-      sets.set(n.name, n);
+      found.push(['set', n]);
     }
     // **単体の COMPONENT も集める**（2026-09-02。ここが抜けていた）
     for (const n of page.findAllWithCriteria({ types: ['COMPONENT'] })) {
       if (n.parent && n.parent.type === 'COMPONENT_SET') continue;   // バリアント
-      if (sets.has(n.name) || singles.has(n.name)) dup.push(n.name);
-      singles.set(n.name, n);
+      found.push(['single', n]);
     }
   }
 
@@ -121,21 +126,21 @@ async function collect() {
     return { error: '許可ページが見つからない', allow: ALLOW_PAGES,
              actual: figma.root.children.map((p) => p.name) };
   }
-  if (dup.length) {
-    // どちらが正かは機械で決められない。**止めて報告する。**
-    const where = [...new Set(dup)].map((name) => {
-      const hits = [];
-      for (const [m, list] of [['set', sets], ['single', singles]]) {
-        const n = list.get(name);
-        if (n) hits.push(`${m}:${n.id}`);
-      }
-      return `${name}(${hits.join(' ')})`;
-    });
-    return { error: '同名のコンポーネント', names: where };
+  const byName = new Map();
+  for (const [, n] of found) byName.set(n.name, [...(byName.get(n.name) || []), n.id]);
+  // **宣言した ID がその名前で見つからなければ止める**（消えた・改名された物を正と言い続けない）
+  const stale = Object.entries(CANONICAL).filter(([name, id]) => !(byName.get(name) || []).includes(id));
+  if (stale.length) return { error: 'CANONICAL に宣言した部品が見つからない', names: stale.map(([n, id]) => `${n}(${id})`) };
+  const duplicates = {};
+  for (const [name, ids] of byName) if (ids.length > 1) duplicates[name] = { ids, 正: CANONICAL[name] ?? null };
+  for (const [kind, n] of found) {
+    const d = duplicates[n.name];
+    if (d && d.正 && d.正 !== n.id) continue;
+    (kind === 'set' ? sets : singles).set(d && !d.正 ? `${n.name}#${n.id}` : n.name, n);
   }
 
   return {
-    sets, singles, pages: seenPages,
+    sets, singles, pages: seenPages, duplicates,
     // **器が数える。** 手で書いた分母は必ずずれる
     declared: { componentSets: sets.size, singleComponents: singles.size,
                 pages: seenPages.length },

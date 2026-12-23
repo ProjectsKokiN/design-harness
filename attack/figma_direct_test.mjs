@@ -181,3 +181,28 @@ test('画面の台帳を、直接読み取りの結果で確かめる（0・1・
     assert.match(r.out, /移っています|退役/);
   } finally { b.done(); }
 });
+test('同じ名前の部品を ID で区別した書き出しを、変わったと言わない（#239）', async () => {
+  const b = await bench();
+  try {
+    // 5:0 と同じ名前の部品 6:0 を足し、書き出しは器と同じ `名前#ID` で持つ
+    const set = { ...b.figma.nodes.get('5:0'), id: '6:0' }, one = { ...b.figma.nodes.get('5:2'), id: '6:1', parent: set };
+    set.children = [one];
+    b.figma.nodes.set('6:0', set);
+    b.figma.nodes.set('6:1', one);
+    const file = join(b.dir, 'components.json'), doc = JSON.parse(readFileSync(file, 'utf8')), button = doc.componentSets.Button;
+    const twin = { id: '6:0', kind: 'set', variants: { 'Size=L': { ...button.variants['Size=L'], id: '6:1', ids: ['6:1'] } } };
+    writeFileSync(file, JSON.stringify({ componentSets: { 'Button#5:0': button, 'Button#6:0': twin }, $meta: {} }));
+    let r = await b.full();
+    assert.equal(r.rc, 0, r.out);
+    // 正と宣言した物だけの書き出しなら、もう片方を「Figma にしか無い」と言わない
+    const names = 正 => ({ 同名の部品: { Button: { ids: ['5:0', '6:0'], 正 } } });
+    writeFileSync(file, JSON.stringify({ componentSets: { Button: button }, $meta: names('5:0') }));
+    r = await b.full();
+    assert.equal(r.rc, 0, r.out);
+    // 宣言が無ければ、書き出しに無い部品として言う
+    writeFileSync(file, JSON.stringify({ componentSets: { Button: button }, $meta: names(null) }));
+    r = await b.full();
+    assert.equal(r.rc, 1, r.out);
+    assert.match(r.out, /Figma にしか無い部品: Button\/Size=L（6:1）/);
+  } finally { b.done(); }
+});

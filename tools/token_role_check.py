@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
+from figma_names import css_name  # noqa: E402
 
 #: Figma の scopes → 用途
 SCOPE_USAGE = {"TEXT_FILL": "text", "FRAME_FILL": "surface", "SHAPE_FILL": "shape",
@@ -77,11 +78,6 @@ FLUTTER_EXAMPLES = {
 RULE_RX = re.compile(r"([^{}]+)\{([^{}]*)\}")
 COMMENT_RX = re.compile(r"/\*.*?\*/", re.S)
 VAR_RX = re.compile(r"var\(\s*(--[\w-]+)")
-
-
-def css_name(figma_name):
-    """`Frame/Neutral/Default` → `--frame-neutral-default`"""
-    return "--" + re.sub(r"[\s/]+", "-", figma_name.strip()).lower()
 
 
 def camel(figma_name):
@@ -390,6 +386,11 @@ def self_test():
         rc, out = run(".a{color:var(--text-inverse-default);background:var(--frame-neutral-default)}\n",
                       {"site.css:.a": ""})
         ck(rc == 1 and any("理由がありません" in x for x in out), f"**理由の無い宣言を通した**: {rc}")
+        # **括弧の付いた名前**（#239）。CSS に書ける名前へ同じ決まりで直さないと、用途を1つも見ないまま通る
+        var["collections"]["ColorSemantic"]["variables"].append({"name": "Text/Chart/4(Subtle)", "type": "COLOR", "scopes": ["TEXT_FILL"]})
+        (root / "figma" / "variables.json").write_text(json.dumps(var), encoding="utf-8")
+        rc, out = run(".a{background:var(--text-chart-4-subtle)}\n", frames=False)
+        ck(rc == 1, f"**括弧の付いた変数の使い方を見落とした**: {rc} {out}")
         rc, out = run(good, frames=False)
         ck(rc == 0 and any("組み合わせは見ていません" in x for x in out), f"frames が無いのに、見ていないと言わない: {out}")
         rc, _ = run("/* .x{background:var(--text-neutral-default)} */ .a{color:var(--text-neutral-default)}\n")

@@ -10,7 +10,34 @@ const hex = c => {
   const to = x => Math.round(x * 255).toString(16).padStart(2, '0');
   return '#' + to(c.r) + to(c.g) + to(c.b) + (c.a != null && c.a < 1 ? to(c.a) : '');
 };
-const nameOfVar = async id => { const v = await figma.variables.getVariableByIdAsync(id); if (!v) throw new Error('別名参照を取得できません: ' + id); return v.name; };
+const ALIASED = new Set();   // 別名・スタイルが指した変数の ID
+const nameOfVar = async id => { ALIASED.add(id); const v = await figma.variables.getVariableByIdAsync(id); if (!v) throw new Error('別名参照を取得できません: ' + id); return v.name; };
+/** 値の形が分からず、そのまま書けなかったもの。`$meta.読めなかったもの` に入る（#239） */
+const NOT_READ = [];
+const isAlias = x => !!x && x.type === 'VARIABLE_ALIAS';
+const isRgb = x => !!x && [x.r, x.g, x.b].every(v => typeof v === 'number');
+/**
+ * 変数の値1つ。**別名に不透明度を掛けた色（VariableComposedColor）は `{ color, opacity }` のまま書く**（#239）。
+ *
+ * それまで別名でない色を全部 r/g/b と見て hex に入れていたため、`#NaNNaNNaN` という値になっていた。
+ * color は `{ alias }` か `#hex`、opacity は 0〜100 の数か `{ alias }`。**一番外に `alias` を置かない**
+ * （置くと、不透明度を知らない読み手が、不透明の色として黙って使う）。
+ * 知らない形は `{ unread }` で残して名指しする（壊れた値を書かない）。
+ */
+async function valueOf(raw, type, where) {
+  if (isAlias(raw)) return { alias: await nameOfVar(raw.id) };
+  if (type === 'COLOR' && raw && typeof raw === 'object') {
+    if (isRgb(raw)) return hex(raw);
+    const { color, opacity } = raw;
+    if ((isAlias(color) || isRgb(color)) && (isAlias(opacity) || typeof opacity === 'number')) {
+      return { color: isAlias(color) ? { alias: await nameOfVar(color.id) } : hex(color),
+               opacity: isAlias(opacity) ? { alias: await nameOfVar(opacity.id) } : r2(opacity) };
+    }
+    NOT_READ.push({ variable: where, fields: Object.keys(raw), why: '色の値の形が分からない' });
+    return { unread: JSON.stringify(raw) };
+  }
+  return typeof raw === 'number' ? r2(raw) : raw;
+}
 const boundNames = async bv => {
   const o = {};
   for (const [k, b] of Object.entries(bv || {})) {
@@ -30,7 +57,10 @@ const out = { $meta: {
 const COLLECTION_SCOPE = []; // 空なら全コレクション。絞るときは案件が指定する。
 out.$meta.collectionScope = COLLECTION_SCOPE;
 
+const LISTED = new Set(), SKIPPED = new Set();   // 一覧に出た変数 / 範囲の外と宣言したコレクション
 for (const col of await figma.variables.getLocalVariableCollectionsAsync()) {
+  for (const id of col.variableIds) LISTED.add(id);
+  if (COLLECTION_SCOPE.length && !COLLECTION_SCOPE.includes(col.name)) SKIPPED.add(col.id);
   if (COLLECTION_SCOPE.length && !COLLECTION_SCOPE.includes(col.name)) continue;
   const modes = col.modes.map(m => m.name);
   if (new Set(modes).size !== modes.length || out.collections[col.name]) throw new Error('コレクションまたはモード名が重複しています: ' + col.name);
@@ -42,9 +72,7 @@ for (const col of await figma.variables.getLocalVariableCollectionsAsync()) {
     for (const m of col.modes) {
       const raw = v.valuesByMode[m.modeId];
       if (raw === undefined) throw new Error('モードの値がありません: ' + v.name + '/' + m.name);
-      if (raw && raw.type === 'VARIABLE_ALIAS') row.values[m.name] = { alias: await nameOfVar(raw.id) };
-      else if (v.resolvedType === 'COLOR' && raw) row.values[m.name] = hex(raw);
-      else row.values[m.name] = typeof raw === 'number' ? r2(raw) : raw;
+      row.values[m.name] = await valueOf(raw, v.resolvedType, col.name + '/' + v.name + '/' + m.name);
     }
     row.scopes = v.scopes;
     // **key を書く**（候補6・2026-11-03）。作り直すと key が変わり、使う側のつながりが切れる
@@ -56,8 +84,29 @@ for (const col of await figma.variables.getLocalVariableCollectionsAsync()) {
   }
   // **コレクションとモードの ID も書く**（#191・2026-11-04）。画面の書き出しは節点に明示したモードを
   // コレクション ID → モード ID で持つので（REST）、名前に引く対応表になる
-  out.collections[col.name] = { modes, variables: rows, id: col.id,
+  // **既定のモードも書く**（#235）。モードを明示していない画面は既定で描かれるので、替わると見え方が一斉に変わる
+  const base = col.modes.find(m => m.modeId === col.defaultModeId);
+  out.collections[col.name] = { modes, variables: rows, id: col.id, defaultMode: base ? base.name : null,
     modeIds: Object.fromEntries(col.modes.map(m => [m.name, m.modeId])) };
+}
+
+// **コレクションの一覧に出ない変数を名指しする**（#239）。部品や別の変数が結んでいるのに、上の一覧には無い変数がある
+// （消したあとも参照だけ残った物など）。それまで書き出しに1つも出ず、使う側で名前が引けなくて初めて分かった。
+// 値も一緒に書くので、案件は読み直さずに補える。**本体（collections）には混ぜない**（正かどうかは人が決める）
+const UNLISTED = [];
+const seenIds = new Set();
+async function noteUnlisted(v, from) {
+  if (!v || v.remote || LISTED.has(v.id) || seenIds.has(v.id) || SKIPPED.has(v.variableCollectionId)) return;
+  seenIds.add(v.id);
+  const values = {};
+  for (const [m, raw] of Object.entries(v.valuesByMode || {})) {
+    try { values[m] = await valueOf(raw, v.resolvedType, v.name + '/' + m); }
+    catch (e) { values[m] = { unread: String(e) }; }
+  }
+  UNLISTED.push({ id: v.id, name: v.name, type: v.resolvedType, collectionId: v.variableCollectionId ?? null, values, from });
+}
+if (figma.variables.getLocalVariablesAsync) {
+  for (const v of await figma.variables.getLocalVariablesAsync()) await noteUnlisted(v, 'ファイルの変数の一覧');
 }
 
 for (const s of await figma.getLocalTextStylesAsync()) {
@@ -116,6 +165,9 @@ for (const s of await figma.getLocalPaintStylesAsync()) {
   out.colorStyles.push({ name: s.name, paints });
 }
 
+for (const id of [...ALIASED]) await noteUnlisted(await figma.variables.getVariableByIdAsync(id), '別名の先');
+out.$meta['一覧に出ない変数'] = UNLISTED;
+out.$meta['読めなかったもの'] = NOT_READ;
 out.$meta.declared = {
   collections: Object.keys(out.collections).length,
   variables: Object.values(out.collections).reduce((n, c) => n + c.variables.length, 0),

@@ -66,7 +66,8 @@ if (REQ.mode === 'inventory') {
     if (REQ.components) {
       for (const n of p.findAllWithCriteria({ types: ['COMPONENT'] })) {
         const set = n.parent && n.parent.type === 'COMPONENT_SET' ? n.parent.name : null;
-        list.push(['component', n.id, set || n.name, set ? n.name : null]);
+        // 5つ目は部品そのものの ID（同じ名前の部品を分けるため。#239）
+        list.push(['component', n.id, set || n.name, set ? n.name : null, set ? n.parent.id : n.id]);
       }
     }
   }

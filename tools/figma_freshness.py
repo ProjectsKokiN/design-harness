@@ -278,15 +278,19 @@ def names_of(data: dict) -> dict:
     return names
 
 
-def read_sets() -> dict:
-    """参照するページの component set を name → ハッシュ で返す。"""
+def read_sets(declared: dict | None = None) -> dict:
+    """参照するページの component set を name → ハッシュ で返す。
+
+    **同じ名前の部品は、書き出し器と同じ決まりで分ける**（#239・2026-12-24）。declared は書き出しの
+    `$meta.同名の部品`（どれが正かの宣言が入る）。正の物は元の名前、宣言の無い物は `名前#ID`。
+    それまでは同名があると全体が止まり、ほかの部品の変化まで1つも確かめられなかった。
+    """
     doc = get(f'https://api.figma.com/v1/files/{FILE_KEY}?depth=1')['document']
     pages, how = pages_of(doc)
     print(f'ページの選び方: {how}')
     ids = ','.join(p['id'] for p in pages)
     data = get(f'https://api.figma.com/v1/files/{FILE_KEY}/nodes?ids={ids}')
-    found: dict[str, str] = {}
-    dup: list[str] = []
+    hits: dict[str, dict] = {}
 
     def walk(n, names, in_set=False):
         # 単体の COMPONENT も読む（planttalk 2026-08-28: COMPONENT_SET しか
@@ -294,10 +298,8 @@ def read_sets() -> dict:
         # 鮮度の対象外だった。414 に単体が0件だったため露出していなかった）。
         # COMPONENT_SET の子（バリアント）は親のハッシュに含まれるので数えない。
         if n['type'] == 'COMPONENT_SET' or (n['type'] == 'COMPONENT' and not in_set):
-            name = n['name']
-            if name in found:
-                dup.append(name)
-            found[name] = node_digest(n, names)
+            same = hits.setdefault(n['name'], {})
+            same[n.get('id') or f'ID なし {len(same) + 1}'] = node_digest(n, names)
             if n['type'] == 'COMPONENT_SET':
                 return
             in_set = True   # COMPONENT の中に COMPONENT は無いが、念のため
@@ -307,10 +309,18 @@ def read_sets() -> dict:
     names = names_of(data)
     for nid, entry in data['nodes'].items():
         walk(entry['document'], names)
-    if dup:
-        print(f'同名の component set が2つ以上あります: {sorted(set(dup))}\n'
-              '  どちらが正かは機械で決められません。**止めます。**', file=sys.stderr)
-        raise SystemExit(2)
+    found: dict[str, str] = {}
+    for name, by_id in hits.items():
+        right = ((declared or {}).get(name) or {}).get('正')
+        if len(by_id) == 1:
+            found[name] = next(iter(by_id.values()))
+        elif right in by_id:
+            found[name] = by_id[right]
+            print(f'同じ名前の部品: {name} は、正と宣言した {right} だけを見ます（ほか {"・".join(sorted(set(by_id) - {right}))}）')
+        else:
+            print(f'**同じ名前の部品が {len(by_id)} つあります: {name}（{"・".join(sorted(by_id))}）。**'
+                  'どれが正かは、書き出し器の CANONICAL（REST は --canonical）で宣言してください', file=sys.stderr)
+            found.update({f'{name}#{i}': d for i, d in by_id.items()})
     return found
 
 
@@ -1088,6 +1098,25 @@ def self_test() -> int:
         base = {'$meta': {'restDigests': dict(now)},
                 'componentSets': {'Buttons': {}, 'Header': {}}}
         cases.append(('main: Figma と書き出しが同じなら 0', run_main(base) == 0))
+
+        # **同名の部品**（#239）: ID で分けて続け、ほかの部品の変化も見る。正の宣言があればそれだけを見る
+        TWIN = {'a': {**SETS['Buttons'], 'id': '7:1'}, 'b': {**SETS['Header'], 'id': '7:2'},
+                'c': {**SETS['Header'], 'id': '7:3', 'itemSpacing': 9}}
+        g3['get'], g3['SKIP_PAGES'], g3['PAGE_SCOPE'] = (lambda u: fake_get(u, TWIN)), [], None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                loose, right = read_sets(), read_sets({'Header': {'正': '7:3'}})
+        finally:
+            g3['get'], g3['SKIP_PAGES'], g3['PAGE_SCOPE'] = keep3
+        cases.append(('同名の部品: 宣言が無ければ ID で区別し、元の名前では持たない',
+                      set(loose) == {'Buttons', 'Header#7:2', 'Header#7:3'}))
+        cases.append(('同名の部品: 正と宣言した物を元の名前で見る',
+                      set(right) == {'Buttons', 'Header'} and right['Header'] == loose['Header#7:3']))
+        with contextlib.redirect_stderr(io.StringIO()):
+            cases.append(('main: **同名が増えたら、宣言するまで落ちる**', run_main(base, TWIN) == 1))
+            cases.append(('main: 正の宣言があり、中身が同じなら 0', run_main(
+                {'$meta': {'restDigests': dict(right), '同名の部品': {'Header': {'ids': ['7:2', '7:3'], '正': '7:3'}}},
+                 'componentSets': {'Buttons': {}, 'Header': {}}}, TWIN) == 0))
 
         # **未設定は 2（確かめられなかった）で止まる**（2026-09-19 追加）。
         # それまでは `{{書き出しのパス…}}` という名前のファイルを開こうとして
@@ -2219,7 +2248,7 @@ def _check() -> int:
     require_configured('EXPORT')
     doc = json.loads(EXPORT.read_text(encoding='utf-8'))
     saved = (doc['$meta'].get('restDigests') or {})
-    now = read_sets()
+    now = read_sets(doc['$meta'].get('同名の部品'))
 
     # **名前の照合を先にする。** ハッシュだけ見ていると「書き出しに無いセット」を
     # 見落とす（2026-08-21 実測: 初回の実行で Slider が書き出しに無く、

@@ -203,12 +203,14 @@ class Case:
         """部品。変異ごとの ID と行を持つ形（export_components.js）だけを比べる。"""
         path = self.file('export')
         self.has_components = path is not None
-        self.component_excluded, self.no_rows = set(), set()
+        self.component_excluded, self.no_rows, self.duplicates = set(), set(), set()
         if path is None:
             return
         doc = self.load(path)
         meta = doc.get('$meta') or {}
         self.component_excluded = set(meta.get('excluded') or {})
+        # 同じ名前の部品（#239）。正と宣言した物のほかは、書き出しに入らない
+        self.duplicates = {i for d in (meta.get('同名の部品') or {}).values() if d.get('正') for i in d['ids'] if i != d['正']}
         for name, s in {**(doc.get('componentSets') or {}), **(doc.get('singleComponents') or {})}.items():
             variants = s.get('variants') if isinstance(s, dict) else None
             ok = isinstance(variants, dict) and variants and all(
@@ -218,7 +220,8 @@ class Case:
                 self.unseen.append(f'部品 {name}: 書き出しが変異ごとの行を持たない形なので、直接読み取りでは比べられません')
                 continue
             for key, v in variants.items():
-                full = name if s.get('kind') == 'single' or key == '-' else f'{name}/{key}'
+                base = name.removesuffix(f'#{s.get("id")}')     # 同名は `名前#ID` で書いてある。Figma の名前に戻す
+                full = base if s.get('kind') == 'single' or key == '-' else f'{base}/{key}'
                 if v['id'] in self.units:
                     raise NotSure(f'ID が重なっています: {v["id"]}')
                 self.units[v['id']] = Unit('component', full, '', v['rows'], v.get('ids'))
@@ -566,6 +569,8 @@ def evaluate(case, req, roots=None):
     if case.has_components:
         for cid, x in parts.items():
             if cid not in case.units and x[2] not in case.component_excluded | case.no_rows:
+                if len(x) > 4 and x[4] in case.duplicates:
+                    continue      # 同名のうち、正でないと宣言した物
                 diff[cid] = f'Figma にしか無い部品: {x[2]}{"/" + x[3] if x[3] else ""}（{cid}）'
     changed = []
     for i, u in case.units.items():
