@@ -19,7 +19,9 @@
 | `engine/web_render_check.mjs` | 動きを有効にしたまま画面を表示し、文字の切れ・隠れ・はみ出し・単位だけの改行・壊れた画像、隠れたままの画像と字・一瞬消える・打ち切られた動き、2つ以上の高さでの間隔と重なりを数値で数える（候補1・#176・#177）。下書きだけに出る要素は `ignore` で外す（#192） |
 | `engine/web_browser_check.mjs` | Chromium・WebKitのスクロールとVECTORの画素を試す。実機Safariの限界も出す |
 | `tools/frame_io.py` | 画面をIDで照合し、分割した行を件数・ハッシュで復元する |
-| `tools/figma_change_check.py` | 同じノードIDでの改名・種類変更と古い参照候補を出す。名前が同じで key が変わった部品・変数（作り直し）も名指しする（候補6） |
+| `tools/figma_direct.py` | **鍵（FIGMA_TOKEN）を使わずに、書き出しがいまの Figma と同じかを確かめる**（#205）。use_figma に渡すスクリプトを書き出し、戻りは会話の記録から自分で読む（手で写させない）。欠け・空・古い・別のファイルは 2。変わった画面だけを取り直して差し替える（`fetch` → `apply`）。版の番号は保証しない |
+| `tools/screen_ledger.py` | **画面の台帳**（#206）。画面の ID ごとの置き場所（確定・未確定・退役の区画）・公開の対象・参照先を1か所で見て、移動・退役・消失・改名と、残っている参照を名指しする。依頼の Figma リンクも照らす |
+| `tools/figma_change_check.py` | スタイルの書き出しどうしなら、古い名前が別の段に付け直されたことも見る（#206）。同じノードIDでの改名・種類変更と古い参照候補を出す。名前が同じで key が変わった部品・変数（作り直し）も名指しする（候補6） |
 | `tools/token_role_check.py` | 色のトークンを Figma の用途（scopes・役割の名前）と、Figma に実在する文字色 × 面の組み合わせで使っているか（CSS）。`--emit-flutter` で Flutter の用途の規則を Figma から生成し、`--check-flutter` で古くなっていないかを見る（候補3） |
 | `tools/export_frames_rest.py` | 画面の書き出しを Figma の REST API から作る（`export_frames.js` と同じ行の形）。use_figma の1回の戻り（約18KB）を通らないので、大きい画面もファイルへ直接書ける。`--compare-hashes` で器の行と全行を照合する（#179） |
 | `tools/export_components_rest.py` | 部品の書き出しを REST から作る（`export_components.js` と同じ形・セットの置き場所つき）。外したセットの置き場所も実測し、`--previous` から鮮度の記録（restDigests・bodyHash）を引き継ぐ（#185） |

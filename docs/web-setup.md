@@ -106,6 +106,10 @@ python3 design/harness/tools/figma_change_check.py --before old-components.json 
 
 線幅・マスク・固定位置をハッシュに含める変更で、以前の鮮度記録とハッシュが食い違います。まず書き出し本体と生成物を更新し、案件の `figma_freshness.py --update` で記録し直します。ハッシュ方式だけが変わったことを確認した場合に限り、既存手順の `--force` を使います。Figmaの未反映まで強制的に通しません。
 
+文字スタイルをまとめて改名したときは、`--before`・`--after` に styles.json を渡します。**古い名前が別の段に付け直されている**と、古い名前の指示が消えずに別の段に当たるので、名指しします。
+
+鍵（FIGMA_TOKEN）を使わない案件の鮮度の確かめと、画面の移動・退役の台帳は [figma-direct.md](figma-direct.md) に手順があります。
+
 ## 7. Webの照合検査を組む
 
 色・寸法・ぼかし・変異の期待値は、variables.json・frames.jsonまたはそこから機械生成した出力を読みます。測定対象を生成する実装コードから期待値を作りません。
