@@ -99,7 +99,7 @@
       "name": "figma_names.py",
       "why": "名前の規則はどちらも共有層の tools/figma_names.py を読む。違うのは案件の側だけ（FlashEnglish には面の名前の付け方が足してある）",
       "permanent": true,
-      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "decidedBy": "2026-12-23 ユーザー確定（「案件ごとに中身が違う次の3種のファイルを、違ったままで認めてよいですか」への答え。原文: 「良いです」。確かめた案件とファイルだけに効く）",
       "files": [
         "aub-familywalk/design/gen/figma_names.py",
         "FlashEnglish/design/gen/figma_names.py"
@@ -109,7 +109,7 @@
       "name": "gen_components.py",
       "why": "名前が同じだけで別の仕事（FlashEnglish は変異ごとの行を畳んだ表を作る。planttalk は design-systems の生成器を呼ぶだけ）",
       "permanent": true,
-      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "decidedBy": "2026-12-23 ユーザー確定（「案件ごとに中身が違う次の3種のファイルを、違ったままで認めてよいですか」への答え。原文: 「良いです」。確かめた案件とファイルだけに効く）",
       "files": [
         "FlashEnglish/design/gen/gen_components.py",
         "planttalk/design/gen/gen_components.py"
@@ -119,7 +119,7 @@
       "name": "export_io.py",
       "why": "違ってよいのは土台（読む・数える・書く）以外。aub は別名の解決と部品の参照、FlashEnglish は --check・断り書き・レジストリとの振り分けを持つ。土台は揃えるので、どちらも gen_io を読むまでは許さない",
       "permanent": true,
-      "decidedBy": "2026-12-23 Dev（親セッション）の判断。#196〜#199・#201 への本人の答え（原文: 「期限をやめて閉じる」）と同じ扱いにした。この3つは本人に個別に聞いていない",
+      "decidedBy": "2026-12-23 ユーザー確定（「案件ごとに中身が違う次の3種のファイルを、違ったままで認めてよいですか」への答え。原文: 「良いです」。確かめた案件とファイルだけに効く）",
       "files": [
         "aub-familywalk/design/gen/export_io.py",
         "FlashEnglish/design/gen/export_io.py"
