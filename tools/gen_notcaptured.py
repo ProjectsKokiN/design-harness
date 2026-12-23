@@ -96,8 +96,10 @@ def wanted(list_path):
         for key, meta in body.items():
             if key in ("note",) or not isinstance(meta, dict):
                 continue
-            # 「strokeTopWeight/strokeRightWeight/…」のように束ねた行もある
-            for k in re.split(r"\s*/\s*", key):
+            # 「strokeTopWeight/strokeRightWeight/…」のように束ねた行もある。
+            # **`api` があれば、見出しではなく API の名前で数える**（2026-12-23）。見出しは API の名前ではないので、
+            # 器が `paddingLeft` を読んでいても `padding` は「読めていない」と言い続けていた
+            for k in re.split(r"\s*/\s*", str(meta.get("api") or key).strip()):
                 out[k] = {"群": group,
                           "意味": meta.get("figma") or meta.get("note") or "",
                           "注意": meta.get("note", "")}
@@ -252,7 +254,8 @@ def self_test():
                        "itemReverseZIndex": {"figma": "キャンバススタッキング",
                                              "note": "children の並びだけで"
                                                      "重なり順を判断しないこと"}},
-            "stroke": {"strokeTopWeight/strokeBottomWeight": {"figma": "辺ごとの太さ"}}}
+            "stroke": {"strokeTopWeight/strokeBottomWeight": {"figma": "辺ごとの太さ"},
+                       "辺ごとの余白": {"figma": "余白", "api": "paddingLeft / paddingTop"}}}
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         (root / "design" / "figma" / "exporters").mkdir(parents=True)
@@ -266,7 +269,7 @@ def self_test():
                                   "out": "design/figma/notcaptured.json"}),
                       encoding="utf-8")
         argv = ["--config", str(cp), "--root", str(root)]
-        SRC = "p.push('layout=' + n.layoutMode + ',' + n.itemSpacing);\n"
+        SRC = "p.push('layout=' + n.layoutMode + ',' + n.itemSpacing);p.push(n.paddingLeft);\n"
         ex.write_text(SRC, encoding="utf-8")
 
         import contextlib, io
@@ -281,7 +284,7 @@ def self_test():
             print("self-test NG: 生成が落ちた"); ok = False
         d = json.loads(out.read_text(encoding="utf-8"))
         nc = d["notCaptured"]
-        if sorted(nc) != ["itemReverseZIndex", "strokeBottomWeight", "strokeTopWeight"]:
+        if sorted(nc) != ["itemReverseZIndex", "paddingTop", "strokeBottomWeight", "strokeTopWeight"]:
             print(f"self-test NG: 読めていないキーが違う: {sorted(nc)}"); ok = False
 
         # **機体に依らないか**（2026-09-06・aub で実際に落ちた形）。
@@ -295,8 +298,8 @@ def self_test():
         if "重なり順を判断しないこと" not in nc.get("itemReverseZIndex", ""):
             print("self-test NG: 注意が宣言に入っていない"); ok = False
         # 束ねた行（strokeTopWeight/strokeBottomWeight）は2件に割れる
-        if d["declared"] != {"一覧のプロパティ": 5, "読めているプロパティ": 2,
-                             "読めていないプロパティ": 3}:
+        if d["declared"] != {"一覧のプロパティ": 7, "読めているプロパティ": 3,
+                             "読めていないプロパティ": 4}:
             print(f"self-test NG: 件数の宣言が違う: {d['declared']}"); ok = False
         if run(["--check"])[0] != 0:
             print("self-test NG: 生成直後なのに --check が落ちた"); ok = False

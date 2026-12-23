@@ -5,15 +5,254 @@
   "origin": "flash-compose/design/FIGMA_PROPERTIES.md（分布の実測値と経緯はそちら）",
   "なぜ機械可読か": "散文の表のままだと AI が読み飛ばしても誰も気づかない。抽出のたびにこの全キーの取得状況（取得した値 / 未取得）を列挙させ、読み落としを名指しできる形にする（2026-08-20 の監査での是正）",
   "使い方": "figma-extraction.md の「手順」の 5 を参照。除外は無し（現状すべて同じ値の項目も枠を用意する。2026-08-19 ユーザー確定）",
-  "updatedAt": "2026-08-20",
+  "updatedAt": "2026-12-23",
   "追記": "2026-09-04: itemReverseZIndex を追加（#21）。一覧は「6,764 ノードの実測で確定済み」としていたが、**実際に誤読を起こしたプロパティが載っていなかった**。分母そのものに穴がある状態は、tools/gen_notcaptured.py の「読めていない0件」を嘘にする",
-  "reviewBy": "2026-12-31",
-  "reviewBy とは": "この一覧の棚卸しの期限（2026-09-06・#86）。**分母そのものに穴があると、gen_notcaptured の『読めていない0件』が嘘になる**（2026-09-04 に itemReverseZIndex で実際に起きた）。期限が無いと、同じことが起きても誰も棚卸しに戻らない"
+  "reviewBy": "2027-06-30",
+  "reviewBy とは": "この一覧の棚卸しの期限（2026-09-06・#86）。**分母そのものに穴があると、gen_notcaptured の『読めていない0件』が嘘になる**（2026-09-04 に itemReverseZIndex で実際に起きた）。期限が無いと、同じことが起きても誰も棚卸しに戻らない",
+  "2026-12-23 の見直し": "**案件の実測で作った一覧を、Figma の公式の型定義と機械で照らした。**実測では、案件が使っていないプロパティは出てこない。グリッドの配置・文字の飾り・マスクの種類・破線などが載っておらず、「読めていない」の数にも入っていなかった。見た目・構造・動きに関わる物を全部足し、読まない物は「$読まない」に理由つきで残した。値の古い一覧（GRID・BASELINE・SPACE_EVENLY など）も直した",
+  "見直し方": "公式の型定義（$公式の型定義 の url）を取り、`python3 tools/figma_freshness.py --vocab-check --typings <ファイル>` を回す。増えた・消えた・値が変わったプロパティが名前で出るので、一覧か「$読まない」に振り分け、`--write-official` で控えを新しくして、期限を付け直す",
+  "reviewBy の決め方": "公式の更新は、2026-08-20 から 11-18 までの3か月で、ノードのプロパティに関わる物が5件あった。半年を次の期限にする"
+ },
+ "$公式の型定義": {
+  "url": "https://raw.githubusercontent.com/figma/plugin-typings/master/plugin-api.d.ts",
+  "version": "1.143.0",
+  "取った日": "2026-12-23",
+  "sha256": "9e5af1c46f02f0b49ea46ee20b1dae90a81f136b4295439aa7019a2d0d143728",
+  "properties": {
+   "absoluteBoundingBox": "",
+   "absoluteRenderBounds": "",
+   "absoluteTransform": "",
+   "animationStyles": "",
+   "animations": "",
+   "annotations": "",
+   "arcData": "",
+   "attachedConnectors": "",
+   "autoRename": "",
+   "backgroundStyleId": "",
+   "backgrounds": "",
+   "blendMode": "COLOR / COLOR_BURN / COLOR_DODGE / DARKEN / DIFFERENCE / EXCLUSION / HARD_LIGHT / HUE / LIGHTEN / LINEAR_BURN / LINEAR_DODGE / LUMINOSITY / MULTIPLY / NORMAL / OVERLAY / PASS_THROUGH / SATURATION / SCREEN / SOFT_LIGHT",
+   "booleanOperation": "EXCLUDE / INTERSECT / SUBTRACT / UNION",
+   "bottomLeftRadius": "",
+   "bottomRightRadius": "",
+   "boundVariables": "",
+   "characters": "",
+   "children": "",
+   "clipsContent": "",
+   "complexStrokeProperties": "",
+   "componentProperties": "",
+   "componentPropertyDefinitions": "",
+   "componentPropertyReferences": "",
+   "constrainProportions": "",
+   "constraints": "",
+   "cornerRadius": "",
+   "cornerSmoothing": "",
+   "counterAxisAlignContent": "AUTO / SPACE_BETWEEN",
+   "counterAxisAlignItems": "BASELINE / CENTER / MAX / MIN",
+   "counterAxisSizingMode": "AUTO / FIXED",
+   "counterAxisSpacing": "",
+   "dashPattern": "",
+   "defaultVariant": "",
+   "description": "",
+   "descriptionMarkdown": "",
+   "detachedInfo": "",
+   "devStatus": "",
+   "documentationLinks": "",
+   "effectStyleId": "",
+   "effects": "",
+   "expanded": "",
+   "explicitVariableModes": "",
+   "exportSettings": "",
+   "exposedInstances": "",
+   "fillGeometry": "",
+   "fillStyleId": "",
+   "fills": "",
+   "fontName": "",
+   "fontSize": "",
+   "fontWeight": "",
+   "gridAutoTracks": "NONE / ROWS",
+   "gridChildHorizontalAlign": "AUTO / CENTER / MAX / MIN",
+   "gridChildVerticalAlign": "AUTO / CENTER / MAX / MIN",
+   "gridColumnAnchorIndex": "",
+   "gridColumnCount": "",
+   "gridColumnGap": "",
+   "gridColumnSizes": "",
+   "gridColumnSpan": "",
+   "gridItemsPositioning": "MANUAL / ROW_AUTO_FLOW",
+   "gridRowAnchorIndex": "",
+   "gridRowCount": "",
+   "gridRowGap": "",
+   "gridRowSizes": "",
+   "gridRowSpan": "",
+   "gridStyleId": "",
+   "guides": "",
+   "handleMirroring": "",
+   "hangingList": "",
+   "hangingPunctuation": "",
+   "hasMissingFont": "",
+   "height": "",
+   "horizontalPadding": "",
+   "hyperlink": "",
+   "id": "",
+   "inferredAutoLayout": "",
+   "inferredVariables": "",
+   "innerRadius": "",
+   "instances": "",
+   "isAsset": "",
+   "isExposedInstance": "",
+   "isMask": "",
+   "itemReverseZIndex": "",
+   "itemSpacing": "",
+   "key": "",
+   "layoutAlign": "CENTER / INHERIT / MAX / MIN / STRETCH",
+   "layoutGrids": "",
+   "layoutGrow": "",
+   "layoutMode": "GRID / HORIZONTAL / NONE / VERTICAL",
+   "layoutPositioning": "ABSOLUTE / AUTO",
+   "layoutSizingHorizontal": "FILL / FIXED / HUG",
+   "layoutSizingVertical": "FILL / FIXED / HUG",
+   "layoutWrap": "NO_WRAP / WRAP",
+   "leadingTrim": "CAP_HEIGHT / NONE",
+   "letterSpacing": "",
+   "limitViolations": "",
+   "lineHeight": "",
+   "listSpacing": "",
+   "locked": "",
+   "mainComponent": "",
+   "manualKeyframeTracks": "",
+   "maskType": "ALPHA / LUMINANCE / VECTOR",
+   "maxHeight": "",
+   "maxLines": "",
+   "maxWidth": "",
+   "minHeight": "",
+   "minWidth": "",
+   "name": "",
+   "numberOfFixedChildren": "",
+   "opacity": "",
+   "openTypeFeatures": "",
+   "overflowDirection": "BOTH / HORIZONTAL / NONE / VERTICAL",
+   "overlayBackground": "",
+   "overlayBackgroundInteraction": "CLOSE_ON_CLICK_OUTSIDE / NONE",
+   "overlayPositionType": "BOTTOM_CENTER / BOTTOM_LEFT / BOTTOM_RIGHT / CENTER / MANUAL / TOP_CENTER / TOP_LEFT / TOP_RIGHT",
+   "overrides": "",
+   "paddingBottom": "",
+   "paddingLeft": "",
+   "paddingRight": "",
+   "paddingTop": "",
+   "paragraphIndent": "",
+   "paragraphSpacing": "",
+   "parent": "",
+   "pointCount": "",
+   "primaryAxisAlignItems": "CENTER / MAX / MIN / SPACE_AROUND / SPACE_BETWEEN / SPACE_EVENLY",
+   "primaryAxisSizingMode": "AUTO / FIXED",
+   "reactions": "",
+   "relativeTransform": "",
+   "remote": "",
+   "removed": "",
+   "resolvedVariableModes": "",
+   "rotation": "",
+   "scaleFactor": "",
+   "scene3d": "",
+   "sectionContentsHidden": "",
+   "strokeAlign": "CENTER / INSIDE / OUTSIDE",
+   "strokeBottomWeight": "",
+   "strokeCap": "",
+   "strokeGeometry": "",
+   "strokeJoin": "",
+   "strokeLeftWeight": "",
+   "strokeMiterLimit": "",
+   "strokeRightWeight": "",
+   "strokeStyleId": "",
+   "strokeTopWeight": "",
+   "strokeWeight": "",
+   "strokes": "",
+   "strokesIncludedInLayout": "",
+   "stuckNodes": "",
+   "targetAspectRatio": "",
+   "textAlignHorizontal": "CENTER / JUSTIFIED / LEFT / RIGHT",
+   "textAlignVertical": "BOTTOM / CENTER / TOP",
+   "textAutoResize": "HEIGHT / NONE / TRUNCATE / WIDTH_AND_HEIGHT",
+   "textCase": "LOWER / ORIGINAL / SMALL_CAPS / SMALL_CAPS_FORCED / TITLE / UPPER",
+   "textDecoration": "NONE / STRIKETHROUGH / UNDERLINE",
+   "textDecorationColor": "",
+   "textDecorationOffset": "",
+   "textDecorationSkipInk": "",
+   "textDecorationStyle": "DOTTED / SOLID / WAVY",
+   "textDecorationThickness": "",
+   "textPathStartData": "",
+   "textStyleId": "",
+   "textTruncation": "DISABLED / ENDING",
+   "textWrapStyle": "AUTO / BALANCE / PRETTY",
+   "timelines": "",
+   "topLeftRadius": "",
+   "topRightRadius": "",
+   "transform3d": "",
+   "transformModifiers": "",
+   "transformOrigin": "",
+   "type": "",
+   "variableWidthStrokeProperties": "",
+   "variantGroupProperties": "",
+   "variantProperties": "",
+   "vectorNetwork": "",
+   "vectorPaths": "",
+   "verticalPadding": "",
+   "visible": "",
+   "width": "",
+   "x": "",
+   "y": ""
+  }
+ },
+ "$読まない": {
+  "$meta": "公式の型定義にはあるが、読むべき一覧に入れない物と、その理由。**理由の無い物は置けない**（--vocab-check が見る）",
+  "id": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "name": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "type": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "children": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "parent": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "removed": "木の骨組み。値ではなく、器がいつも読むか、たどるために使う物",
+  "absoluteBoundingBox": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "absoluteRenderBounds": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "absoluteTransform": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "relativeTransform": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "inferredAutoLayout": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "inferredVariables": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "fillGeometry": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "strokeGeometry": "ほかの値から Figma が計算した物。もとの値のほうを読む",
+  "vectorNetwork": "図形の形そのもの。数値で写さず、絵（SVG）として書き出す",
+  "vectorPaths": "図形の形そのもの。数値で写さず、絵（SVG）として書き出す",
+  "handleMirroring": "図形の形そのもの。数値で写さず、絵（SVG）として書き出す",
+  "backgrounds": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "backgroundStyleId": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "horizontalPadding": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "verticalPadding": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "constrainProportions": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "instances": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "variantGroupProperties": "廃止予定（公式の型定義の @deprecated）。代わりの物を読む",
+  "expanded": "Figma の編集画面の都合。見た目に出ない",
+  "locked": "Figma の編集画面の都合。見た目に出ない",
+  "autoRename": "Figma の編集画面の都合。見た目に出ない",
+  "sectionContentsHidden": "Figma の編集画面の都合。見た目に出ない",
+  "guides": "Figma の編集画面の都合。見た目に出ない",
+  "isAsset": "Figma の編集画面の都合。見た目に出ない",
+  "devStatus": "Figma の編集画面の都合。見た目に出ない",
+  "attachedConnectors": "Figma の編集画面の都合。見た目に出ない",
+  "stuckNodes": "Figma の編集画面の都合。見た目に出ない",
+  "key": "部品の管理の情報。見た目に出ない",
+  "remote": "部品の管理の情報。見た目に出ない",
+  "descriptionMarkdown": "部品の管理の情報。見た目に出ない",
+  "documentationLinks": "部品の管理の情報。見た目に出ない",
+  "detachedInfo": "部品の管理の情報。見た目に出ない",
+  "defaultVariant": "部品の管理の情報。見た目に出ない",
+  "limitViolations": "部品の管理の情報。見た目に出ない",
+  "overrides": "上書きした欄の名前だけ。上書きの結果は、それぞれの値に出る",
+  "exposedInstances": "isExposedInstance の裏返し。子の側で読む",
+  "hasMissingFont": "開いている機体に書体があるか。デザインの値ではない",
+  "primaryAxisSizingMode": "layoutSizingHorizontal / layoutSizingVertical の別表現。正は layoutSizing* のほう（「layoutの別表現」の欄）",
+  "counterAxisSizingMode": "layoutSizingHorizontal / layoutSizingVertical の別表現。正は layoutSizing* のほう（「layoutの別表現」の欄）"
  },
  "layout": {
   "layoutMode": {
    "figma": "Auto layout の方向",
-   "values": "VERTICAL / HORIZONTAL / NONE"
+   "values": "VERTICAL / HORIZONTAL / NONE / GRID"
   },
   "layoutSizingHorizontal": {
    "figma": "幅の決まり方（Fill / Hug / Fixed）",
@@ -25,11 +264,12 @@
   },
   "primaryAxisAlignItems": {
    "figma": "中身の揃え（主軸）",
-   "values": "MIN / CENTER / MAX / SPACE_BETWEEN"
+   "values": "MIN / CENTER / MAX / SPACE_BETWEEN / SPACE_AROUND / SPACE_EVENLY",
+   "note": "SPACE_EVENLY / SPACE_AROUND は 2026-08-31（更新 137）に追加。公式の REST の資料にはまだ無い（実物の応答は未検証）"
   },
   "counterAxisAlignItems": {
    "figma": "中身の揃え（交差軸）",
-   "values": "MIN / CENTER / MAX"
+   "values": "MIN / CENTER / MAX / BASELINE"
   },
   "itemSpacing": {
    "figma": "中身の間隔",
@@ -42,7 +282,8 @@
   },
   "layoutWrap": {
    "figma": "折り返し（Wrap）",
-   "values": "WRAP / NO_WRAP"
+   "values": "WRAP / NO_WRAP",
+   "note": "縦の並びでも WRAP にできる（2026-09-30・更新 140）"
   },
   "counterAxisSpacing": {
    "figma": "折り返し時の行間"
@@ -66,9 +307,15 @@
   "clipsContent": {
    "figma": "はみ出しを隠す（Clip content）"
   },
-  "constraints": {"figma": "子の水平・垂直の制約"},
-  "numberOfFixedChildren": {"figma": "スクロール時の固定する子の数"},
-  "isMask": {"figma": "可視の塗りではなくマスクかどうか"},
+  "constraints": {
+   "figma": "子の水平・垂直の制約"
+  },
+  "numberOfFixedChildren": {
+   "figma": "スクロール時の固定する子の数"
+  },
+  "isMask": {
+   "figma": "可視の塗りではなくマスクかどうか"
+  },
   "itemReverseZIndex": {
    "figma": "キャンバススタッキング（後の子を下に敷く）",
    "values": "true / false",
@@ -82,50 +329,233 @@
   "layoutAlign": {
    "figma": "子が交差軸方向に伸びるか（Fill）",
    "values": "STRETCH / INHERIT / MIN / CENTER / MAX",
-   "note": "2026-09-06 に追加（#86）。layoutGrow と対で子の Fill を決める"
+   "note": "2026-09-06 に追加（#86）。layoutGrow と対で子の Fill を決める。MIN / CENTER / MAX は公式が非推奨と書いている（揃えは親の counterAxisAlignItems）"
+  },
+  "counterAxisAlignContent": {
+   "figma": "折り返した行どうしの揃え（Wrap のときだけ効く）",
+   "values": "AUTO / SPACE_BETWEEN"
+  },
+  "width": {
+   "figma": "幅"
+  },
+  "height": {
+   "figma": "高さ"
+  },
+  "x": {
+   "figma": "親の中の横位置"
+  },
+  "y": {
+   "figma": "親の中の縦位置"
+  },
+  "rotation": {
+   "figma": "回転（度）"
+  },
+  "targetAspectRatio": {
+   "figma": "縦横比の固定"
+  },
+  "overflowDirection": {
+   "figma": "はみ出した中身をスクロールする向き",
+   "values": "BOTH / HORIZONTAL / NONE / VERTICAL"
+  },
+  "layoutGrids": {
+   "figma": "レイアウトガイド（列・行・格子）"
+  },
+  "gridStyleId": {
+   "figma": "レイアウトガイドのスタイル"
+  },
+  "maskType": {
+   "figma": "マスクの種類（透明度・形・明るさ）",
+   "values": "ALPHA / LUMINANCE / VECTOR"
   }
  },
  "layoutの別表現": {
   "note": "layoutGrow / layoutAlign / primaryAxisSizingMode / counterAxisSizingMode は「幅・高さの決まり方」を Figma が内部で持つ別表現。同じ概念なので独立した記録にしない（layoutSizing* を正とする）"
  },
+ "grid": {
+  "gridRowCount": {
+   "figma": "グリッドの行の数"
+  },
+  "gridColumnCount": {
+   "figma": "グリッドの列の数"
+  },
+  "gridRowGap": {
+   "figma": "行のすき間"
+  },
+  "gridColumnGap": {
+   "figma": "列のすき間"
+  },
+  "gridRowSizes": {
+   "figma": "行ごとの高さの決まり方（FLEX / FIXED / HUG と値の並び）",
+   "note": "REST では gridRowsSizing（CSS と同じ書き方の文字列）"
+  },
+  "gridColumnSizes": {
+   "figma": "列ごとの幅の決まり方（FLEX / FIXED / HUG と値の並び）",
+   "note": "REST では gridColumnsSizing（CSS と同じ書き方の文字列）"
+  },
+  "gridAutoTracks": {
+   "figma": "行を自動で増やすか",
+   "values": "NONE / ROWS"
+  },
+  "gridItemsPositioning": {
+   "figma": "子の置き方（手で置くか、順に流すか）",
+   "values": "MANUAL / ROW_AUTO_FLOW"
+  },
+  "gridRowAnchorIndex": {
+   "figma": "子が始まる行"
+  },
+  "gridColumnAnchorIndex": {
+   "figma": "子が始まる列"
+  },
+  "gridRowSpan": {
+   "figma": "子がまたぐ行の数"
+  },
+  "gridColumnSpan": {
+   "figma": "子がまたぐ列の数"
+  },
+  "gridChildHorizontalAlign": {
+   "figma": "マスの中の横の揃え",
+   "values": "AUTO / CENTER / MAX / MIN"
+  },
+  "gridChildVerticalAlign": {
+   "figma": "マスの中の縦の揃え",
+   "values": "AUTO / CENTER / MAX / MIN"
+  }
+ },
  "text": {
   "textAutoResize": {
    "figma": "伸び方（Auto height / Auto width / 固定）",
-   "values": "HEIGHT / WIDTH_AND_HEIGHT / NONE / TRUNCATE"
+   "values": "HEIGHT / WIDTH_AND_HEIGHT / NONE / TRUNCATE",
+   "note": "TRUNCATE は公式が非推奨と書いている。省略は textTruncation で読む"
   },
   "textAlignHorizontal": {
-   "figma": "左右の揃え"
+   "figma": "左右の揃え",
+   "values": "CENTER / JUSTIFIED / LEFT / RIGHT"
   },
   "textAlignVertical": {
-   "figma": "上下の揃え"
+   "figma": "上下の揃え",
+   "values": "BOTTOM / CENTER / TOP"
   },
   "maxLines": {
    "figma": "行数制限",
    "note": "省略（textTruncation）と1組で扱う。省略は行数制限とセットでしか成立しない（2026-08-19 ユーザー指摘）"
   },
   "textTruncation": {
-   "figma": "省略記号（…）"
+   "figma": "省略記号（…）",
+   "values": "DISABLED / ENDING"
   },
   "leadingTrim": {
-   "figma": "行間のトリム"
+   "figma": "行間のトリム",
+   "values": "CAP_HEIGHT / NONE"
   },
   "textWrapStyle": {
-   "figma": "折り返し方式"
+   "figma": "折り返し方式",
+   "values": "AUTO / BALANCE / PRETTY"
   },
   "textStyleId": {
    "figma": "テキストスタイル",
    "note": "スタイル名 → 参照トークンまで辿る。値の写しは作らない"
+  },
+  "listOptions": {
+   "figma": "文字区間の箇条書きの種類",
+   "source": "文字の区間の読み取り（getStyledTextSegments）"
+  },
+  "indentation": {
+   "figma": "文字区間の字下げ段（実寸は未検証）",
+   "source": "文字の区間の読み取り（getStyledTextSegments）"
+  },
+  "characters": {
+   "figma": "文字の中身"
+  },
+  "fontName": {
+   "figma": "書体と太さの名前（可変書体の軸の値も持つ）",
+   "note": "variationSettings は 2026-09-03（更新 138）に追加"
+  },
+  "fontSize": {
+   "figma": "文字の大きさ"
+  },
+  "fontWeight": {
+   "figma": "文字の太さ（数値）"
+  },
+  "lineHeight": {
+   "figma": "行の高さ"
+  },
+  "letterSpacing": {
+   "figma": "字間"
+  },
+  "paragraphSpacing": {
+   "figma": "段落の間隔"
+  },
+  "paragraphIndent": {
+   "figma": "段落の1行目の字下げ"
+  },
+  "listSpacing": {
+   "figma": "箇条書きの項目の間隔"
+  },
+  "textCase": {
+   "figma": "大文字・小文字の変換",
+   "values": "LOWER / ORIGINAL / SMALL_CAPS / SMALL_CAPS_FORCED / TITLE / UPPER"
+  },
+  "textDecoration": {
+   "figma": "下線・取り消し線",
+   "values": "NONE / STRIKETHROUGH / UNDERLINE"
+  },
+  "textDecorationStyle": {
+   "figma": "下線の種類",
+   "values": "DOTTED / SOLID / WAVY"
+  },
+  "textDecorationColor": {
+   "figma": "下線の色"
+  },
+  "textDecorationOffset": {
+   "figma": "下線の位置"
+  },
+  "textDecorationThickness": {
+   "figma": "下線の太さ"
+  },
+  "textDecorationSkipInk": {
+   "figma": "下線が文字を避けるか"
+  },
+  "hangingPunctuation": {
+   "figma": "約物を枠の外に出すか"
+  },
+  "hangingList": {
+   "figma": "箇条書きの印を枠の外に出すか"
+  },
+  "openTypeFeatures": {
+   "figma": "書体の機能（等幅の数字・字形の切り替えなど）"
+  },
+  "hyperlink": {
+   "figma": "リンク先"
+  },
+  "textPathStartData": {
+   "figma": "線に沿った文字の始まる位置"
   }
-  ,"listOptions": {"figma": "文字区間の箇条書きの種類"},
-  "indentation": {"figma": "文字区間の字下げ段（実寸は未検証）"}
  },
  "component": {
   "variantProperties": {
    "figma": "バリアント（Style=Accent、State=Hovered 等）",
-   "note": "変種ごとの使用トークンの特定に必須"
+   "note": "変種ごとの使用トークンの特定に必須。インスタンスでは廃止予定（公式の @deprecated）。インスタンスは componentProperties で読む"
   },
   "componentProperties": {
    "figma": "コンポーネントプロパティ"
+  },
+  "mainComponent": {
+   "figma": "もとの部品"
+  },
+  "componentPropertyDefinitions": {
+   "figma": "部品が持つプロパティの定義（種類は BOOLEAN / TEXT / INSTANCE_SWAP / VARIANT / SLOT）"
+  },
+  "componentPropertyReferences": {
+   "figma": "どの層がどのプロパティに結ばれているか"
+  },
+  "scaleFactor": {
+   "figma": "インスタンスの拡大率"
+  },
+  "isExposedInstance": {
+   "figma": "入れ子のプロパティを外に出しているか"
+  },
+  "description": {
+   "figma": "部品の説明"
   }
  },
  "stroke": {
@@ -152,7 +582,46 @@
    "figma": "角丸のなめらかさ（Squircle）"
   },
   "blendMode": {
-   "figma": "ブレンドモード"
+   "figma": "ブレンドモード",
+   "values": "COLOR / COLOR_BURN / COLOR_DODGE / DARKEN / DIFFERENCE / EXCLUSION / HARD_LIGHT / HUE / LIGHTEN / LINEAR_BURN / LINEAR_DODGE / LUMINOSITY / MULTIPLY / NORMAL / OVERLAY / PASS_THROUGH / SATURATION / SCREEN / SOFT_LIGHT"
+  },
+  "strokes": {
+   "figma": "線の塗り"
+  },
+  "strokeStyleId": {
+   "figma": "線の塗りのスタイル"
+  },
+  "topLeftRadius": {
+   "figma": "左上の角丸"
+  },
+  "topRightRadius": {
+   "figma": "右上の角丸"
+  },
+  "bottomLeftRadius": {
+   "figma": "左下の角丸"
+  },
+  "bottomRightRadius": {
+   "figma": "右下の角丸"
+  },
+  "dashPattern": {
+   "figma": "破線の刻み",
+   "note": "REST では strokeDashes"
+  },
+  "strokeCap": {
+   "figma": "線の端の形",
+   "note": "REST は値の名前が違う（LINE_ARROW / TRIANGLE_ARROW など）"
+  },
+  "strokeJoin": {
+   "figma": "線の角の形"
+  },
+  "strokeMiterLimit": {
+   "figma": "線の角をとがらせる上限"
+  },
+  "complexStrokeProperties": {
+   "figma": "ブラシなどの線の種類"
+  },
+  "variableWidthStrokeProperties": {
+   "figma": "太さが変わる線"
   }
  },
  "colorAndEffects": {
@@ -165,6 +634,87 @@
   },
   "effectStyleId": {
    "figma": "エフェクトスタイル"
+  },
+  "fills": {
+   "figma": "塗り（SOLID / GRADIENT_* / IMAGE / VIDEO / PATTERN / SHADER）",
+   "note": "公式の REST の資料には SHADER が無い（実物の応答は未検証）"
+  },
+  "effects": {
+   "figma": "影・ぼかし（DROP_SHADOW / INNER_SHADOW / LAYER_BLUR / BACKGROUND_BLUR / NOISE / TEXTURE / GLASS / SHADER）",
+   "note": "公式の REST の資料には GLASS と SHADER が無い（実物の応答は未検証）"
+  },
+  "opacity": {
+   "figma": "不透明度"
+  },
+  "visible": {
+   "figma": "表示しているか"
+  },
+  "explicitVariableModes": {
+   "figma": "この層で指定した変数のモード"
+  },
+  "resolvedVariableModes": {
+   "figma": "親から受けた分も含む、効いている変数のモード"
+  }
+ },
+ "shape": {
+  "booleanOperation": {
+   "figma": "図形の合わせ方",
+   "values": "EXCLUDE / INTERSECT / SUBTRACT / UNION"
+  },
+  "arcData": {
+   "figma": "円の欠け（円グラフ・輪の始まりと終わり・内側の半径）"
+  },
+  "pointCount": {
+   "figma": "多角形・星の頂点の数"
+  },
+  "innerRadius": {
+   "figma": "星の内側の半径"
+  },
+  "transformModifiers": {
+   "figma": "繰り返し・傾きなどの変形"
+  },
+  "transform3d": {
+   "figma": "立体の変形（ベータ）"
+  },
+  "transformOrigin": {
+   "figma": "変形の中心（ベータ）"
+  },
+  "scene3d": {
+   "figma": "立体の見え方（ベータ）"
+  },
+  "exportSettings": {
+   "figma": "書き出しの設定（倍率・形式）"
+  }
+ },
+ "prototypeAndMotion": {
+  "reactions": {
+   "figma": "押したときなどの動き・行き先"
+  },
+  "overlayPositionType": {
+   "figma": "重ねて出すときの位置",
+   "values": "BOTTOM_CENTER / BOTTOM_LEFT / BOTTOM_RIGHT / CENTER / MANUAL / TOP_CENTER / TOP_LEFT / TOP_RIGHT"
+  },
+  "overlayBackground": {
+   "figma": "重ねて出すときの背景"
+  },
+  "overlayBackgroundInteraction": {
+   "figma": "外側を押したら閉じるか",
+   "values": "CLOSE_ON_CLICK_OUTSIDE / NONE"
+  },
+  "animationStyles": {
+   "figma": "当てたアニメーションのスタイル"
+  },
+  "animations": {
+   "figma": "層の動き"
+  },
+  "manualKeyframeTracks": {
+   "figma": "手で打ったキーフレーム"
+  },
+  "timelines": {
+   "figma": "動きの時間軸"
+  },
+  "annotations": {
+   "figma": "デザイナーが付けた注釈"
   }
  }
 }

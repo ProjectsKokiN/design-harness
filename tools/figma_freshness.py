@@ -74,6 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import _figma_typings
 import figma_http  # 鍵を付ける通信は、ここだけが行う（#221）
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1168,8 +1169,12 @@ def self_test() -> int:
                     rc = vocab_check()
                 return rc, b3.getvalue()
 
-            full = {'$meta': {'reviewBy': '2099-01-01'},
+            official = {'$公式の型定義': {'properties': {**{n: '' for n in DIGEST_FIELDS}, 'layoutMode': 'NONE / GRID',
+                                                       'id': ''}},
+                        '$読まない': {'id': '骨組み'}}
+            full = {'$meta': {'reviewBy': '2099-01-01'}, **official,
                     'layout': {n: {'figma': 'x'} for n in DIGEST_FIELDS}}
+            full['layout']['layoutMode']['values'] = 'GRID / NONE'
             cases.append(('--vocab-check: 全部あれば 0', run_vc(full)[0] == 0))
             short = _js3.loads(_js3.dumps(full))
             short['layout'].pop(DIGEST_FIELDS[0])
@@ -1177,7 +1182,7 @@ def self_test() -> int:
             cases.append(('--vocab-check: **ハッシュにあって一覧に無いものを落とす**',
                           rc == 1 and DIGEST_FIELDS[0] in out))
             # api 欄で束ねている書き方も読む（padding → paddingLeft …）
-            bundled = {'$meta': {'reviewBy': '2099-01-01'},
+            bundled = {'$meta': {'reviewBy': '2099-01-01'}, **official,
                        'layout': {'padding': {'figma': 'x', 'api': ' / '.join(DIGEST_FIELDS)}}}
             cases.append(('--vocab-check: api 欄の束ねを読む', run_vc(bundled)[0] == 0))
             no_by = _js3.loads(_js3.dumps(full)); no_by['$meta'] = {}
@@ -1187,6 +1192,53 @@ def self_test() -> int:
             cases.append(('--vocab-check: **期限切れは落とす**', run_vc(old)[0] == 1))
             cases.append(('--vocab-check: 一覧が空なら 2（0件は見ていない）',
                           run_vc({'$meta': {'reviewBy': '2099-01-01'}})[0] == 2))
+
+            # ─── 公式の型定義との突き合わせ（2026-12-23）─────────────
+            def broken(edit):
+                x = _js3.loads(_js3.dumps(full))
+                edit(x)
+                return run_vc(x)
+            for label, word, edit in (
+                    ('公式にあって、どこにも無い物を名指しする', 'gridRowSpan',
+                     lambda x: x['$公式の型定義']['properties'].update(gridRowSpan='')),
+                    ('控えが無ければ落とす', '控え', lambda x: x.pop('$公式の型定義')),
+                    ('両方に置いた物を落とす', '両方', lambda x: x['$読まない'].update(itemSpacing='理由')),
+                    ('公式に無い「読まない」を落とす', 'oldName', lambda x: x['$読まない'].update(oldName='理由')),
+                    ('理由の無い「読まない」を落とす', '理由が無い', lambda x: x['$読まない'].update(id=' ')),
+                    ('公式に無いつづりを落とす', 'itemSpacin2', lambda x: x['layout'].update(itemSpacin2={'figma': 'x'})),
+                    ('古い値の一覧を落とす', '取りうる値', lambda x: x['layout']['layoutMode'].update(values='NONE'))):
+                rc, out = broken(edit)
+                cases.append((f'--vocab-check: **{label}**', rc == 1 and word in out))
+            cases.append(('--vocab-check: source のある別の読み方は通す',
+                          broken(lambda x: x['layout'].update(seg={'figma': 'x', 'source': '区間'}))[0] == 0))
+
+            # 型定義の読み方: 継ぐ先・別名・混在・廃止の注釈・メソッド・空の中身
+            nodes = ''.join(f'interface {n} extends Base {{}}\n' for n in _figma_typings.NODES[1:])
+            ts = ("interface Base {\n  readonly id: string\n  /** @deprecated 'OLD' */\n  layoutMode: 'NONE' | 'GRID'\n"
+                  "  wide:\n    | 'A_A'\n    | 'B'\n  move(x: number): void\n}\ntype Cap = 'ROUND' | 'NONE'\n"
+                  "interface FrameNode extends Base, Extra {\n  strokeCap: Cap | PluginAPI['mixed']\n  readonly type: 'FRAME'\n}\n"
+                  "interface Extra {}\n" + nodes)
+            want = {'id': [], 'layoutMode': ['GRID', 'NONE'], 'wide': ['A_A', 'B'], 'strokeCap': ['NONE', 'ROUND'], 'type': []}
+            cases.append(('型定義: プロパティと値を読む', _figma_typings.node_properties(ts) == want))
+            tf = Path(td) / 'plugin-api.d.ts'
+
+            def run_ty(text, write=False):
+                tf.write_text(text, encoding='utf-8')
+                b3 = _io3.StringIO()
+                with _cx3.redirect_stdout(b3), _cx3.redirect_stderr(b3):
+                    rc = typings_check(tf, write)
+                return rc, b3.getvalue()
+            base_doc = {**full, '$公式の型定義': {'properties': {k: ' / '.join(v) for k, v in want.items()}}}
+            run_vc(base_doc)
+            cases.append(('--typings: 控えと同じなら 0', run_ty(ts)[0] == 0))
+            rc, out = run_ty(ts.replace("'GRID'", "'GRID' | 'FLOW'").replace('  readonly id: string\n', '  gap: number\n'))
+            cases.append(('--typings: **増えた・消えた・値が変わった物を名指しする**',
+                          rc == 1 and all(w in out for w in ('増えた: gap', '消えた: id', '値が変わった: layoutMode'))))
+            cases.append(('--typings: ノードが見つからない型定義は 2（欠けたまま比べない）',
+                          run_ty(ts.replace('interface TextNode', 'interface TxtNode'))[0] == 2))
+            rc, _ = run_ty(ts.replace("'GRID'", "'FLOW'"), write=True)
+            cases.append(('--typings --write-official: 控えを新しくする',
+                          rc == 0 and run_ty(ts.replace("'GRID'", "'FLOW'"))[0] == 0))
             vf.unlink()
             cases.append(('--vocab-check: 一覧が無ければ 2', vocab_check() == 2))
         finally:
@@ -1866,10 +1918,77 @@ def vocab_names(doc):
         if k.startswith('$') or not isinstance(v, dict):
             continue
         for name, body in v.items():
+            if not isinstance(body, dict):   # 分類の説明（note）。プロパティではない
+                continue
             out.add(name)
-            if isinstance(body, dict) and body.get('api'):
+            if body.get('api'):
                 out |= set(re.findall(r'[A-Za-z][A-Za-z0-9]*', str(body['api'])))
     return out
+
+
+def official_problems(doc, names) -> list:
+    """**一覧を、Figma の公式の型定義の控えと突き合わせる**（2026-12-23）。問題の文の一覧を返す。
+
+    ハッシュの項目との突き合わせだけでは、**どちらにも無いプロパティは見えません。**実測で作った一覧には、
+    案件が使っていない物（グリッドの配置・文字の飾り など）が載らず、「読めていない」の数にも入って
+    いませんでした。公式の一覧にある物は、**読むべき一覧か「$読まない」（理由つき）のどちらかに必ず置きます。**
+    """
+    official = (doc.get('$公式の型定義') or {}).get('properties')
+    if not isinstance(official, dict) or not official:
+        return ['公式の型定義の控え（$公式の型定義 の properties）がありません。'
+                '**一覧に穴が無いかを確かめられません**']
+    skip = {k: v for k, v in (doc.get('$読まない') or {}).items() if not k.startswith('$')}
+    out = []
+
+    def say(names_, text):
+        if names_:
+            out.append(f'{text}: ' + ' / '.join(sorted(names_)))
+    say(set(official) - names - set(skip), '**公式の型定義にあるのに、一覧にも「$読まない」にも無い**プロパティ')
+    say(names & set(skip), '一覧と「$読まない」の両方にあるプロパティ（どちらかにしてください）')
+    say(set(skip) - set(official), '「$読まない」にあるのに、公式の型定義に無いプロパティ（消えたか、つづりの違い）')
+    say({k for k, v in skip.items() if not str(v or '').strip()}, '「$読まない」に理由が無いプロパティ')
+    unknown, values = set(), []
+    for group, body in doc.items():
+        if group.startswith('$') or not isinstance(body, dict):
+            continue
+        for k, b in body.items():
+            if not isinstance(b, dict):
+                continue
+            if k not in official and not b.get('api') and not b.get('source'):
+                unknown.add(k)
+            have = {x.strip() for x in str(b.get('values') or '').split('/')} - {''}
+            want = {x.strip() for x in str(official.get(k) or '').split('/')} - {''}
+            if want and have != want:
+                values.append(f'{k}（公式: {" / ".join(sorted(want))}）')
+    say(unknown, '公式の型定義に無いプロパティ（消えたか、つづりの違い。別の読み方なら source に書く）')
+    say(values, '取りうる値が公式の型定義と違うプロパティ')
+    return out
+
+
+def typings_check(path, write=False) -> int:
+    """取ってきた公式の型定義と、一覧に入っている控えを比べる（外への通信はしない）。"""
+    try:
+        doc = json.loads(VOCAB.read_text(encoding='utf-8'))
+        now = {k: ' / '.join(v) for k, v in
+               _figma_typings.node_properties(Path(path).read_text(encoding='utf-8')).items()}
+    except (OSError, ValueError) as e:       # 壊れた JSON・読めない型定義も ValueError
+        print(f'公式の型定義と比べられません: {e}', file=sys.stderr)
+        return 2
+    kept = (doc.get('$公式の型定義') or {}).get('properties') or {}
+    diff = ([f'増えた: {k}' + (f'（{now[k]}）' if now[k] else '') for k in sorted(set(now) - set(kept))]
+            + [f'消えた: {k}' for k in sorted(set(kept) - set(now))]
+            + [f'値が変わった: {k}（{kept[k]} → {now[k]}）' for k in sorted(set(now) & set(kept)) if now[k] != kept[k]])
+    print(f'公式の型定義のプロパティ: {len(now)} 個 / 控え {len(kept)} 個 / 違い {len(diff)} 件')
+    for d in diff:
+        print(f'  - {d}')
+    if diff and write:
+        doc.setdefault('$公式の型定義', {}).update(
+            {'取った日': __import__('datetime').date.today().isoformat(),
+             'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest(), 'properties': now})
+        VOCAB.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        print('  控えを新しくしました（version は手で書いてください）。--vocab-check が、振り分けの要る物を言います。')
+        return 0
+    return 1 if diff else 0
 
 
 def vocab_check() -> int:
@@ -1912,6 +2031,7 @@ def vocab_check() -> int:
                         + ' / '.join(only_digest)
                         + '\n    一覧が分母なので、ここに無いものは'
                           '「読めていない」の数にも入りません')
+    problems += official_problems(doc, names)
     print(f'プロパティの一覧: {len(names)} 個 / ハッシュの項目 {len(DIGEST_FIELDS)} 個'
           f'（棚卸しの期限 {by or "なし"}）')
     if problems:
@@ -1919,7 +2039,7 @@ def vocab_check() -> int:
         for m in problems:
             print(f'  - {m}', file=sys.stderr)
         return 1
-    print('  OK: ハッシュの項目はすべて一覧にあります。')
+    print('  OK: ハッシュの項目と、公式の型定義のプロパティは、すべて一覧か「$読まない」にあります。')
     return 0
 
 
@@ -2039,6 +2159,12 @@ def _check() -> int:
         with figma_http.closed_network():   # にせの鍵が、環境のプロキシへ向かわないように
             return self_test()
     if '--vocab-check' in sys.argv:
+        if '--typings' in sys.argv:
+            i = sys.argv.index('--typings') + 1
+            if i >= len(sys.argv):
+                print('--typings に、取ってきた plugin-api.d.ts の場所を渡してください', file=sys.stderr)
+                return 2
+            return typings_check(sys.argv[i], write='--write-official' in sys.argv)
         return vocab_check()
     if '--has-token' in sys.argv:
         return has_token()
