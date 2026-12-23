@@ -212,9 +212,11 @@ def main(argv=None):
         return 2
     try:
         variables = json.loads(a.variables.read_text(encoding="utf-8"))
+        if not isinstance(variables, dict) or not isinstance(variables.get("collections"), dict):
+            raise ValueError("Variables の collections が、名前で引く形（export_variables.js の形）ではありません")
         cols = collection_modes(variables)
         docs = [json.loads(p.read_text(encoding="utf-8")) for p in a.frames]
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(f"書き出しが読めません: {e}", file=sys.stderr)
         return 2
     if not cols:
@@ -315,6 +317,7 @@ def self_test():
             with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
                 return main(["--frames", str(fr), "--variables", str(vr), "--defaults", str(rec), *more]), out.getvalue()
         ck(go(variables("Mobile"))[0] == 2, "控えが無いのに 2 でない")
+        ck(go({"collections": [{"name": "Gap", "modes": ["Mobile"]}]})[0] == 2, "コレクションがリストの古い書き出しで 2 でない")
         ck(go(variables("Mobile"), "--update")[0] == 0
            and json.loads(rec.read_text(encoding="utf-8"))["collections"]["Gap"] == {"既定": "Mobile", "ID": "1:1", "明示していない画面": 1},
            "既定のモードと、明示していない画面の数が控えに残らない")
