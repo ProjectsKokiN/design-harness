@@ -1233,6 +1233,7 @@ def self_test():
     keep_env = os.environ.get("FIGMA_TOKEN"), os.environ.get("FIGMA_API_TOKEN")
     os.environ.pop("FIGMA_API_TOKEN", None)
     try:
+        ck(figma_http.network_is_closed(), "自己試験のあいだ、外への通信が塞がっていない")
         # **この節のあいだ、先をにせのサーバー（127.0.0.1）に向けたままにします。**
         # 守りが壊れていても（get が自分で通信するようになっても）、にせの値が本物の Figma へ届かないようにするためです
         ck(API == "https://api.figma.com/v1", f"読む先が Figma の API でない: {API}")
@@ -1281,7 +1282,7 @@ def self_test():
         ck(not hits, f"鍵の値がおかしいのに通信した: {hits}")
 
         # 4) 部品の失敗（転送の拒否・HTTP エラー・時間切れ など）は、どれも RuntimeError で受ける
-        for kind in ("redirect", "http", "timeout", "network", "body", "request", "unexpected"):
+        for kind in ("redirect", "http", "timeout", "network", "broken", "body", "request", "unexpected"):
             def boom(url, tok, timeout, kind=kind):
                 raise figma_http.FigmaHttpError(kind, f"にせの失敗（{kind}）")
             figma_http.fetch_json = boom
@@ -1322,7 +1323,8 @@ def main(argv=None):
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
-        return self_test()
+        with figma_http.closed_network():   # にせの鍵が、環境のプロキシへ向かわないように
+            return self_test()
     if a.compare_hashes:
         try:
             bad, total = compare_hashes(*a.compare_hashes)

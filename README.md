@@ -91,6 +91,7 @@
 | `tools/token_query.py` | 値からトークン名の逆引き |
 | `vocab/_vocab.json` | status / blockedBy / origin の語彙の正本 |
 | `attack/engine_attack_test.py` | エンジンの妨害テスト（全機能に「落ちるケース」を持つ） |
+| `attack/figma_http_break_test.py` | **Figma の鍵の守りを1つずつ壊し、self-test が落ちることを見る**（#221）。壊し方の一覧を持つ。写しで行い、外への通信は塞ぐ。守りを変えたら、壊し方も足す |
 | `attack/verify_template_test.py` | **統合検査の元ファイルを、道具を全部作り物にした案件で丸ごと回す**（2026-09-28）。段の判定・「これから直す段」の要約・出口を見る。それまで回す試験が無く、#139 の取り込みで 3 つ抜けていた（quick の出口で要約が出ない・名前の一部で予告扱い・合う段の無い予告を黙る） |
 | `tools/figma_freshness.py --vocab-check` | **読むべきプロパティの一覧（分母）に穴が無いか**（#86。ハッシュの項目と突き合わせ、棚卸しの期限も見る。分母に穴があると「読めていない0件」が嘘になる） |
 | `tools/machine_scope.py --check-paths` | **担当の宣言が実体を指しているか**（#80。改名でずれると静かに担当なしになる。これから作るものは `$これから作る` に理由つきで） |
@@ -326,9 +327,21 @@ git -C design/harness pull origin main
 | 通信の直前の確認 | `https`・`api.figma.com`・`/v1/` の下・読み取り（GET）だけ |
 | 転送の拒否 | 301・302・303・307・308 を全部拒否する。同じホストへの転送も追わない |
 | 例外の受け方 | 失敗は `FigmaHttpError` にまとめ、種類と HTTP の番号だけを言う。元の例外の文・応答の本文は出さない |
+| 次にすることの言い分け | 途中で切れた応答・429・500 番台は、使う人が直せない失敗（`FigmaHttpError.later`）。鮮度の道具は「時間を置いて回し直してください」と言う（終了コードは 2 のまま） |
+| 自己試験のあいだの通信 | `closed_network()` が、127.0.0.1 のほかへの通信を塞ぐ。守りが壊れていても、にせの鍵が環境のプロキシや本物の Figma へ向かわない |
 
 **道具を足すときは、自分で通信を始めないでください。** `python3 tools/figma_http.py --check-callers` が、
-`tools/`・`engine/`・`shims/` の中の `urlopen`・`http.client`・鍵のヘッダーの直書きを落とします（CI の段）。
+`tools/`・`engine/`・`shims/` の直下の `.py` にある `urlopen`・`http.client`・鍵のヘッダーの直書きを落とします（CI の段）。
+
+**拾うのは、うっかり素直に書いた通信だけです。「0 件＝ほかに通信が無い」ではありません。** 拾えないもの:
+
+- 見ない場所: 上の3つの下のフォルダ・`attack/`・`exporters/`・`ci/`・`fingerprint/`・案件の側の道具・`.mjs`・`.sh`
+- `"X-Figma-Token: …"` のように値まで続けた文字列（curl の `-H`・f 文字列）と、`Authorization: Bearer`
+- `subprocess`・`os.system` で呼ぶ curl、`urlretrieve`、`socket` と `ssl`
+- `figma_http.py` の守りを外す書き方（`_policy` を位置引数や `**kw` で渡す・`check_request` の差し替え・`_opener` の直使い）
+
+逆に、Figma と関係ない `urlopen` なども落とします。見逃してもらう印はありません。
+
 読む先を足すときは `python3 tools/figma_http.py --check-url <URL>` で、許可されるかを先に確かめられます。
 
 **いまの方式は個人アクセストークンだけです。** OAuth の読み取りは main にありません。

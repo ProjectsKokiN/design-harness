@@ -37,13 +37,31 @@
 
 - **許可した先そのものが鍵を漏らすこと**（Figma の側の問題）
 - プロキシ（環境変数 `https_proxy`）の先。https は中身を見られませんが、プロキシの設定は見ていません
-- `--check-callers` は Python の構文で見ます。文字列を組み立てて呼ぶ書き方・Python 以外の道具は見ません
-- 確かめた方法: --self-test（転送・異常な鍵・HTTP エラー・壊れた応答・時間切れで、鍵が出ないこと）
+- 待ち時間の上限は、**1 回の受信ごと**です。少しずつ返し続ける相手には、上限が効きません
+- 確かめた方法: --self-test（転送・異常な鍵・HTTP エラー・壊れた応答・時間切れで、鍵が出ないこと）と、
+  `attack/figma_http_break_test.py`（守りを1つずつ壊して、self-test が落ちること）
+
+### `--check-callers` が拾えない書き方
+
+**うっかり素直に書いた通信を落とす検査です。「0 件＝ほかに通信が無い」ではありません。**
+
+- **見る場所は `tools/`・`engine/`・`shims/` の直下の `.py` だけ**です。その下のフォルダ・`attack/`・`exporters/`・
+  `ci/`・`fingerprint/`・案件の側の道具・`.mjs`・`.sh`・拡張子の無い道具は見ません
+- 鍵のヘッダー名は、文字列が**名前だけのとき**に拾います。`"X-Figma-Token: …"` のように値まで続けた文字列
+  （curl の `-H`・f 文字列）は拾いません。`Authorization: Bearer`（OAuth の形）も見ません
+- `subprocess`・`os.system` で呼ぶ curl、`urlretrieve`、`socket` と `ssl` の直使い
+- この道具の守りを外す書き方: `_policy` を位置引数や `**kw` で渡す・`check_request` を差し替える・`_opener` を直に使う
+- 名前を文字列から組み立てる書き方（`getattr`・`__import__` など）
+
+逆に、**鍵と関係ない通信も落とします**（Figma でない先への `urlopen`・`urlopen` という名前の変数・にせのサーバーが
+受け取る側のヘッダー名・自前の引数 `_policy`）。見逃してもらう印はありません。要るときは、この道具の側を直してください。
 """
 import argparse
 import ast
+import contextlib
 import http.client
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -73,13 +91,22 @@ class FigmaHttpError(RuntimeError):
     """鍵を付けた読み取りを止めた・失敗した。
 
     **文に、鍵の値・鍵の長さ・元の例外の文・応答の本文を入れません。**
-    `kind` は token / refused / redirect / http / timeout / network / body / request / unexpected。
+    `kind` は token / refused / redirect / http / timeout / network / broken / body / request / unexpected。
     """
 
     def __init__(self, kind, message, status=None):
         super().__init__(message)
         self.kind = kind
         self.status = status
+
+    @property
+    def later(self):
+        """時間を置いて回し直せば通りうるか。**使う人が直せる物が無い失敗**です。
+
+        回線（timeout・network）・通信の途中の失敗（broken）・回数の制限（429）・Figma の側の障害（500 番台）。
+        """
+        return self.kind in ("timeout", "network", "broken") or (
+            self.kind == "http" and self.status is not None and (self.status == 429 or 500 <= self.status <= 599))
 
 
 class Policy:
@@ -168,14 +195,16 @@ def fetch_json(url, token, timeout, method="GET", _policy=PRODUCTION):
         with _opener(_policy).open(req, timeout=timeout) as r:
             if r.geturl() != url:
                 raise FigmaHttpError("redirect", "応答が、頼んだ先と違う場所から返りました。読みません")
-            return json.load(r)
+            body = r.read()
+        try:
+            return json.loads(body)
+        except ValueError:      # JSON でない・文字コードが違う（UnicodeDecodeError も ValueError の子）
+            raise FigmaHttpError("body", "Figma の応答が JSON として読めません（本文は表示しません）") from None
     except FigmaHttpError:
         raise
     except urllib.error.HTTPError as e:
         e.close()
         raise FigmaHttpError("http", f"Figma の応答 {e.code}", status=e.code) from None
-    except json.JSONDecodeError:
-        raise FigmaHttpError("body", "Figma の応答が JSON として読めません（本文は表示しません）") from None
     except TimeoutError:
         raise FigmaHttpError("timeout", f"Figma の応答が {timeout} 秒で返りませんでした") from None
     except urllib.error.URLError as e:
@@ -184,11 +213,45 @@ def fetch_json(url, token, timeout, method="GET", _policy=PRODUCTION):
         raise FigmaHttpError("network", f"Figma に繋がりません（種類: {type(e.reason).__name__}）") from None
     except OSError as e:
         raise FigmaHttpError("network", f"Figma に繋がりません（種類: {type(e).__name__}）") from None
-    except (ValueError, http.client.HTTPException) as e:
+    except (ValueError, http.client.InvalidURL) as e:
         # 鍵の値や URL が通信の部品に弾かれた形。**元の文には値が入るので出さない**
         raise FigmaHttpError("request", f"要求を組み立てられません（種類: {type(e).__name__}）") from None
+    except http.client.HTTPException as e:
+        # 応答が途中で切れた（IncompleteRead）・応答の行が壊れている（BadStatusLine）など。**元の文には応答が入る**
+        raise FigmaHttpError("broken", f"Figma の応答が途中で切れたか、壊れています（種類: {type(e).__name__}）") from None
     except Exception as e:   # noqa: BLE001  思わぬ例外の文も、表に出さない
         raise FigmaHttpError("unexpected", f"読み取りに失敗しました（種類: {type(e).__name__}）") from None
+
+
+#: 自己試験のあいだ、外への通信を向ける先（誰も聞いていない 127.0.0.1）
+DEAD_PROXY = "http://127.0.0.1:9"
+
+
+@contextlib.contextmanager
+def closed_network():
+    """自己試験のあいだ、**127.0.0.1 のほかへの通信を塞ぐ**。終わったら環境変数を元へ戻します。
+
+    先の確かめを壊した版で自己試験を回すと、にせの鍵を付けた 127.0.0.1 あての要求が、環境の http プロキシへ
+    平文で向かいました（2026-12-23 の監査）。環境のプロキシを外し、外への要求は誰も聞いていない所へ向けます。
+    守りが壊れていて本物の Figma へ読みに行っても、ここで止まります。**プロキシの設定を見る通信にだけ効きます。**
+    """
+    keep = {k: v for k, v in os.environ.items() if k.lower().endswith("_proxy")}
+    try:
+        for k in keep:
+            del os.environ[k]
+        os.environ.update(http_proxy=DEAD_PROXY, https_proxy=DEAD_PROXY, no_proxy="127.0.0.1")
+        yield
+    finally:
+        for k in [k for k in os.environ if k.lower().endswith("_proxy")]:
+            del os.environ[k]
+        os.environ.update(keep)
+
+
+def network_is_closed():
+    """いま `closed_network()` の中か（各道具の自己試験が、入口で確かめる）。"""
+    p = urllib.request.getproxies()
+    return (p.get("http") == p.get("https") == DEAD_PROXY and bool(urllib.request.proxy_bypass("127.0.0.1"))
+            and not urllib.request.proxy_bypass("api.figma.com"))
 
 
 def check_callers(root):
@@ -258,16 +321,39 @@ def main(argv=None):
 
 
 def self_test():
+    """呼び出し元のプロキシの設定を1つ作ってから回し、**使わないこと・元へ戻すこと**も見る。"""
+    outside = {"http_proxy": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1", "no_proxy": "example.invalid"}
+    keep = {k: v for k, v in os.environ.items() if k.lower().endswith("_proxy")}
+    try:
+        for k in keep:
+            del os.environ[k]
+        os.environ.update(outside)
+        with closed_network():
+            rc = _self_test_body()
+        after = {k: v for k, v in os.environ.items() if k.lower().endswith("_proxy")}
+        # Windows は環境変数の名前を大文字にそろえるので、名前は大文字小文字を区別せずに比べる
+        if {k.lower(): v for k, v in after.items()} != {k.lower(): v for k, v in outside.items()}:
+            print(f"self-test NG: 自己試験のあと、プロキシの環境変数が元へ戻っていない: {sorted(after)}")
+            rc = 1
+    finally:
+        for k in [k for k in os.environ if k.lower().endswith("_proxy")]:
+            del os.environ[k]
+        os.environ.update(keep)
+    print("self-test: " + ("NG" if rc else "OK"))
+    return rc
+
+
+def _self_test_body():
     """**にせのサーバー（127.0.0.1）と、にせの値だけ**で確かめる。本物の鍵・本物の Figma には触りません。
 
     **通信する場合は、どれも 127.0.0.1 に向けています。**守りが壊れていても、届くのはにせのサーバーまでです
     （本番の先 `https://api.figma.com/…` を使うのは、通信しない `check_request` の場合だけ）。
     """
-    import contextlib
     import io
     import tempfile
     import threading
     import time
+    import traceback
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     FAKE = "FAKE-TOKEN-not-real-0001"      # にせの値。本物の鍵の形にしていません
@@ -292,6 +378,9 @@ def self_test():
         except Exception as e:   # noqa: BLE001  ここへ来たら、受け方が狭い
             return False, f"そのまま上がった: {type(e).__name__}"
         return False, "止まらなかった"
+
+    # ── 0. 自己試験のあいだ、外への通信が塞がっている ─────────────────────────
+    ck(network_is_closed(), f"外への通信が塞がっていない: {urllib.request.getproxies()}")
 
     # ── 1. 鍵の値 ─────────────────────────────────────────────────────────
     try:
@@ -321,8 +410,12 @@ def self_test():
             ("http", "http://api.figma.com/v1/files/K"), ("別のホスト", "https://evil.example/v1/files/K"),
             ("頭が同じ別のホスト", "https://api.figma.com.evil.example/v1/files/K"),
             ("尻が同じ別のホスト", "https://evilapi.figma.com/v1/files/K"),
-            ("@ の前に本物の名前", "https://api.figma.com@evil.example/v1/files/K"),
-            ("利用者名つき", "https://user:pw@api.figma.com/v1/files/K"), ("別のポート", "https://api.figma.com:8443/v1/files/K"),
+            # 同じ figma.com の兄弟も、鍵を付けてよい先ではない（許可したのは REST API のホストだけ）
+            ("兄弟のホスト（www）", "https://www.figma.com/v1/files/K"), ("親のドメイン", "https://figma.com/v1/files/K"),
+            ("下のホスト", "https://x.api.figma.com/v1/files/K"),
+            # `@` は分けて書く（続けて書くと、privacy_check がメールアドレスと読んで落とす。値は作り物）
+            ("@ の前に本物の名前", "https://api.figma.com" + "@" + "evil.example/v1/files/K"),
+            ("利用者名つき", "https://user:pw" + "@" + "api.figma.com/v1/files/K"), ("別のポート", "https://api.figma.com:8443/v1/files/K"),
             ("読めないポート", "https://api.figma.com:abc/v1/files/K"), ("/v1/ の外", "https://api.figma.com/v2/files/K"),
             ("上へ戻るパス", "https://api.figma.com/v1/../admin"), ("% で隠したパス", "https://api.figma.com/v1/%2e%2e/admin"),
             ("file", "file:///etc/hosts"), ("ftp", "ftp://api.figma.com/v1/files/K"), ("スキーム無し", "//api.figma.com/v1/files/K"),
@@ -345,12 +438,17 @@ def self_test():
 
             def do_GET(self):
                 seen.append((name, self.path, self.headers.get(HEADER) == FAKE))
+                if self.path.startswith("/v1/badline"):       # HTTP でない応答の行。鍵を書き返す
+                    self.wfile.write(f"GARBAGE {FAKE}\r\n\r\n".encode("utf-8"))
+                    self.close_connection = True
+                    return
                 code, headers, body = behave(self.path)
                 try:
                     self.send_response(code)
                     for k, v in headers.items():
                         self.send_header(k, v)
-                    self.send_header("Content-Length", str(len(body)))
+                    # 「途中で切れる」は、長さを多めに言ってから閉じる
+                    self.send_header("Content-Length", str(len(body) + (99 if self.path.startswith("/v1/cut") else 0)))
                     self.end_headers()
                     self.wfile.write(body)
                 except OSError:
@@ -366,7 +464,7 @@ def self_test():
     target = {"code": 302, "to": None}
 
     def front_behave(path):
-        if path.startswith("/v1/ok"):
+        if path.startswith(("/v1/ok", "/v1/cut")):
             return 200, {}, good_body
         if path.startswith("/v1/redirect"):
             return target["code"], {"Location": target["to"]}, b""
@@ -374,6 +472,8 @@ def self_test():
             return int(path.rsplit("/", 1)[1]), {}, ("error: token=" + FAKE).encode("utf-8")
         if path.startswith("/v1/broken"):
             return 200, {}, ("{not json " + FAKE).encode("utf-8")
+        if path.startswith("/v1/notutf8"):
+            return 200, {}, b"\xff\xfe" + FAKE.encode("utf-8") + b"\xff"
         if path.startswith("/v1/slow"):
             time.sleep(1.5)
             return 200, {}, good_body
@@ -413,6 +513,15 @@ def self_test():
         ck(hit, f"壊れた応答を body として止めない（{text}）")
         ck(FAKE not in text, "**壊れた応答の文に、本文（鍵）が出た**")
 
+        hit, text = refused(lambda: fetch_json(base + "/v1/notutf8", FAKE, 5, _policy=test), "body")
+        ck(hit and FAKE not in text, f"文字コードの違う応答を body として止めない・本文が出た（{text}）")
+
+        # 3-4b. 途中で切れた応答・応答の行が壊れている: **要求のせいにしない**（通信の途中の失敗）
+        for path in ("/v1/cut", "/v1/badline"):
+            hit, text = refused(lambda p=path: fetch_json(base + p, FAKE, 5, _policy=test), "broken")
+            ck(hit and "要求を組み立てられません" not in text and FAKE not in text,
+               f"壊れた通信（{path}）を broken として止めない・本文が出た（{text}）")
+
         # 3-5. 時間切れと、繋がらない先
         hit, text = refused(lambda: fetch_json(base + "/v1/slow", FAKE, 0.3, _policy=test), "timeout")
         ck(hit and "0.3" in text, f"返らない応答を時間切れにしない（{text}）")
@@ -451,6 +560,84 @@ def self_test():
                    f"**通信の部品が弾いた鍵（{label}）の値・長さ・位置が、文に出た**")
         finally:
             g["check_token"] = keep
+
+        # 3-8. どの種類の例外でも、文にもトレースバックにも元の文を出さない。**元の文に鍵を入れて見る**
+        class Reply:
+            def __init__(self, url):
+                self.url = url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def geturl(self):
+                return self.url
+
+            def read(self):
+                return good_body
+
+        def opens(result):
+            class O:
+                def open(self, req, timeout=None):
+                    if isinstance(result, BaseException):
+                        raise result
+                    return result
+            return lambda policy: O()
+
+        url = base + "/v1/ok"
+        HTTPError, URLError = urllib.error.HTTPError, urllib.error.URLError
+        keep = g["_opener"]
+        try:
+            for exc, kind in ((HTTPError(url, 403, FAKE, {}, io.BytesIO(FAKE.encode("utf-8"))), "http"),
+                              (TimeoutError(FAKE), "timeout"), (URLError(TimeoutError(FAKE)), "timeout"),
+                              (URLError(OSError(FAKE)), "network"), (URLError(FAKE), "network"),
+                              (ConnectionResetError(FAKE), "network"), (http.client.RemoteDisconnected(FAKE), "network"),
+                              (http.client.IncompleteRead(FAKE.encode("utf-8")), "broken"),
+                              (http.client.BadStatusLine(FAKE), "broken"), (http.client.LineTooLong(FAKE), "broken"),
+                              (http.client.InvalidURL(FAKE), "request"), (ValueError(FAKE), "request"),
+                              (RuntimeError(FAKE), "unexpected")):
+                name = f"{type(exc).__name__}→{kind}"
+                g["_opener"] = opens(exc)
+                try:
+                    fetch_json(url, FAKE, 5, _policy=test)
+                    ck(False, f"例外（{name}）が起きたのに、読めたことになった")
+                except FigmaHttpError as e:
+                    ck(e.kind == kind, f"例外（{name}）の種類が違う: {e.kind}（{e}）")
+                    ck(clean(str(e)), f"**例外（{name}）の文に、元の例外の文（鍵）が出た**")
+                    ck(FAKE not in "".join(traceback.format_exception(type(e), e, e.__traceback__)),
+                       f"**例外（{name}）のトレースバックに、元の例外の文（鍵）が並んだ**")
+                except Exception as e:   # noqa: BLE001
+                    ck(False, f"例外（{name}）がそのまま上がった（{type(e).__name__}）")
+
+            # 3-9. 応答の場所が頼んだ先と違うときは読まない（転送の拒否をすり抜けたときの、2段目の守り）
+            g["_opener"] = opens(Reply(url))
+            try:
+                ck(fetch_json(url, FAKE, 5, _policy=test) == json.loads(good_body), "同じ場所から返った応答が読めない")
+            except FigmaHttpError as e:
+                ck(False, f"同じ場所から返った応答を止めた（{e}）")
+            g["_opener"] = opens(Reply(away + "/v1/ok"))
+            hit, text = refused(lambda: fetch_json(url, FAKE, 5, _policy=test), "redirect")
+            ck(hit and clean(text), f"頼んだ先と違う場所の応答を読んだ（{text}）")
+        finally:
+            g["_opener"] = keep
+
+        # 3-10. プロキシ: **本番の決まりは環境の設定のまま**（会社の回線などで要る）。自己試験の決まりは使わない
+        def proxies(policy):
+            return [h.proxies for h in _opener(policy).handlers if isinstance(h, urllib.request.ProxyHandler)]
+        ck([p.get("https") for p in proxies(PRODUCTION)] == [DEAD_PROXY],
+           f"本番の決まりが、環境のプロキシの設定を使わない: {proxies(PRODUCTION)}")
+        ck(proxies(test) == [], f"自己試験の決まりが、環境のプロキシを使う: {proxies(test)}")
+
+        # 3-11. 時間を置けば通りうる失敗か（呼び出し元が文を選ぶのに使う）
+        for kind, status, want in (("timeout", None, True), ("network", None, True), ("broken", None, True),
+                                   ("http", 429, True), ("http", 500, True), ("http", 503, True), ("http", 599, True),
+                                   ("http", 403, False), ("http", 404, False), ("http", 428, False), ("http", 499, False),
+                                   ("http", 600, False), ("http", None, False), ("token", None, False),
+                                   ("refused", None, False), ("redirect", 302, False), ("body", None, False),
+                                   ("request", None, False), ("unexpected", None, False)):
+            ck(FigmaHttpError(kind, "x", status=status).later is want, f"later が違う: {kind} {status} → {not want}")
     finally:
         front.shutdown()
         front.server_close()
@@ -500,7 +687,6 @@ def self_test():
         (root / "shims" / "broken.py").write_text("def (\n", encoding="utf-8")
         ck(run(["--check-callers", "--root", str(root)])[0] == 1, "--check-callers: 読めない道具を通した")
 
-    print("self-test: " + ("OK" if ok else "NG"))
     return 0 if ok else 1
 
 

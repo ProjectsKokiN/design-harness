@@ -101,6 +101,11 @@ jobs:
       - name: Figma の鍵を付ける通信が、決まった道具の外に無いか
         run: python3 tools/figma_http.py --check-callers
 
+      # 鍵の守りは例外・文の中身・許可する先の表で出来ていて、変異試験（帰り道だけを潰す）には映らない。
+      # 1つずつ壊して self-test が落ちることを見る（写しで行う。外への通信は塞ぐ）
+      - name: 鍵の守りを壊したら、自己試験が落ちるか
+        run: python3 attack/figma_http_break_test.py
+
       - name: 移植性（Windows でだけ落ちる書き方）
         run: python3 tools/portable_check.py --root tools build
 

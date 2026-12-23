@@ -40,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 import export_frames_rest as rest
+import figma_http  # 自己試験のあいだ、外への通信を塞ぐ（#221）
 
 #: `--previous` から引き継ぐ `$meta` の欄。**照合の結果は引き継がない**（取り直したら古くなる）
 CARRY = ("restDigests", "bodyHash", "既知の差")
@@ -268,6 +269,7 @@ def self_test():
     import contextlib
     import io
     FAKE = "FAKE-TOKEN-not-real-0004"
+    ck(figma_http.network_is_closed(), "自己試験のあいだ、外への通信が塞がっていない")
     keep_env = os.environ.get("FIGMA_TOKEN"), os.environ.get("FIGMA_API_TOKEN")
     os.environ.pop("FIGMA_API_TOKEN", None)
     # 先を、誰も聞いていない 127.0.0.1 に向ける（守りが壊れていても、にせの値が本物の Figma へ届かないように）
@@ -306,7 +308,8 @@ def main(argv=None):
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
-        return self_test()
+        with figma_http.closed_network():   # にせの鍵が、環境のプロキシへ向かわないように
+            return self_test()
     if not (a.file and a.page and a.out):
         print("--file・--page・--out が要ります", file=sys.stderr)
         return 2

@@ -155,6 +155,10 @@ def get(url: str) -> dict:
             print(f'Figma に繋がりません: {e}', file=sys.stderr)
             print('  **鮮度を確かめられませんでした。**回線が戻ってから回し直してください。',
                   file=sys.stderr)
+        elif e.later:   # 途中で切れた応答・回数の制限（429）・Figma の側の障害（500 番台）
+            print(f'Figma を読めませんでした: {e}', file=sys.stderr)
+            print('  **鮮度を確かめられませんでした。**設定の間違いではありません。時間を置いて回し直してください。',
+                  file=sys.stderr)
         else:
             print(f'Figma を読めませんでした: {e}', file=sys.stderr)
             print('  **鮮度を確かめられませんでした。**回線の問題ではありません。上の理由を直してください。',
@@ -1680,6 +1684,7 @@ def self_test() -> int:
     # **この節の先は、どれもにせのサーバー（127.0.0.1）です。**守りが壊れていても
     # （get が自分で通信するようになっても）、にせの値が本物の Figma へ届かないようにするためです
     local = f'http://127.0.0.1:{srv.server_port}/v1/files/K'
+    cases.append(('自己試験のあいだ、外への通信が塞がっている', figma_http.network_is_closed()))
     try:
         # 1) 通信は部品に渡す（先・鍵・待ち時間の上限）。自分では通信しない
         calls = []
@@ -1708,14 +1713,22 @@ def self_test() -> int:
 
         # 4) 部品の失敗は、どれも 2（確かめられなかった）で受ける
         os.environ['FIGMA_TOKEN'] = FAKE
-        for kind, word in (('redirect', '読めませんでした'), ('http', '読めませんでした'), ('body', '読めませんでした'),
-                           ('request', '読めませんでした'), ('unexpected', '読めませんでした'),
-                           ('timeout', '繋がりません'), ('network', '繋がりません')):
-            def boom(url, tok, timeout, kind=kind):
-                raise figma_http.FigmaHttpError(kind, f'にせの失敗（{kind}）')
+        # 次にすることの文は3通り。**直せない物（回数の制限・Figma の側の障害・途中で切れた応答）に「直してください」と言わない**
+        FIX, LATER, LINE = '上の理由を直してください', '時間を置いて回し直してください', '回線が戻ってから回し直してください'
+        for kind, status, word, todo in (
+                ('redirect', 302, '読めませんでした', FIX), ('http', 403, '読めませんでした', FIX),
+                ('http', 404, '読めませんでした', FIX), ('http', 429, '読めませんでした', LATER),
+                ('http', 500, '読めませんでした', LATER), ('http', 503, '読めませんでした', LATER),
+                ('broken', None, '読めませんでした', LATER), ('body', None, '読めませんでした', FIX),
+                ('request', None, '読めませんでした', FIX), ('unexpected', None, '読めませんでした', FIX),
+                ('timeout', None, '繋がりません', LINE), ('network', None, '繋がりません', LINE)):
+            def boom(url, tok, timeout, kind=kind, status=status):
+                raise figma_http.FigmaHttpError(kind, f'にせの失敗（{kind}）', status=status)
             figma_http.fetch_json = boom
             rc, text = stopped(local)
-            cases.append((f'部品の失敗（{kind}）を 2 で受ける（rc={rc}）',
+            cases.append((f'部品の失敗（{kind}・{status}）で、次にすることを取り違えない',
+                          [t for t in (FIX, LATER, LINE) if t in text] == [todo]))
+            cases.append((f'部品の失敗（{kind}・{status}）を 2 で受ける（rc={rc}）',
                           rc == 2 and f'にせの失敗（{kind}）' in text and word in text and FAKE not in text
                           and not hits))
     finally:
@@ -2021,7 +2034,8 @@ def main() -> int:
 
 def _check() -> int:
     if '--selftest' in sys.argv or '--self-test' in sys.argv:
-        return self_test()
+        with figma_http.closed_network():   # にせの鍵が、環境のプロキシへ向かわないように
+            return self_test()
     if '--vocab-check' in sys.argv:
         return vocab_check()
     if '--has-token' in sys.argv:
