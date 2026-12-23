@@ -241,9 +241,10 @@ class Case:
 
     def _styles(self):
         a, b = self.file('stylesExport'), self.file('descsExport')
-        if not (a and b):
+        self.has_descs, self.half_styles = bool(a and b), bool(a) != bool(b)
+        if not a:
             return None
-        styles, descs = self.load(a), self.load(b).get('textStyles') or {}
+        styles, descs = self.load(a), (self.load(b).get('textStyles') or {}) if b else {}
         out = {}
         for kind in ('text', 'paint', 'effect'):
             for s in styles.get(kind) or []:
@@ -634,7 +635,7 @@ def evaluate(case, req, roots=None):
         for k in sorted(set(live) ^ set(case.styles)):
             diff[f'style {k}'] = f'{"Figma" if k in live else "書き出し"}にしか無いスタイル: {k[0]} {k[1]}'
         for k in sorted(set(live) & set(case.styles)):
-            if k[0] == 'text' and live[k] != case.styles[k]:
+            if case.has_descs and k[0] == 'text' and live[k] != case.styles[k]:
                 diff[f'style {k}'] = f'スタイルの説明が違います: {k[1]}'
     unseen = list(case.unseen)
     if not case.units:
@@ -665,7 +666,9 @@ def report(case, req, folder, roots=None):
     if info['excluded']:
         print(f'  framesExcluded で外した枠: {len(info["excluded"])} 件')
     if case.styles is None:
-        print('  スタイルの名前と説明は見ていません（stylesExport・descsExport がありません）')
+        print('  スタイルの名前と説明は見ていません（stylesExport がありません）')
+    elif not case.has_descs:
+        print('  スタイルは名前だけを比べました。説明は見ていません（descsExport がありません）')
     rc = 1 if diff else 2 if unseen else 0
     for m in diff.values():
         print(f'  - {m}')
@@ -677,7 +680,7 @@ def report(case, req, folder, roots=None):
     elif unseen:
         print('**見ていない物があるので、合格にしません**', file=sys.stderr)
     else:
-        print('一致しました' + ('（上の「見ていない所」を除く）' if info['unread'] or info['inside'] else ''))
+        print('一致しました' + ('（上の「見ていない所」を除く）' if info['unread'] or info['inside'] or case.half_styles else ''))
     Path(folder).mkdir(parents=True, exist_ok=True)
     (Path(folder) / 'last.json').write_text(dumps({'at': info['first'].isoformat(), 'rc': rc, 'diff': len(diff)}) + '\n',
                                             encoding='utf-8', newline='\n')
@@ -1090,6 +1093,12 @@ def self_test():
         ck(rc == 0 and HOW in out and '保証しません' in out, f'同じなのに 0 でない・保証の範囲を言わない: {rc} {out}')
         ck('最後に一致を確かめた' in cli('status')[1], 'status が最後の一致を言わない')
         ck('読めなかったもの 0 件' in out and '部品の中 0 件' in out and out.rstrip().endswith('一致しました'), f'見ていない所が無いことを言わない: {out}')
+        # スタイルの設定が片方だけ: 名前は比べ、説明は見ていないと言う
+        for key, name, rc_want, word in (('stylesExport', '本文', 1, 'にしか無いスタイル: text 本文'), ('descsExport', None, 0, '名前と説明は見ていません')):
+            setup(**{key: 'half.json'})
+            put('half.json', {'text': [{'name': name}]} if name else {'textStyles': {}})
+            rc, out = full()
+            ck(rc == rc_want and word in out and (rc or '（上の「見ていない所」を除く）' in out), f'**スタイルの設定が片方だけ（{key}）なのに、見たことにした**（{rc}）{out}')
         # 見ていない所の件数。あるだけでは落とさないが、必ず言う
         setup(export='comp.json')
         put('comp.json', {'componentSets': {'Btn/A': {'variants': {'Size=M': {'id': '6:1', 'rows': ['0|M|COMPONENT|1|1|0|0']}}}}})

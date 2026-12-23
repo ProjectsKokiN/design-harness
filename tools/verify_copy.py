@@ -229,7 +229,7 @@ def fill_worktree(src, dst):
     git(src, 'update-index', '-z', '--index-info', stdin=listing, **here)
     keys = [p for p in snap.names(git(src, 'ls-files', '-o', '--exclude-standard', '-z')) if secret_path(p)]
     if keys:
-        say(f'注意: git に入っていない鍵のファイルは写していません: {"、".join(keys[:5])}')
+        say(f'注意: git に入っていない鍵のファイルは写していません（{len(keys)} 件）: {"、".join(keys[:5])}{" ほか" if len(keys) > 5 else ""}')
     skip = [f':(exclude,literal,top){p}' for p in [*links, *keys]]
     last = None
     for _ in range(4):          # 写している間に動いたら、2回続けて同じになるまで取り直す
@@ -345,7 +345,9 @@ def filled(path):
 
 #: 中身とは数えないファイル
 CLUTTER = {'.DS_Store', 'Thumbs.db', 'desktop.ini', '.gitkeep', '.keep'}
-SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|service[-_]?account.*\.json|.*\.(?:pem|p8|p12|pfx|key|jks|keystore))$', re.I)
+SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*service[-_]?account.*\.json|.*firebase-adminsdk.*\.json|.*\.(?:pem|p8|p12|pfx|key|jks|keystore))$', re.I)
+#: `credentials/` のような、ふつうの名前のフォルダの中で、写してよい物（コードのファイル）
+CODE = {'.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.dart', '.swift', '.kt', '.java', '.go', '.rb', '.php', '.rs', '.vue', '.svelte', '.css', '.scss', '.html'}
 SAMPLE = re.compile(r'\.(?:example|sample|template|dist)(?:\.json)?$', re.I)
 
 
@@ -355,12 +357,13 @@ def is_secret(name):
 
 
 def secret_path(rel):
-    """鍵のファイルか、鍵を入れる隠しフォルダ（`.credentials/` など）の中か。
+    """鍵のファイルか、鍵を入れるフォルダの中か。
 
-    **`credentials/` のような、ふつうの名前のフォルダは鍵とみなさない。**`src/credentials/index.ts` が検査から抜ける。
+    隠しフォルダ（`.credentials/` など）の中は全部。**`credentials/` のような、ふつうの名前のフォルダの中は、
+    コードのファイルのほかを全部**鍵とみなす（`src/credentials/index.ts` は検査に要るが、`credentials/prod.json` は写さない）。
     """
     *folders, name = Path(rel).parts
-    return is_secret(name) or any(f.startswith('.') and is_secret(f) for f in folders)
+    return is_secret(name) or any(is_secret(f) and (f.startswith('.') or Path(name).suffix.lower() not in CODE) for f in folders)
 
 
 def data_state(path):
@@ -373,7 +376,8 @@ def drop_secrets(path):
     """写した元データの中の、鍵のファイルを消す。消した物の相対パスを返す。"""
     found = []
     for base, dirs, files in os.walk(path):
-        for name in [n for n in [*(d for d in dirs if d.startswith('.')), *files] if is_secret(n)]:
+        rel = Path(base).relative_to(path)
+        for name in [*(d for d in dirs if d.startswith('.') and is_secret(d)), *(f for f in files if secret_path(rel / f))]:
             drop(Path(base, name))
             found.append(Path(base, name).relative_to(path).as_posix())
         dirs[:] = [d for d in dirs if not (d.startswith('.') and is_secret(d))]
@@ -550,7 +554,7 @@ def add_data(rows, tree, roots, missing, record):
                 continue
             record.setdefault('secrets_left_out', []).extend(f'{rel}/{k}' for k in keys)
             if keys:
-                say(f'注意: 元データ {rel} の中の鍵のファイルは写していません: {"、".join(keys[:5])}')
+                say(f'注意: 元データ {rel} の中の鍵のファイルは写していません（{len(keys)} 件）: {"、".join(keys[:5])}{" ほか" if len(keys) > 5 else ""}')
         else:
             state = data_state(dst)
         say(f'元データ {rel}: {len(state)} 件・ハッシュ {snap.digest_of(state)[:12]}')
@@ -996,16 +1000,19 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
         shutil.rmtree(prj / 'raw')
         # 元データの中の鍵は写さず、名前を言う。見本は写す
         for name in ('d.txt', '.env.local', 'sub/id_rsa', 'sub/.env.example', 'sub/k.txt', 'sub/AuthKey_A.p8', 'sub/server.key',
-                     'sub/Service-Account-prod.json', 'sub/.credentials/a.txt', 'credentials/a.ts', 'sub/service-account.example.json'):
+                     'sub/Service-Account-prod.json', 'sub/.credentials/a.txt', 'credentials/a.ts', 'sub/service-account.example.json',
+                     'credentials/prod.json', 'credentials/in/token', 'sub/gcp-service-account-prod.json', 'sub/app-firebase-adminsdk-x1.json'):
             put(prj / 'raw' / name, 'x\n')
         rc, out, rec = sh(f'cd raw && find . -type f | sort > "{see}"')
         check(rc == 0 and see.read_text(encoding='utf-8').split() == ['./credentials/a.ts', './d.txt', './sub/.env.example', './sub/k.txt', './sub/service-account.example.json']
-              and '.env.local' in out and rec['data'][0]['files'] == 5 and '写していないファイル 6 件を除く' in out
-              and {'raw/sub/id_rsa', 'raw/sub/AuthKey_A.p8', 'raw/sub/.credentials'} <= set(rec['secrets_left_out']), f'元データの鍵が写った: {out}')
+              and '.env.local' in out and rec['data'][0]['files'] == 5 and '写していないファイル 10 件を除く' in out
+              and {'raw/sub/id_rsa', 'raw/sub/AuthKey_A.p8', 'raw/sub/.credentials', 'raw/credentials/prod.json', 'raw/credentials/in/token', 'raw/sub/gcp-service-account-prod.json',
+                   'raw/sub/app-firebase-adminsdk-x1.json'} <= set(rec['secrets_left_out']), f'元データの鍵が写った: {out}')
         put(prj / '.env.mine', 'x\n')
         put(prj / 'src/credentials/index.ts', 'x\n')
-        rc, out, _ = sh('[ ! -e .env.mine ] && [ -f src/credentials/index.ts ]', '--worktree')
-        check(rc == 0 and '.env.mine' in out and '件を除く' in out, f'git に入っていない鍵が写ったか、鍵でないフォルダが抜けた: {out}')
+        put(prj / 'src/credentials/prod.json', 'x\n')
+        rc, out, _ = sh('[ ! -e .env.mine ] && [ -f src/credentials/index.ts ] && [ ! -e src/credentials/prod.json ]', '--worktree')
+        check(rc == 0 and '.env.mine' in out and 'src/credentials/prod.json' in out and '（2 件）' in out and '件を除く' in out, f'git に入っていない鍵が写ったか、鍵でないフォルダが抜けた: {out}')
         (prj / '.env.mine').unlink()
         shutil.rmtree(prj / 'src/credentials')
         # 写しの外を指すリンク: 元データ・git・依存の中。元のファイルに書けてしまうので、回さない

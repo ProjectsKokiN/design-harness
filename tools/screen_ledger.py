@@ -47,7 +47,7 @@ Figma で退役させた画面の ID が、照合の設定・書き出し・依�
 - 依頼の文は、Figma の URL（node-id つき）だけを照らします。URL でなく文字で書いた ID と、画面の名前は見ません
 - 読んでよいページの外にある画面のうち、台帳にも依頼にも無い物
 - 参照は文字で探します。名前は、引用符で囲んだ全体一致だけです。`"1-3"` の形の ID は、引用符で囲んだ物だけです
-- 退役した画面の名前は、同じ名前の確定の画面があると、どちらを指すか決められないので言いません
+- 退役した画面の名前は、同じ名前の確定の画面があると、どちらを指すか決められないので落としません（件数は知らせます）
 - 比率（`ratio: "1:3"` のように、直前が ratio か比率の物）は ID と数えません
 
 ## 終了コード
@@ -250,6 +250,8 @@ def judge(ledger, seen, frames, exported, refs, found_links):
         what, o, state = f'{s["name"]}（{i}）', seen[i], s['state']
         # 退役した画面は、名前で書いた参照も残りとみなす。同じ名前の確定の画面があれば、そちらの参照かもしれないので言わない
         called = [s['name']] if state == 'retired' and s['name'] not in confirmed else []
+        if state == 'retired' and not called and refs.get(s['name']):
+            notes.append(f'{what}: 同じ名前の確定の画面があるので、名前で書いた参照 {len(refs[s["name"]])} か所が、どちらを指すか分かりません（落としません）')
         if s.get('replacedBy'):
             to = s['replacedBy']
             t = seen.get(to)
@@ -293,6 +295,8 @@ def judge(ledger, seen, frames, exported, refs, found_links):
                      f'（残っている参照は探していません）: ' + '、'.join(them[:8]) + (' ほか' if len(them) > 8 else ''))
     for i in sorted((exported or set()) - set(ledger.screens)):
         out.append(f'{i}: 書き出しにありますが、台帳にありません')
+    # 「退役 A を B に置き換える」のように、退役の画面と並べて書いた行
+    beside_retired = {w for w, _, key, i, _ in found_links if key == ledger.file_key and seen[i] and ledger.zone_of(seen[i][1]) == 'retired'}
     for where, line, key, i, kept in found_links:
         if key != ledger.file_key:
             continue
@@ -301,6 +305,8 @@ def judge(ledger, seen, frames, exported, refs, found_links):
             out.append(f'依頼 {where}: リンクの先 {i} が Figma にありません')
             continue
         said, zone = state_word(ledger, LINK_RX.sub(' ', line)), ledger.zone_of(o[1])
+        if said == {'retired'} and zone == 'confirmed' and where in beside_retired:
+            continue      # 「退役」は、同じ行のもう1つのリンクのこと
         if len(said) == 1 and zone not in said:
             out.append(f'依頼 {where}: 「{STATES[said.pop()]}」と書いてありますが、{o[0]}（{i}）は'
                        f'{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にあります')
@@ -308,7 +314,7 @@ def judge(ledger, seen, frames, exported, refs, found_links):
             out.append(f'依頼 {where}: 退役した画面 {o[0]}（{i}・「{o[1]}」）を指しています。置き換え先のリンクに直してください'
                        '（退役の画面だと分かって書いているなら、同じ行に「退役」と書きます）')
         elif zone != 'confirmed' and not said:
-            notes.append(f'依頼 {where}: {o[0]}（{i}）は、{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にある画面です。まだ確定していません')
+            notes.append(f'依頼 {where}: {o[0]}（{i}）は、{STATES[zone] + "の区画" if zone else "どの状態にも当たらない場所"}「{o[1]}」にある画面です。' + ('keep の宣言で残しています' if zone == 'retired' else 'まだ確定していません'))
     return out, notes
 
 
@@ -591,13 +597,15 @@ def self_test():
                 ('ハイフンの ID', {'maps': '["1-3"]'}, ['退役した画面です', 'map.json:1']),
                 ('部品の中の ID', {'maps': '["I5:5;1:3"]'}, ['退役した画面です', 'map.json:1']),
                 ('残す宣言の無いほうの参照', {'led': with_(['keep'], {'map.json#1:1': '別の画面'}), 'maps': '["1:3"]'}, ['map.json:1']),
+                ('退役だけを並べた行の、確定の画面', {'req': f'退役 {url}1-1 {url}1-1'}, ['「退役」と書いてありますが']),
+                ('確定と書いた行に混ざる退役の画面', {'req': f'確定 {url}1-1 {url}1-3'}, ['「確定」と書いてありますが、旧ホーム']),
                 ('依頼の状態が違う', {'req': f'確定した画面 {url}1%3A2'}, ['「確定」と書いてありますが'])):
             rc, out = go(**kw)
             ck(rc == 1 and all(w in out for w in words), f'**{why}を言わない**（{rc}）{out}')
         for why, kw in (('未確定の中の「確定」', {'req': f'未確定 {url}1-2'}), ('別のファイルのリンク', {'req': 'https://www.figma.com/design/OTHER/x?node-id=7-7'}),
                         ('似た ID', {'maps': '["11:3", "1:33", "1:3:4", "2024-1-3"]'}), ('名前の一部', {'led': with_(['screens', '1:1', 'formerNames'], ['トップ']), 'maps': '["トップページ"]'}),
                         ('比率', {'maps': '{"aspectRatio": "1:3", "比率": "1:3"}'}), ('ハイフンの日付や範囲', {'maps': '["2024-1-3", 1-3, "1-3-1"]'}),
-                        ('退役だと書いてあるリンク', {'req': f'退役した画面: {url}1-3'}),
+                        ('退役だと書いてあるリンク', {'req': f'退役した画面: {url}1-3'}), ('退役を確定へ置き換える行', {'req': f'退役 {url}1-3 を {url}1-1 に置き換える'}),
                         ('残すと宣言した依頼', {'led': with_(['keep'], {'req.md': '過去の依頼'}), 'req': f'実装 {url}1-3'}),
                         ('確定の画面と同じ名前の、退役の画面', {'led': with_(['screens', '1:3', 'name'], 'ホーム'), 'live': live(n1_3=('ホーム', 'Archive', [], True)), 'maps': '["ホーム"]'}),
                         ('ID で残した参照', {'led': with_(['keep'], {'map.json#1:3': '過去の記録'}), 'maps': '["1:3"]'}), ('理由つきで残した参照', {'led': with_(['keep'], {'map.json': '過去の記録'}), 'maps': '["1:3"]'})):
@@ -621,6 +629,8 @@ def self_test():
                               ('未確定へのリンク', {'req': f'実装してください {url}1-2'}, 'req.md:1: 検索（1:2）は、未確定の区画'),
                               ('どの区画にも当たらない画面', {'led': with_(['zones', 'confirmed'], ['Design/A']), 'live': live(n5_5=('新', 'Design', ['新しい区画'], True))}, 'zones のどれにも当たらない場所に 1 件'),
                               ('台帳に無い未確定の画面', {'live': live(n5_5=('新', 'Design', ['確認中'], True))}, '未確定の区画に 1 件'),
+                              ('keep で残した退役へのリンク', {'led': with_(['keep'], {'req.md': '過去の依頼'}), 'req': f'実装 {url}1-3'}, 'にある画面です。keep の宣言で残しています'),
+                              ('退役と同じ名前の参照', {'led': with_(['screens', '1:3', 'name'], 'ホーム'), 'live': live(n1_3=('ホーム', 'Archive', [], True)), 'maps': '["ホーム"]'}, '名前で書いた参照 1 か所'),
                               ('keep で残した', {'led': with_(['keep'], {'map.json#1:3': '過去の記録'}), 'maps': '["1:3"]'}, '残した参照: 1 件')):
             rc, out = go(**kw)
             ck(rc == 0 and word in out, f'**{why}ことを知らせない**（{rc}）{out}')
