@@ -1216,9 +1216,11 @@ def self_test() -> int:
             nodes = ''.join(f'interface {n} extends Base {{}}\n' for n in _figma_typings.NODES[1:])
             ts = ("interface Base {\n  readonly id: string\n  /** @deprecated 'OLD' */\n  layoutMode: 'NONE' | 'GRID'\n"
                   "  wide:\n    | 'A_A'\n    | 'B'\n  move(x: number): void\n}\ntype Cap = 'ROUND' | 'NONE'\n"
-                  "interface FrameNode extends Base, Extra {\n  strokeCap: Cap | PluginAPI['mixed']\n  readonly type: 'FRAME'\n}\n"
+                  "declare type Join =\n  | 'MITER'\n  | 'BEVEL'\nexport declare type Mirror = 'ANGLE'\n"
+                  "interface FrameNode extends Base, Extra {\n  strokeCap: Cap | PluginAPI['mixed']\n  strokeJoin: Join\n  handleMirroring: Mirror | Extra\n  readonly type: 'FRAME'\n}\n"
                   "interface Extra {}\n" + nodes)
-            want = {'id': [], 'layoutMode': ['GRID', 'NONE'], 'wide': ['A_A', 'B'], 'strokeCap': ['NONE', 'ROUND'], 'type': []}
+            want = {'id': [], 'layoutMode': ['GRID', 'NONE'], 'wide': ['A_A', 'B'], 'strokeCap': ['NONE', 'ROUND'], 'type': [],
+                    'strokeJoin': ['BEVEL', 'MITER'], 'handleMirroring': ['ANGLE']}
             cases.append(('型定義: プロパティと値を読む', _figma_typings.node_properties(ts) == want))
             tf = Path(td) / 'plugin-api.d.ts'
 
@@ -1236,6 +1238,8 @@ def self_test() -> int:
                           rc == 1 and all(w in out for w in ('増えた: gap', '消えた: id', '値が変わった: layoutMode'))))
             cases.append(('--typings: ノードが見つからない型定義は 2（欠けたまま比べない）',
                           run_ty(ts.replace('interface TextNode', 'interface TxtNode'))[0] == 2))
+            rc, out = run_ty(ts.replace('type Join', 'typo Join'))
+            cases.append(('--typings: **定義が見つからない型の名前があれば 2**（値が無いことにしない）', rc == 2 and 'Join' in out))
             rc, _ = run_ty(ts.replace("'GRID'", "'FLOW'"), write=True)
             cases.append(('--typings --write-official: 控えを新しくする',
                           rc == 0 and run_ty(ts.replace("'GRID'", "'FLOW'"))[0] == 0))

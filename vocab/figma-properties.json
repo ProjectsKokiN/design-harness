@@ -85,7 +85,7 @@
    "gridRowSpan": "",
    "gridStyleId": "",
    "guides": "",
-   "handleMirroring": "",
+   "handleMirroring": "ANGLE / ANGLE_AND_LENGTH / NONE",
    "hangingList": "",
    "hangingPunctuation": "",
    "hasMissingFont": "",
@@ -155,9 +155,9 @@
    "sectionContentsHidden": "",
    "strokeAlign": "CENTER / INSIDE / OUTSIDE",
    "strokeBottomWeight": "",
-   "strokeCap": "",
+   "strokeCap": "ARROW_EQUILATERAL / ARROW_LINES / CIRCLE_FILLED / DIAMOND_FILLED / NONE / ROUND / SQUARE / TRIANGLE_FILLED",
    "strokeGeometry": "",
-   "strokeJoin": "",
+   "strokeJoin": "BEVEL / MITER / ROUND",
    "strokeLeftWeight": "",
    "strokeMiterLimit": "",
    "strokeRightWeight": "",
@@ -609,10 +609,12 @@
   },
   "strokeCap": {
    "figma": "線の端の形",
+   "values": "ARROW_EQUILATERAL / ARROW_LINES / CIRCLE_FILLED / DIAMOND_FILLED / NONE / ROUND / SQUARE / TRIANGLE_FILLED",
    "note": "REST は値の名前が違う（LINE_ARROW / TRIANGLE_ARROW など）"
   },
   "strokeJoin": {
-   "figma": "線の角の形"
+   "figma": "線の角の形",
+   "values": "BEVEL / MITER / ROUND"
   },
   "strokeMiterLimit": {
    "figma": "線の角をとがらせる上限"
