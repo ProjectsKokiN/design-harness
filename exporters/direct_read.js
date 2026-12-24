@@ -97,8 +97,11 @@ for (const id of REQ.ids) {
   units[id] = { name: unitName(n), section: sectionOf(n), rows, ids, unread: NOT_READ.slice(from) };
 }
 const LF = String.fromCharCode(10);
+// 結んであるのに、変数の一覧に出ない変数（#239）。戻りを大きくしないよう、digest では名前だけを10件まで
+const ghosts = await unlistedVars();
 if (REQ.mode === 'digest') {
-  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids)), u.unread.length] : [id, null]) });
+  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids)), u.unread.length] : [id, null]),
+    ghosts: ghosts && { total: ghosts.length, first: ghosts.slice(0, 10).map(({ values, ...v }) => v) } });
 }
 const frames = {};
 for (const [id, u] of Object.entries(units)) {
@@ -114,4 +117,4 @@ for (const [id, u] of Object.entries(units)) {
     frames[id] = { frameHash, rows, ids, unreadStart: want.unread[0], unread: u.unread.slice(want.unread[0], want.unread[1]), unreadHash: h(JSON.stringify(u.unread)) };
   }
 }
-return answer({ frames });
+return answer({ frames, ...(REQ.mode === 'manifest' ? { ghosts } : {}) });

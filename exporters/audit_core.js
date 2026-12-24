@@ -9,6 +9,13 @@
 //   A.kids(n)      子の一覧          A.rec(n)       下の欄を持つ記録
 //   A.main(n)      主部品 { id, name, key, remote, onPage（true / false / null = 分からない） } か null
 //   A.variable(id) { name, remote }   A.style(id)    { name, remote }
+//   A.word(n)      文字と名前だけの軽い記録 { id, name, type, vis, chars }（溜めない）
+//
+// **ページの全部の層を1回で歩かない**（2026-12-24）。本物の Figma で、17万層を超えるページが Figma のエラーで落ちました
+// （10万層までは通る。溜める記録が多いほど早く落ちる）。`planFrom` が層を数えながら、1回で読む固まり（piece）に分けます。
+//   { id }            その層と、中の全部          { id, self: true }  その層だけ
+//   { id, from, to }  その層の子の from〜to-1 番目（中の全部を含む）
+// どう分けても、足し合わせれば1回で読んだのと同じ数になります。
 //
 // 数は4つに分けて持ちます: [直接・見える, 直接・隠れている, 部品の中・見える, 部品の中・隠れている]
 // 「部品の中」はインスタンスの中の層です。ここを数えたかどうかが、数の食い違いの元でした。
@@ -19,27 +26,78 @@ const EPS = 1;
 const WHERE = 40;
 const PLACED = ['FRAME', 'INSTANCE', 'COMPONENT', 'COMPONENT_SET', 'SECTION', 'SLOT'];
 
-/** 点検の単位: 区画の中の子（入れ子の区画は開く）と、ページの直下の子。区画そのものも、場所だけ持つ */
+/** 点検の単位: 区画の中の子（入れ子の区画は開く）と、ページの直下の子。区画そのものも、場所だけ持つ。**中の層は歩かない** */
 function unitsOf(A, page) {
-  const units = [], sections = [];
-  const count = n => { let k = 1; for (const c of A.kids(n)) k += count(c); return k; };
-  const visit = (nodes, section, vis) => {
-    for (const n of nodes) {
+  const units = [], sections = [], nodes = [];
+  const visit = (kids, section, vis) => {
+    for (const n of kids) {
       const r = A.rec(n);
       if (r.type === 'SECTION') {
         sections.push({ id: r.id, name: r.name, parent: section, box: r.box, vis: vis && r.vis });
         visit(A.kids(n), r.id, vis && r.vis);
-      } else units.push({ id: r.id, name: r.name, type: r.type, section, box: r.box, vis: vis && r.vis, nodes: count(n) });
+      } else {
+        units.push({ id: r.id, name: r.name, type: r.type, section, box: r.box, vis: vis && r.vis });
+        nodes.push(n);
+      }
     }
   };
   visit(A.kids(page), null, true);
-  return { units, sections };
+  return { units, sections, nodes };
+}
+/**
+ * 層を数えながら、1つが limit 層以下の固まりに分ける。1回で歩くのは budget 層まで。
+ * stack は続きの場所: [[親の ID（一番外は null）, 次に見る子の番号, 単位の番号], …]。
+ * 戻り: { pieces: [[単位の番号, ID, 層の数, from, to]], stack }。from が無ければ中の全部、-1 ならその層だけ（to は子の数。読むときに照らす）。stack が空なら読み終わり
+ */
+async function planFrom(A, units, stack, limit, budget, find) {
+  const pieces = [], left = { n: budget };
+  stack = stack.map(x => [...x]);
+  /** 隣の子と合わせて limit 層以下なら、1つの並びにまとめる */
+  const add = (list, last, one) => {
+    if (last && last[1] === one[1] && last[4] === one[3] && last[2] + one[2] <= limit) { last[2] += one[2]; last[4] = one[4]; return last; }
+    list.push(one);
+    return one;
+  };
+  const split = (n, unit) => {
+    // 層の数を数え、limit を超えた所だけを「その層」と「子の並び」に開く
+    if (--left.n < 0) return null;
+    const kids = A.kids(n), id = n.id;
+    if (!kids.length) return { n: 1, id };
+    const cut = [[unit, id, 1, -1, kids.length]];
+    let sum = 1, run = null;
+    for (let i = 0; i < kids.length; i++) {
+      const c = split(kids[i], unit);
+      if (!c) return null;
+      sum += c.n;
+      if (c.cut) { run = null; cut.push(...c.cut); } else run = add(cut, run, [unit, id, c.n, i, i + 1]);
+    }
+    return sum <= limit ? { n: sum, id } : { n: sum, id, cut };
+  };
+  while (stack.length) {
+    const top = stack[stack.length - 1], [parent, i, unit] = top, up = parent === null ? null : await find(parent);
+    if (parent !== null && !up) throw new Error('数えている途中で消えた層があります: ' + parent);
+    const n = parent === null ? units[i] : A.kids(up)[i], own = parent === null ? i : unit;
+    if (!n) { stack.pop(); continue; }
+    if (left.n <= 0) break;
+    const fresh = left.n === budget, c = split(n, own);
+    if (c) {
+      if (c.cut) pieces.push(...c.cut);
+      else if (parent === null) pieces.push([own, c.id, c.n]);
+      else add(pieces, pieces[pieces.length - 1], [own, parent, c.n, i, i + 1]);
+      top[1]++;
+      continue;
+    }
+    // 1回で歩ける数より大きい層は、その層だけを出して、続きは子から数える
+    if (fresh) { pieces.push([own, n.id, 1, -1, A.kids(n).length]); top[1]++; stack.push([n.id, 0, own]); }
+    break;
+  }
+  return { pieces, stack };
 }
 
-/** `units` = [{ node, page, section }]。opt = { placeholders: [仮の文字], header: 札の並びの名前 か null } */
+/** `units` = [{ node, page, section, vis }]。固まりを読むときは { top, self, kids, up } も持つ（audit_plugin.js の openPiece）。opt = { placeholders: [仮の文字], header: 札の並びの名前 か null } */
 async function auditUnits(A, units, opt) {
   const out = { counts: {}, where: {}, unseen: {}, usage: { 部品: {}, 変数: {}, スタイル: {} }, noPage: {}, placeholders: {},
-    parts: [], props: [], partialProps: [], used: {}, headers: [] };
+    parts: [], bools: {}, used: {}, headers: [], nodes: 0 };
   const miss = (what, k = 1) => { out.unseen[what] = (out.unseen[what] || 0) + k; };
   const add = (item, slot, r, unit, note) => {
     (out.counts[item] = out.counts[item] || [0, 0, 0, 0])[slot]++;
@@ -54,27 +112,25 @@ async function auditUnits(A, units, opt) {
   /** 子が親の枠を超えている量（px）。[横, 縦] */
   const over = (p, c) => [Math.max(p.x - c.x, c.x + c.w - p.x - p.w), Math.max(p.y - c.y, c.y + c.h - p.y - p.h)];
 
-  /** 表示の切り替え（BOOLEAN）が、どの層にも結ばれていないか */
-  function checkProps(n, r, page) {
-    const variants = r.type === 'COMPONENT_SET' ? A.kids(n).filter(v => A.rec(v).type === 'COMPONENT') : [n];
-    const refs = variants.map(v => {
-      const seen = new Set();
-      const walk = x => { for (const c of A.kids(x)) { for (const k of Object.values(A.rec(c).refs || {})) seen.add(k); walk(c); } };
-      walk(v);
-      return seen;
-    });
-    for (const [key, d] of Object.entries(r.defs || {})) {
-      if (d.type !== 'BOOLEAN') continue;
-      const without = refs.filter(s => !s.has(key)).length, item = { id: r.id, name: r.name, page, prop: key.replace(/#[^#]*$/, '') };
-      if (without === variants.length) out.props.push(item);
-      else if (without) out.partialProps.push({ ...item, without, variants: variants.length });
-    }
+  /** 表示の切り替え（BOOLEAN）が、どの層にも結ばれていないか。部品（変異の組）ごとの一覧と、変異ごとの数に分けて足す
+   *  （組が大きくて分けて読むときも、変異ごとの数を足せば同じになる） */
+  const booleans = r => Object.entries(r.defs || {}).filter(([, d]) => d.type === 'BOOLEAN').map(([k]) => k);
+  const boolsOf = id => out.bools[id] = out.bools[id] || { id, name: null, page: null, keys: [], variants: 0, without: {} };
+  function checkVariant(n, owner) {
+    const keys = booleans(owner);
+    if (!keys.length) return;
+    const seen = new Set(), o = boolsOf(owner.id);
+    const walk = x => { for (const c of A.kids(x)) { for (const k of Object.values(A.refs(c) || {})) seen.add(k); walk(c); } };
+    walk(n);
+    o.variants++;
+    for (const k of keys) if (!seen.has(k)) o.without[k] = (o.without[k] || 0) + 1;
   }
 
   async function visit(n, unit, up) {
     const r = A.rec(n), vis = up.vis && r.vis, slot = (up.inst ? 2 : 0) + (vis ? 0 : 1);
     const def = up.def || r.type === 'COMPONENT' || r.type === 'COMPONENT_SET';
     const kids = A.kids(n);
+    out.nodes++;
 
     // ── 切れ・はみ出し ──
     if (r.box && PLACED.includes(r.type) && kids.length) {
@@ -143,19 +199,23 @@ async function auditUnits(A, units, opt) {
     }
     if (r.type === 'COMPONENT_SET' || (r.type === 'COMPONENT' && !up.set)) {
       out.parts.push({ id: r.id, name: r.name, page: unit.page });
-      checkProps(n, r, unit.page);
+      const keys = booleans(r);
+      if (keys.length) Object.assign(boolsOf(r.id), { name: r.name, page: unit.page, keys });
     }
-    const next = { vis, inst: up.inst || r.type === 'INSTANCE', def, set: r.type === 'COMPONENT_SET' };
+    if (r.type === 'COMPONENT') checkVariant(n, up.set || r);
+    if (unit.self) return;
+    const next = { vis, inst: up.inst || r.type === 'INSTANCE', def, set: r.type === 'COMPONENT_SET' ? r : null };
     for (const c of kids) await visit(c, unit, next);
   }
 
   for (const u of units) {
-    const r = A.rec(u.node), unit = { id: r.id, page: u.page };
-    if (opt.header && r.name === opt.header) {
+    const r = A.rec(u.top || u.node), unit = { id: r.id, page: u.page, self: u.self }, top = u.up || { vis: u.vis !== false, inst: false, def: false, set: null };
+    if (u.kids) { for (const c of u.kids) await visit(c, unit, top); continue; }
+    if ((!u.top || u.top === u.node) && opt.header && r.name === opt.header) {
       const textIn = n => { const k = A.rec(n); if (k.type === 'TEXT') return k.chars; for (const c of A.kids(n)) { const t = textIn(c); if (t) return t; } return null; };
       out.headers.push({ section: u.section, id: r.id, columns: A.kids(u.node).map(c => [textIn(c), A.rec(c).box]).filter(c => c[0] && c[1]).map(([t, b]) => [t.trim(), b.x, b.w]) });
     }
-    await visit(u.node, unit, { vis: u.vis !== false, inst: false, def: false, set: false });
+    await visit(u.node, unit, top);
   }
   return out;
 }
@@ -169,9 +229,15 @@ function plain(s) {
 /** 自分で名前を付けていない層の名前（Frame 12 など） */
 const AUTO_NAME = /^(Frame|Group|Rectangle|Ellipse|Line|Vector|Text|Section|Component|Instance|Polygon|Star|Arrow|Image|Slice|Slot|Union|Subtract|Intersect|Exclude) ?\d+$/;
 
-/** 文字・層の名前・読み上げ名の表記の揃い。**ファイルを分けずに1回で読む**（分けると、またいだ違いが出ない） */
-function auditWords(A, pages, opt) {
-  const seen = { 文字: new Map(), 層の名前: new Map(), 読み上げ名: new Map() }, out = { groups: {}, counts: {}, where: {}, unseen: {}, sameLabel: [] };
+/**
+ * 文字・層の名前・読み上げ名の表記の揃い。`units` は auditUnits と同じ形。
+ * **分けて読んでも、またいだ違いが出るように、書き方を1つずつ返して、まとめるのは tools/figma_audit.py**。
+ * whole（これで全部を読む）なら、書き方が2つ以上ある物だけを返す（戻りを小さくする）。
+ * entries: { 種類: [[書き方, 数, 初めのページ, そろえた形のハッシュ（書き方そのものなら無し）]] }
+ */
+function auditWords(A, units, opt, whole) {
+  const seen = { 文字: new Map(), 層の名前: new Map(), 読み上げ名: new Map() }, labels = new Map();
+  const out = { entries: {}, kinds: {}, counts: {}, where: {}, unseen: {}, labels: [], nodes: 0 };
   const put = (kind, raw, page) => {
     const s = raw.trim(), k = plain(s);
     if (!k) return;
@@ -179,7 +245,8 @@ function auditWords(A, pages, opt) {
     v.n++;
   };
   const visit = (n, page, unit, up) => {
-    const r = A.rec(n), vis = up.vis && r.vis;
+    const r = A.word(n), vis = up.vis && r.vis;
+    out.nodes++;
     if (vis && r.type === 'TEXT' && r.chars) {
       if (r.chars.length <= 60) put('文字', r.chars, page);
       else out.unseen['60字を超える文字'] = (out.unseen['60字を超える文字'] || 0) + 1;
@@ -189,26 +256,28 @@ function auditWords(A, pages, opt) {
       if (AUTO_NAME.test(name.trim())) {
         out.counts['名前を付けていない層'] = (out.counts['名前を付けていない層'] || 0) + 1;
         const w = out.where['名前を付けていない層'] = out.where['名前を付けていない層'] || [];
-        if (w.length < WHERE) w.push([unit, r.id, r.name, '']);
+        if (w.length < WHERE) w.push([unit.id, r.id, r.name, '']);
       } else if (r.type !== 'TEXT') put('層の名前', name, page);   // 文字の層の名前は、文字そのものになる
       if (at >= 0) {
-        const label = r.name.slice(at + opt.marker.length).trim();
+        const label = r.name.slice(at + opt.marker.length).trim(), k = unit.id + '|' + label;
         put('読み上げ名', label, page);
-        const k = unit + '|' + label;
-        labels.set(k, [...(labels.get(k) || []), r.id]);
+        const l = labels.get(k) || labels.set(k, { unit: unit.id, label, n: 0, ids: [] }).get(k);
+        l.n++;
+        if (l.ids.length < 5) l.ids.push(r.id);
       }
     }
+    if (unit.self) return;
     for (const c of A.kids(n)) visit(c, page, unit, { vis, inst: up.inst || r.type === 'INSTANCE' });
   };
-  const labels = new Map();
-  for (const p of pages) {
-    const go = (nodes, vis) => { for (const n of nodes) { const r = A.rec(n); if (r.type === 'SECTION') go(A.kids(n), vis && r.vis); else visit(n, p.name, r.id, { vis, inst: false }); } };
-    go(A.kids(p.node), true);
+  for (const u of units) {
+    const unit = { id: A.word(u.top || u.node).id, self: u.self }, up = u.up || { vis: u.vis !== false, inst: false };
+    for (const n of u.kids || [u.node]) visit(n, u.page, unit, up);
   }
-  for (const [k, ids] of labels) if (ids.length > 1) out.sameLabel.push({ unit: k.slice(0, k.indexOf('|')), label: k.slice(k.indexOf('|') + 1), n: ids.length, ids: ids.slice(0, 5) });
+  out.labels = [...labels.values()].filter(l => !whole || l.n > 1);
   for (const [kind, m] of Object.entries(seen)) {
-    out.groups[kind] = [...m.values()].filter(g => g.size > 1).map(g => [...g].map(([s, v]) => [s, v.n, v.page]).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)));
-    out.counts[kind + '（種類）'] = m.size;
+    out.kinds[kind] = m.size;
+    out.entries[kind] = [...m].filter(([, g]) => !whole || g.size > 1)
+      .flatMap(([k, g]) => [...g].map(([s, v]) => k === s ? [s, v.n, v.page] : [s, v.n, v.page, h64(k)]));
   }
   return out;
 }

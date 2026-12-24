@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs';
 
 const core = readFileSync(new URL('../exporters/audit_core.js', import.meta.url), 'utf8');
-const { unitsOf, auditUnits, auditWords } = new Function(core + '\nreturn { unitsOf, auditUnits, auditWords };')();
+const direct = readFileSync(new URL('../exporters/direct_read.js', import.meta.url), 'utf8');   // h64（書き方をそろえた形のハッシュ）
+const { unitsOf, auditUnits, auditWords } = new Function(direct.slice(direct.indexOf('function h64('), direct.indexOf('function size8(')) + core + '\nreturn { unitsOf, auditUnits, auditWords };')();
 const opt = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const pages = [], components = {}, sets = {}, styles = {};
 let whole = false;
@@ -35,6 +36,8 @@ const CORNERS = ['RECTANGLE_TOP_LEFT_CORNER_RADIUS', 'RECTANGLE_TOP_RIGHT_CORNER
 const recs = new Map();
 const A = {
   kids: n => n.children || [],
+  refs: n => n.componentPropertyReferences,
+  word: n => ({ id: n.id, name: n.name, type: n.type, vis: n.visible !== false, chars: n.type === 'TEXT' ? n.characters : null }),
   rec(n) {
     if (recs.has(n)) return recs.get(n);
     const bv = n.boundVariables || {}, st = n.styles || {}, s = n.style || {}, corner = bv.rectangleCornerRadii || {}, sides = bv.individualStrokeWeights || {};
@@ -76,10 +79,11 @@ const A = {
   async style(id) { return styles[id] || null; },
 };
 const chosen = opt.pages.length ? pages.filter(p => opt.pages.includes(p.name)) : pages;
-const outline = { pages: chosen.map(p => ({ name: p.name, ...unitsOf(A, p) })), unread: pages.filter(p => !chosen.includes(p)).map(p => p.name), whole, files: [...names] };
+const size = n => (n.children || []).reduce((k, c) => k + size(c), 1);
+const outline = { pages: chosen.map(p => { const { units, sections, nodes } = unitsOf(A, p); return { name: p.name, units: units.map((u, i) => ({ ...u, nodes: size(nodes[i]) })), sections }; }), unread: pages.filter(p => !chosen.includes(p)).map(p => p.name), whole, files: [...names] };
 const list = [];
 for (const p of chosen) {
   const open = (nodes, section, vis) => { for (const n of nodes) { if (n.type === 'SECTION') open(n.children || [], n.id, vis && n.visible !== false); else list.push({ node: n, page: p.name, section, vis }); } };
   open(p.children || [], null, true);
 }
-process.stdout.write(JSON.stringify({ outline, units: await auditUnits(A, list, opt), words: auditWords(A, chosen.map(p => ({ name: p.name, node: p })), opt) }));
+process.stdout.write(JSON.stringify({ outline, units: await auditUnits(A, list, opt), words: auditWords(A, list, opt, true) }));

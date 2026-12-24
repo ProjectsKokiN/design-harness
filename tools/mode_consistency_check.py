@@ -70,14 +70,26 @@ def collection_modes(variables):
     return out
 
 
-def variable_notes(doc):
+def variable_notes(doc, bound=()):
     """変数の書き出しにある注意（#239）。止めないが、使う側が知らないと色が1つ欠ける。"""
     meta, out = doc.get("$meta") or {}, []
     for v in meta.get("一覧に出ない変数") or []:
         out.append(f'コレクションの一覧に出ない変数: {v.get("name")}（{v.get("id")}・{v.get("from")}）。使うなら案件の生成器で補う')
+    # 層に結んであるのに一覧に出ない変数は、画面と部品の書き出しに名前が出る（2026-12-25 からの器）。無い書き出しは「見ていない」と言う
+    known, unseen = {v.get("id") for v in meta.get("一覧に出ない変数") or []}, []
+    for name, d in bound:
+        ghosts = (d.get("$meta") or {}).get("一覧に出ない変数")
+        if ghosts is None:
+            unseen.append(name)
+        for v in ghosts or []:
+            if v.get("id") not in known:
+                known.add(v.get("id"))
+                out.append(f'層に結んであるのに、変数の一覧に出ない変数: {v.get("name") or "（引けません）"}（{v.get("id")}・{name} の {v.get("from")}）。'
+                           "消した変数の結びつきが残っています。Figma で結び直すか、案件の生成器で補う")
     looked = meta.get("一覧に出ない変数を探した所")
     if looked is not None:
-        out.append(f'一覧に出ない変数は、{"・".join(looked)}だけを探しました。部品や画面だけが結んでいる変数は見ていません'
+        out.append(f'一覧に出ない変数は、{"・".join([*looked, *(n for n, _ in bound if n not in unseen)])}を探しました'
+                   + (f'。{"・".join(unseen)} だけが結んでいる変数は見ていません（2026-12-25 からの器で取り直すと分かります。REST の書き出しでは分かりません）' if unseen else "")
                    + ("" if "ファイルの変数の一覧" in looked else "（**Figma に、ファイルの変数の一覧を返す機能がありませんでした**）"))
     for v in meta.get("読めなかったもの") or []:
         out.append(f'値を読めなかった変数: {v.get("variable")}（{v.get("why")}）')
@@ -138,7 +150,8 @@ def check_defaults(path, variables, docs, cols, update):
             same = a.get("ID") == b["ID"] if a.get("ID") and b["ID"] else a.get("既定") == b["既定"]
             if not same:
                 names = bare.get(n, [])
-                bad.append(f"{n}: 既定のモードが {a.get('既定')} → {b['既定']} に替わりました。モードを明示していない画面 {len(names)} 枚の見え方が変わります"
+                bad.append(f"{n}: 既定のモードが {a.get('既定')} → {b['既定']} に替わりました。" + (f"モードが1つだけになったので、このコレクションの変数を使う画面が全部、{b['既定']} で描かれます（枚数は数えていません）"
+                           if n not in bare else f"モードを明示していない画面 {len(names)} 枚の見え方が変わります")
                            + (f": {'・'.join(names[:12])}{' ほか' if len(names) > 12 else ''}" if names else ""))
             elif a.get("既定") != b["既定"]:
                 notes.append(f"{n}: 既定のモードの名前が {a.get('既定')} → {b['既定']} に変わりました（同じモード）")
@@ -226,7 +239,7 @@ def main(argv=None):
     if not cols:
         print("Variables の書き出しにコレクションがありません。モードを確かめられません", file=sys.stderr)
         return 2
-    for m in variable_notes(variables):
+    for m in variable_notes(variables, [(p.name, d) for p, d in zip(a.frames, docs)]):
         print(f"  注意: {m}", file=sys.stderr)
     if a.defaults:
         if not any(fr.get("rows") for d in docs for fr in frames_of(d).values() if isinstance(fr, dict)):
@@ -349,7 +362,19 @@ def self_test():
         ck(rc == 0 and "Chart/3（V:9" in out and "色/X/Light" in out and "--gap-m になる: Gap(M)・Gap/M" in out, f"変数の書き出しの注意を並べない: {out}")
         for looked, word in ((["ファイルの変数の一覧", "別名の先"], False), (["別名の先"], True)):
             rc, out = go(variables("Mobile", {"一覧に出ない変数": [], "一覧に出ない変数を探した所": looked}))
-            ck(rc == 0 and "部品や画面だけが結んでいる変数は見ていません" in out and ("機能がありませんでした" in out) == word, f"一覧に出ない変数を、どこまで探したか言わない: {out}")
+            ck(rc == 0 and "f.json だけが結んでいる変数は見ていません" in out and ("機能がありませんでした" in out) == word, f"一覧に出ない変数を、どこまで探したか言わない: {out}")
+        had = json.loads(fr.read_text(encoding="utf-8"))
+        for ghosts, word in (([{"id": "V:9", "name": "Chart/3", "from": "3:8"}], "層に結んであるのに、変数の一覧に出ない変数: Chart/3（V:9・f.json の 3:8）"), ([], "別名の先・f.jsonを探しました")):
+            fr.write_text(json.dumps({**had, "$meta": {"一覧に出ない変数": ghosts}}), encoding="utf-8")
+            rc, out = go(variables("Mobile", {"一覧に出ない変数": [], "一覧に出ない変数を探した所": ["別名の先"]}))
+            ck(rc == 0 and word in out and "見ていません" not in out, f"画面だけが結んでいる変数を言わない: {out}")
+        # モードが1つだけになったら、画面の数を 0 枚と言わない（本物の Figma で分かった形）
+        one = variables("Mobile")
+        fr.write_text(json.dumps(had), encoding="utf-8")
+        go(one, "--update")
+        one["collections"]["Gap"] = {**one["collections"]["Gap"], "modes": ["Desktop"], "defaultMode": "Desktop", "modeIds": {"Desktop": "gone"}}
+        rc, out = go(one)
+        ck(rc == 1 and "0 枚" not in out and "モードが1つだけになった" in out, f"モードが1つになったのに、影響する画面が 0 枚と言った: {out}")
         fr.write_text(json.dumps({"frames": {}}), encoding="utf-8")
         ck(go(variables("Mobile"))[0] == 2, "画面が無いのに 2 でない")
     print("self-test: OK" if ok else "self-test: NG")

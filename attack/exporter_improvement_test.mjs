@@ -158,6 +158,65 @@ test('コレクションの一覧に出ない変数を、値つきで名指し�
   const no=await variables(vars,[col(['v1'])],{noList:true});
   assert.ok(!no.$meta['一覧に出ない変数を探した所'].includes('ファイルの変数の一覧'));
 });
+// ── 層に結んであるのに、変数の一覧に出ない変数（#239・本物の Figma で、消した変数が部品の塗りに残っていた）
+const ghostly=()=>{
+  const vars={'VariableID:1:1':{id:'VariableID:1:1',name:'Primary',resolvedType:'COLOR',valuesByMode:{l:red}},
+    'VariableID:1:6':{id:'VariableID:1:6',name:'Chart/3',resolvedType:'COLOR',variableCollectionId:'C:1',valuesByMode:{l:red,d:alias('VariableID:1:1')}},
+    'VariableID:1:7':{id:'VariableID:1:7',name:'Gone/Shadow',resolvedType:'COLOR',valuesByMode:{l:red}},
+    'VariableID:abc/1:2':{id:'VariableID:abc/1:2',name:'外',remote:true,valuesByMode:{}}};
+  const paint=id=>({type:'SOLID',color:red,boundVariables:{color:alias(id)}});
+  const leaf=(id,more)=>({id,type:'RECTANGLE',name:id,width:10,height:10,x:0,y:0,...more});
+  const kids=[leaf('3:1',{fills:[paint('VariableID:1:1')]}),leaf('3:2',{fills:[paint('VariableID:1:6')],boundVariables:{fills:[alias('VariableID:1:6')]}}),
+    leaf('3:3',{effects:[{type:'DROP_SHADOW',boundVariables:{color:alias('VariableID:1:7')}}]}),leaf('3:4',{fills:[paint('VariableID:abc/1:2')]}),
+    leaf('3:5',{strokes:[{type:'SOLID',color:red},{type:'GRADIENT_LINEAR',gradientStops:[{position:0,color:red,boundVariables:{color:alias('VariableID:9:9')}}]}]}),leaf('3:6',{fills:[paint('VariableID:1:6')]})];
+  const figma={mixed:Symbol(),getStyleByIdAsync:async()=>null,getNodeByIdAsync:async()=>null,variables:{getVariableByIdAsync:async id=>vars[id]||null,
+    getLocalVariableCollectionsAsync:async()=>[{id:'C:1',name:'色',variableIds:['VariableID:1:1']}]}};
+  return {figma,kids,want:[{id:'VariableID:1:6',name:'Chart/3',type:'COLOR',collectionId:'C:1',values:{l:'#ff0000',d:{alias:'VariableID:1:1'}},from:'3:2'},
+    {id:'VariableID:1:7',name:'Gone/Shadow',type:'COLOR',collectionId:null,values:{l:'#ff0000'},from:'3:3'},{id:'VariableID:9:9',name:null,from:'3:5'}]};
+};
+test('画面の器と部品の器が、一覧に出ない変数を名指しする（#239）',async()=>{
+  const {figma,kids,want}=ghostly();
+  const frames=(await readFile(new URL('exporters/export_frames.js',root),'utf8')).replaceAll('{{節の名前}}','Screens').replaceAll('{{ページ名}}','Comp').replaceAll('{{版面の幅}}','300');
+  const fr={id:'1:1',type:'FRAME',name:'画面',width:300,height:400,x:0,y:0,children:kids};
+  figma.root={children:[{name:'Comp',type:'PAGE',loadAsync:async()=>{},children:[{name:'Screens',type:'SECTION',children:[fr]}]}]};
+  assert.deepEqual(JSON.parse(await new AsyncFunction('figma',frames)(figma)).$meta['一覧に出ない変数'],want);
+  const manifest=await new AsyncFunction('figma',frames.replace("const TRANSFER_MODE = 'full'","const TRANSFER_MODE = 'manifest'"))(figma);
+  assert.deepEqual(JSON.parse(manifest).$meta['一覧に出ない変数'],want);
+  const pre=(await readFile(new URL('exporters/_preamble.js',root),'utf8')).replace(/^const ALLOW_PAGES[^\n]*$/m,"const ALLOW_PAGES = ['Comp'];");
+  const comps=pre+(await readFile(new URL('exporters/export_components.js',root),'utf8'));
+  const page={type:'PAGE',name:'Comp',loadAsync:async()=>{}},part={id:'5:1',key:'k',type:'COMPONENT',name:'Card',width:9,height:9,x:0,y:0,children:kids,parent:page};
+  page.findAllWithCriteria=({types})=>types[0]==='COMPONENT'?[part]:[];
+  figma.root={children:[page]};
+  assert.deepEqual(JSON.parse(await new AsyncFunction('figma',comps)(figma)).$meta['一覧に出ない変数'],want);
+  // 一覧を読む機能が無ければ、空ではなく null（見ていない）
+  delete figma.variables.getLocalVariableCollectionsAsync;
+  assert.equal(JSON.parse(await new AsyncFunction('figma',comps)(figma)).$meta['一覧に出ない変数'],null);
+});
+test('1つのコレクションが戻りの上限を超えても、分けて取り切れる（#239）',async()=>{
+  const {mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+  const vars=Array.from({length:300},(_,i)=>({id:'v'+i,name:'Surface/とても長い名前の色/'+i,description:'説明\u2028😀"'+i,valuesByMode:{l:red,d:i?alias('v0'):red}}));
+  vars.push({id:'x1',name:'迷子',hiddenFromList:false,valuesByMode:{l:red}});
+  const src=await readFile(new URL('exporters/export_variables.js',root),'utf8'),by=Object.fromEntries(vars.map(v=>[v.id,{resolvedType:'COLOR',scopes:[],variableCollectionId:'C:1',key:'k'+v.id,...v}]));
+  const figma={fileKey:'KEY',variables:{getLocalVariableCollectionsAsync:async()=>[col(vars.slice(0,300).map(v=>v.id))],getVariableByIdAsync:async id=>by[id]||null,getLocalVariablesAsync:async()=>Object.values(by)},
+    getLocalTextStylesAsync:async()=>[{name:'Body/M',fontName:{family:'A',style:'B'},fontSize:16,boundVariables:{}}],getLocalEffectStylesAsync:async()=>[],getLocalPaintStylesAsync:async()=>[]};
+  const run=n=>new AsyncFunction('figma',src.replace('const PART = 0;',`const PART = ${n};`))(figma);
+  const first=await run(0),of=JSON.parse(first).$part.of,dir=await mkdtemp(join(tmpdir(),'parts-'));
+  try {
+    assert.ok(of>=4,'分かれていない: '+of);
+    const files=[];
+    for(let n=0;n<of;n++){const t=await run(n);assert.ok(Buffer.byteLength(t)<=18000,'戻りが大きすぎる: '+Buffer.byteLength(t));assert.ok(!t.includes('\u2028'));files.push(join(dir,n+'.json'));await writeFile(files[n],t);}
+    await assert.rejects(run(of));
+    const py=process.env.PYTHON??(process.platform==='win32'?'python':'python3'),out=join(dir,'out.json');
+    assert.throws(()=>execFileSync(py,['tools/variables_join.py',...files.slice(1),'--out',out],{cwd:fileURLToPath(root),stdio:'pipe'}));
+    execFileSync(py,['tools/variables_join.py',...files.reverse(),'--out',out],{cwd:fileURLToPath(root)});
+    const d=JSON.parse(await readFile(out,'utf8'));
+    assert.equal(d.collections['色'].variables.length,300);assert.equal(d.$meta.declared.variables,300);
+    assert.equal(d.collections['色'].variables[299].description,'説明\u2028😀"299');
+    assert.deepEqual(d.$meta['一覧に出ない変数'].map(x=>x.name),['迷子']);assert.equal(d.textStyles[0].name,'Body/M');
+    assert.equal(d.collections['色'].defaultMode,'Light');assert.equal(d.$meta.payloadDigest.value,JSON.parse(await run(0)).$part.payload);
+    execFileSync(py,['tools/digest_check.py','--dir',dir,'--allow-missing',...files.map(f=>f.split(/[\\/]/).pop())],{cwd:fileURLToPath(root)});
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
 test('コレクションの既定のモードを書く（#235）',async()=>{
   const d=await variables([{id:'v1',name:'A',valuesByMode:{l:red,d:red}}],[col(['v1'],{defaultModeId:'d'})]);
   assert.equal(d.collections['色'].defaultMode,'Dark');

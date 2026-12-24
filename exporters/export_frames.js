@@ -41,6 +41,7 @@
 //   - `ov=` … インスタンスの中で上書きした欄と値（`[[中の経路, {欄: 値}], …]`。#152）。
 //     引けない上書き（隠れた子への上書きなど）は `$meta.読めなかったもの` に並べる。
 //     案件は pack で notcaptured.json の「読めなかったもの」へ写す
+//   - `$meta.一覧に出ない変数` … 層に結んであるのに、変数の一覧に出ない変数（消したあとも結びつきだけ残った物など。#239）
 //   - JSON を入れる欄（`text=` `props=` `ov=`）では、行の区切りの `|` を JSON の書き方で逃がす
 //
 // **戻しが失われる形は 2 つあり、見分けられる**（#148）:
@@ -53,11 +54,47 @@
 function h(s){let x=0x811c9dc5;for(let i=0;i<s.length;i++){x^=s.charCodeAt(i)&0xFF;x=(x+((x<<1)+(x<<4)+(x<<7)+(x<<8)+(x<<24)))>>>0;}return x>>>0;}
 function hex(c){const b=x=>Math.round(x*255).toString(16).padStart(2,'0');const a=c.a==null?1:c.a;return '#'+b(c.r)+b(c.g)+b(c.b)+(a===1?'':b(a));}
 const R = x => x == null ? null : Math.round(x * 100) / 100;
+/** 層に結んである変数（ID → { v, from: 最初に見つけた層の ID }）。**変数の一覧に出ない変数を名指しする**ために溜める（#239）。
+ *  消したあとも結びつきだけ残った変数は、Figma のどの一覧にも出ず、ID を知っているときだけ引ける */
+const BOUND_VARS = new Map();
+async function varOf(id, n) {
+  if (!BOUND_VARS.has(id)) BOUND_VARS.set(id, { v: await figma.variables.getVariableByIdAsync(id), from: n ? n.id : null });
+  return BOUND_VARS.get(id).v;
+}
+/** その層が結んでいる変数を全部引く（行に書かない欄や、塗り・線・効果の中も） */
+async function noteVars(n) {
+  const ids = new Set();
+  const dig = x => {
+    if (!x || typeof x !== 'object') return;
+    if (x.type === 'VARIABLE_ALIAS' || (typeof x.id === 'string' && x.id.startsWith('VariableID:'))) { ids.add(x.id); return; }
+    for (const y of Object.values(x)) dig(y);
+  };
+  dig(n.boundVariables);
+  for (const k of ['fills', 'strokes', 'effects']) {
+    const list = rv(n, k);
+    for (const p of Array.isArray(list) ? list : []) { dig(p.boundVariables); for (const g of p.gradientStops || []) dig(g.boundVariables); }
+  }
+  for (const id of ids) await varOf(id, n);
+}
+/** 結んであるのに、変数の一覧（コレクション）に出ない変数。ライブラリの変数は除く。name が null なら、引くこともできない。
+ *  **null は「無い」ではなく「見ていない」**（一覧を読む機能が無い） */
+async function unlistedVars() {
+  if (!figma.variables.getLocalVariableCollectionsAsync) return null;
+  const listed = new Set(), out = [];
+  for (const c of await figma.variables.getLocalVariableCollectionsAsync()) for (const id of c.variableIds) listed.add(id);
+  const plain = x => x && x.type === 'VARIABLE_ALIAS' ? { alias: x.id } : x && typeof x.r === 'number' ? hex(x) : x;
+  for (const [id, { v, from }] of BOUND_VARS) {
+    if (listed.has(id) || (v && v.remote)) continue;
+    out.push(v ? { id, name: v.name, type: v.resolvedType, collectionId: v.variableCollectionId ?? null,
+      values: Object.fromEntries(Object.entries(v.valuesByMode || {}).map(([m, x]) => [m, plain(x)])), from } : { id, name: null, from });
+  }
+  return out;
+}
 async function bn(n, f) {
   const bv = n.boundVariables && n.boundVariables[f];
   const e = Array.isArray(bv) ? bv[0] : bv;
   if (!e) return null;
-  const v = await figma.variables.getVariableByIdAsync(e.id);
+  const v = await varOf(e.id, n);
   return v ? v.name : null;
 }
 /**
@@ -113,10 +150,10 @@ const NOT_READ = [];
 const NOT_READ_SEEN = new Set();
 /** 塗り 1 つ（#149）。単色は変数の名前（無ければ SOLID:#hex）、グラデーションは止め色を
  *  `変数名か#hex@位置` にして `>` でつなぐ、画像はハッシュの頭 8 桁 */
-async function paintOf(f) {
+async function paintOf(f, n) {
   const vn = async a => {
     if (!a) return null;
-    const v = await figma.variables.getVariableByIdAsync(a.id);
+    const v = await varOf(a.id, n);
     return v ? v.name : null;
   };
   if (f.type === 'SOLID') return (await vn(f.boundVariables && f.boundVariables.color)) || ('SOLID:' + hex(f.color));
@@ -136,7 +173,7 @@ async function fillsOf(n) {
   const v = await bn(n, 'fills');
   if (vis.length === 1 && vis[0].type === 'SOLID' && v) return v;
   const parts = [];
-  for (const f of vis) parts.push(await paintOf(f));
+  for (const f of vis) parts.push(await paintOf(f, n));
   return parts.join('+');
 }
 /** インスタンスの性質の値（#150）。VARIANT は of= に出すので書かない。名前の #id は落とす */
@@ -172,7 +209,7 @@ async function ovValue(node, f) {
         if (node.type === 'TEXT' && rv(node, 'textStyleId') &&
             ['fontSize', 'lineHeight', 'fontName', 'fontFamily', 'fontStyle', 'fontWeight'].includes(k)) {
           const e = Array.isArray(v) ? v[0] : v;
-          const variable = e?.id ? await figma.variables.getVariableByIdAsync(e.id) : null;
+          const variable = e?.id ? await varOf(e.id, node) : null;
           let resolved = null;
           try { resolved = variable?.resolveForConsumer(node)?.value; } catch (_) { /* 未取得は下で記録する */ }
           const actual = rv(node, k);
@@ -184,7 +221,7 @@ async function ovValue(node, f) {
         }
         const e = Array.isArray(v) ? v[0] : v;
         if (!e || !e.id) continue;
-        const x = await figma.variables.getVariableByIdAsync(e.id);
+        const x = await varOf(e.id, node);
         out[k] = x ? x.name : '?';
       }
       return out;
@@ -216,6 +253,7 @@ async function overridesOf(n) {
     let cur = node;
     while (cur && cur.id !== n.id) { path.unshift(cur.name); cur = cur.parent; }
     const vals = {};
+    await noteVars(node);
     for (const f of o.overriddenFields) {
       if (['name', 'x', 'y', 'relativeTransform', 'pluginData', 'autoRename', 'expanded'].includes(f)) continue;
       vals[f] = await ovValue(node, f);
@@ -227,6 +265,7 @@ async function overridesOf(n) {
 /** そのノードの「形」（位置を除いた全部）を1行で返す */
 async function shape(n) {
   const p = [];
+  await noteVars(n);
   for (const k of ['isMask', 'layoutPositioning', 'constraints', 'clipsContent', 'numberOfFixedChildren',
       'strokeAlign', 'strokeTopWeight', 'strokeRightWeight', 'strokeBottomWeight', 'strokeLeftWeight']) {
     const v = rv(n, k);
@@ -250,7 +289,7 @@ async function shape(n) {
   // 線の塗り・太さと向き・グリッド（#184。portfolio が案件の拡張 build-frames.mjs で足していた欄を共通にした）
   // 太さは辺ごとに違うと figma.mixed（Symbol）。rn を通して MIXED にする（素で R に入れると器が落ちる・2026-11-03 414）
   if (n.strokes && n.strokes.length) {
-    p.push('stroke=' + (await bn(n, 'strokes') || await paintOf(n.strokes[0])));
+    p.push('stroke=' + (await bn(n, 'strokes') || await paintOf(n.strokes[0], n)));
     if (n.type !== 'LINE') p.push('outline=' + [(await bn(n, 'strokeWeight')) || rn(n, 'strokeWeight'), n.strokeAlign].join(','));
   }
   if (n.type === 'LINE') {
@@ -462,7 +501,8 @@ if (TRANSFER_MODE !== 'full') {
   }
   // **「読めなかったもの」は件数とハッシュだけを載せ、本体は notread モードで分けて取る**（#182）。
   // 毎回全部を返すと 1 画面 7〜10KB になり、portfolio の Profile では 1 回に取れる行が 8〜17 行まで減った
-  const notRead = { notReadCount: NOT_READ.length, notReadHash: h(JSON.stringify(NOT_READ)) };
+  const notRead = { notReadCount: NOT_READ.length, notReadHash: h(JSON.stringify(NOT_READ)),
+    ...(TRANSFER_MODE === 'manifest' ? { 一覧に出ない変数: await unlistedVars() } : {}) };   // #239
   const result = safe(JSON.stringify(TRANSFER_MODE === 'notread'
     ? { mode: 'notread', start: NOT_READ_RANGE[0], items: NOT_READ.slice(NOT_READ_RANGE[0], NOT_READ_RANGE[1]), $meta: notRead }
     : { mode: TRANSFER_MODE, frames, $meta: notRead }));
@@ -477,5 +517,5 @@ if (TRANSFER_MODE !== 'full') {
 }
 // **区切り文字を逃がして返す**（#148）。FNV は元の文字で取ってある（JSON として読めば元に戻る）
 return safe(JSON.stringify({ frames: out,
-  $meta: { 読めなかったもの: NOT_READ },
+  $meta: { 読めなかったもの: NOT_READ, 一覧に出ない変数: await unlistedVars() },
   digest: { algo: 'FNV-1a 32bit', rows: Object.keys(out).length, chars: body.length, value: h(body) } }));

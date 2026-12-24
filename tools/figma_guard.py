@@ -331,7 +331,7 @@ class Work:
         self.write(f'{phase}.json', {'fileKey': self.conf.file_key, 'file': head['file'], 'plan': req['plan'], 'first': min(times).isoformat(),
                                      'last': max(times).isoformat(), 'total': head['total'], 'missing': head['missing'],
                                      'outside': head['outside'], 'hash': h64(dumps(chunks)), 'chunks': chunks})
-        print(f'{LABEL[phase]}を保存しました: {head["total"]} 個（Figma「{head["file"]}」・{local(min(times))}〜{local(max(times))}）')
+        print(f'{LABEL[phase]}を保存しました: {head["total"]} 個（fileKey {self.conf.file_key}・{local(min(times))}〜{local(max(times))}）')
         if phase == 'before':
             self.earlier(min(times))
         return True
@@ -514,7 +514,7 @@ def report(work):
     red, plain, unsure = compare(before, after, keep)
     old, new = tree(before), tree(after)
     work.write('diff.json', {'keep': red, 'scope': plain, 'unread': unsure})
-    print(f'「{work.name}」Figma「{after["file"]}」: 前 {before["total"]} 個（{local(when(before["first"]))}）→ 後 {after["total"]} 個（{local(when(after["first"]))}）')
+    print(f'「{work.name}」（fileKey {after["fileKey"]}）: 前 {before["total"]} 個（{local(when(before["first"]))}）→ 後 {after["total"]} 個（{local(when(after["first"]))}）')
     between = work.others(when(before['last']), when(after['first']))
     print(f'  前と後の間に、この機体の会話から Figma を書き換えたかもしれない呼び出し: {len(between)} 回')
     work.earlier(when(before['first']))

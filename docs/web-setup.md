@@ -69,7 +69,7 @@ TSX/JSXでは、色・余白・角丸を構文から読みます。解析でき�
 
 ## 4. Figmaを機械で書き出す
 
-- `exporters/export_variables.js` はVariablesの全モードとText/Effect/Color Stylesを読みます。コレクションを絞るときは `COLLECTION_SCOPE` に案件の名前を指定します。戻りの `collections` は名前をキーとする辞書です。既存生成器が配列形式を読む場合は読み取りの接続が必要です。
+- `exporters/export_variables.js` はVariablesの全モードとText/Effect/Color Stylesを読みます。コレクションを絞るときは `COLLECTION_SCOPE` に案件の名前を指定します。戻りの `collections` は名前をキーとする辞書です。既存生成器が配列形式を読む場合は読み取りの接続が必要です。1回の戻りに収まらないときは分かれて返るので、`tools/variables_join.py` でつなぎます（`exporters/README.md`）。
 - `exporters/export_components.js` は部品の全変異を読みます。
 - `exporters/export_frames.js` は画面のノード木、SLOTの差し込み、上書き、マスク、配置制約、線幅、箇条書き区間を読みます。
 - `$meta.読めなかったもの` は案件側の限界宣言へ届けます。取得不能な字下げの描画実寸や、照合できない文字変数を推測で補いません。

@@ -143,6 +143,8 @@ def merge(manifest, chunks, previous=None):
             result[fid]['ids'] = ids
     doc = {'frames': result, '$meta': {'読めなかったもの': unseen, 'transferVerified': True,
             'declared': {'screens': len(result)}}}
+    if '一覧に出ない変数' in mmeta:      # 2026-12-25 からの器（#239）
+        doc['$meta']['一覧に出ない変数'] = mmeta['一覧に出ない変数']
     doc['$meta']['payloadDigest'] = payload_digest(doc)
     return doc
 
@@ -178,6 +180,8 @@ def self_test():
     rows_n = [dict(chunks[0], **{'$meta': nmeta})]
     got = merge(man_n, rows_n + [{'mode': 'notread', 'start': 0, 'items': nr[:1], '$meta': nmeta},
                                  {'mode': 'notread', 'start': 1, 'items': nr[1:], '$meta': nmeta}])
+    ghost = [{'id': 'VariableID:1:9', 'name': 'Chart/3', 'from': '1:1'}]
+    assert merge(dict(man_n, **{'$meta': {**nmeta, '一覧に出ない変数': ghost}}), rows_n + [{'mode': 'notread', 'start': 0, 'items': nr, '$meta': nmeta}])['$meta']['一覧に出ない変数'] == ghost
     assert got['$meta']['読めなかったもの'] == nr and got['frames']['1:1'] == frame
     failures += [lambda: merge(man_n, rows_n + [{'mode': 'notread', 'start': 0, 'items': nr[:1], '$meta': nmeta}]),  # 欠け
                  lambda: merge(man_n, rows_n + [{'mode': 'notread', 'start': 0, 'items': [nr[1], nr[0]], '$meta': nmeta}]),  # 入れ替わり

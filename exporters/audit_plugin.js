@@ -3,7 +3,7 @@
 // **手で貼って使う物ではありません。**`tools/figma_audit.py` が、`direct_read.js` の答え方の部分と
 // `audit_core.js` の後ろにこれをつなぎ、`REQ` を頭に付けてスクリプトを作ります。**読むだけで、Figma は変えません。**
 //
-// REQ.mode: outline（REQ.page の単位の一覧）/ units（REQ.ids の点検）/ words（表記の揃い）
+// REQ.mode: outline（REQ.page の単位の一覧と、層を数えた分）/ count（数える続き）/ units（REQ.pieces の点検）/ words（REQ.pieces の表記の揃い）
 // 戻りが1回に収まらないときは、同じ計算をやり直して REQ.slice 番目だけを返します。ハッシュが違えば、途中で Figma が動いています。
 
 // 見えない層も読む（既定で飛ばす設定だと、隠れている数が REST と食い違う）。読み方の設定で、ファイルは変わらない
@@ -21,6 +21,8 @@ const paintsOf = v => (Array.isArray(v) ? v : []).filter(p => p.visible !== fals
 const RECS = new Map();
 const A = {
   kids: n => n.children || [],
+  refs: n => g(n, 'componentPropertyReferences'),
+  word: n => ({ id: n.id, name: n.name, type: n.type, vis: n.visible !== false, chars: n.type === 'TEXT' ? n.characters : null }),
   rec(n) {
     if (RECS.has(n.id)) return RECS.get(n.id);
     const bv = g(n, 'boundVariables') || {}, one = k => idsIn(bv[k])[0] || null, type = n.type;
@@ -68,32 +70,46 @@ const A = {
 };
 const chosen = figma.root.children.filter(p => REQ.pages.includes(p.name));
 let result;
-if (REQ.mode === 'outline') {
+/** 固まり1つを、点検が歩ける形にする。外側の様子（隠れている・部品の中・部品の本体）は、親をたどって決める */
+async function openPiece([, id, , from, to]) {
+  const node = await figma.getNodeByIdAsync(id);
+  if (!node) return null;
+  if (from === -1 && A.kids(node).length !== to) return { moved: true };
+  const range = from >= 0, chain = [];
+  let page = range ? node : node.parent, section = null, vis = true;
+  for (; page && page.type !== 'PAGE'; page = page.parent) { chain.push(page); if (page.type === 'SECTION' && !section) section = page.id; if (page.visible === false) vis = false; }
+  const inside = chain.filter(p => p.type !== 'SECTION'), near = inside[0];   // 単位の中の親。一番外が単位そのもの
+  return { node, page: page.name, section, vis, self: from === -1, top: inside[inside.length - 1] || node, kids: range ? A.kids(node).slice(from, to) : null,
+    up: { vis, inst: inside.some(p => p.type === 'INSTANCE'), def: inside.some(p => p.type === 'COMPONENT' || p.type === 'COMPONENT_SET'),
+      set: near && near.type === 'COMPONENT_SET' ? A.rec(near) : null } };
+}
+if (REQ.mode === 'outline' || REQ.mode === 'count') {
   const p = chosen.find(x => x.name === REQ.page);
   if (!p) return answer({ error: `ページがありません: ${REQ.page}（いまのページ: ${figma.root.children.map(x => x.name).join('・')}）` });
   await p.loadAsync();
-  result = { file: figma.root.name, page: { name: p.name, ...unitsOf(A, p) }, unread: figma.root.children.filter(x => !REQ.pages.includes(x.name)).map(x => x.name) };
-} else if (REQ.mode === 'words') {
-  for (const p of chosen) await p.loadAsync();
-  result = auditWords(A, chosen.map(p => ({ name: p.name, node: p })), REQ.opt);
+  const { units, sections, nodes } = unitsOf(A, p), unitsHash = h64(units.map(u => u.id).join(' '));
+  if (REQ.unitsHash && REQ.unitsHash !== unitsHash) return answer({ error: '数えている途中で、ページの画面の並びが変わりました。start からやり直してください' });
+  const plan = await planFrom(A, nodes, REQ.stack, REQ.limit, REQ.budget, id => figma.getNodeByIdAsync(id));
+  result = REQ.mode === 'count' ? plan
+    : { ...plan, unitsHash, page: { name: p.name, units, sections }, unread: figma.root.children.filter(x => !REQ.pages.includes(x.name)).map(x => x.name) };
 } else {
   const units = [];
   for (const p of chosen) if (REQ.load.includes(p.name)) await p.loadAsync();
-  for (const id of REQ.ids) {
-    const node = await figma.getNodeByIdAsync(id);
-    if (!node) return answer({ error: '一覧を読んだあとに消えた単位があります: ' + id });
-    let page = node, section = null, vis = true;
-    for (let q = node.parent; q; q = q.parent) { page = q; if (q.type === 'PAGE') break; if (!section && q.type === 'SECTION') section = q.id; if (q.visible === false) vis = false; }
-    units.push({ node, page: page.name, section, vis });
+  for (const piece of REQ.pieces) {
+    const u = await openPiece(piece);
+    if (!u) return answer({ error: '一覧を読んだあとに消えた単位があります: ' + piece[1] + '（start からやり直してください）' });
+    if (u.moved) return answer({ error: '数えたあとに中の層が増えたか減りました。start からやり直してください: ' + piece[1] });
+    units.push(u);
   }
-  result = await auditUnits(A, units, REQ.opt);
+  result = REQ.mode === 'words' ? auditWords(A, units, REQ.opt, REQ.whole) : await auditUnits(A, units, REQ.opt);
 }
 const whole = JSON.stringify(result), cuts = [0];
 while (cuts[cuts.length - 1] < whole.length) {
   let end = cuts[cuts.length - 1], size = 0;
   while (end < whole.length && size < 16000) {
     const ch = String.fromCodePoint(whole.codePointAt(end));      // 絵文字の途中で切らない
-    size += ch === '"' || ch === '\\' ? 2 : ch.charCodeAt(0) < 128 ? 1 : 6;
+    const c = ch.codePointAt(0);
+    size += ch === '"' || ch === '\\' ? 2 : c < 128 ? 1 : c === 0x2028 || c === 0x2029 || c === 0x85 || (c >= 0xd800 && c < 0xe000) ? 6 : size8(ch);
     end += ch.length;
   }
   cuts.push(end);

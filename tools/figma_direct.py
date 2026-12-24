@@ -570,6 +570,19 @@ class Reading:
                 out[k] = v
         return out
 
+    def ghosts(self):
+        """層に結んであるのに、変数の一覧に出ない変数（#239）: ({ID: 名前と場所}, 全部で何件か分からないか)。"""
+        out, partial = {}, False
+        for s in self.req.of('digest'):
+            g = self.data(s).get('ghosts')
+            if g is None:
+                partial = True
+                continue
+            partial = partial or g['total'] > len(g['first'])
+            for v in g['first']:
+                out.setdefault(v['id'], v)
+        return out, partial
+
     def check_age(self):
         first = min(self.used)
         age = (now() - first).total_seconds() / 60
@@ -643,7 +656,7 @@ def evaluate(case, req, roots=None):
     info = {'first': first, 'last': max(r.used), 'changed': changed, 'new': new, 'placed': placed, 'frames': frames,
             'unread': sum(v[3] for v in now_units.values() if v[0] is not None), 'inside': case.inside(), 'notes': r.notes, 'reading': r, 'no_ids': sum(u.ids is None for u in case.units.values()),
             'counts': {k: sum(u.kind == k for u in case.units.values()) for k in ('frame', 'component')},
-            'excluded': [i for i in case.excluded if i in frames], 'file': r.data(req.of('inventory')[0]).get('file')}
+            'excluded': [i for i in case.excluded if i in frames]}
     return diff, unseen, info
 
 
@@ -656,11 +669,16 @@ def report(case, req, folder, roots=None):
             print(f'  - {n}', file=sys.stderr)
         return 2
     c = info['counts']
-    print(f'{HOW}: 画面 {c["frame"]}・部品の変異 {c["component"]}（Figma「{info["file"]}」・読んだ時刻 {local(info["first"])}〜{local(info["last"])}）')
+    print(f'{HOW}: 画面 {c["frame"]}・部品の変異 {c["component"]}（fileKey {case.file_key}・読んだ時刻 {local(info["first"])}〜{local(info["last"])}）')
     print(f'  比べた候補: {case.candidate()}')
     print('  **版の番号は取れないので保証しません。**このあとの Figma の変更と、変数の値は見ていません')
     print(f'  **見ていない所**: 器が読めなかったもの {info["unread"]} 件（深すぎる子・引けない上書きなど）・'
           f'部品の中 {info["inside"]} 件（元の部品を比べていないインスタンス）。ここだけが変わっていても分かりません')
+    ghosts, partial = info['reading'].ghosts()
+    if ghosts or partial:
+        print(f'  注意: 層に結んであるのに、変数の一覧に出ない変数 {len(ghosts)} 件{"以上" if partial else ""}（消した変数の結びつきが残った物など。#239）')
+        for v in ghosts.values():
+            print(f'    {v["name"] or "（引けません）"}（{v["id"]}・例 {v["from"]}）')
     if info['no_ids']:
         print(f'  {info["no_ids"]} 件は、写しにノードの ID の一覧が無いので、行だけを比べました')
     if info['excluded']:
@@ -839,6 +857,12 @@ def apply(case, req, roots, write, drop):
     old_unread = [x for x in meta.get('読めなかったもの') or []
                   if not (isinstance(x, dict) and str(x.get('instance')) in stale)]
     meta['読めなかったもの'] = old_unread + [x for _, u in new.values() for x in u]
+    ghosts, partial = r.ghosts()
+    fresh = {v['id']: v for s in req.of('manifest') for v in r.data(s).get('ghosts') or []} if req.data['fetch'] else {}
+    if ghosts or fresh or '一覧に出ない変数' in meta:
+        # 全部の画面を読んで分かった物だけを残す。数えきれなかったときは、前の物を消さない
+        was = {v['id']: v for v in meta.get('一覧に出ない変数') or []}
+        meta['一覧に出ない変数'] = [fresh.get(i) or was.get(i) or ghosts[i] for i in {**(was if partial else {}), **ghosts, **fresh}]
     if 'digest' in doc:
         body = dumps(frames)
         doc['digest'] = {'algo': 'FNV-1a 32bit', 'rows': len(frames), 'chars': len(body.encode('utf-16-le', 'surrogatepass')) // 2,
@@ -986,7 +1010,7 @@ class FakeFigma:
     def __init__(self):
         self.units = {'1:1': ['frame', '最初', 'Home', ['0|最初|FRAME|300|400|0|0', '1|見出し😀|TEXT|10|20|0|0'], ['1:1', ['1:2', '1:3']]],
                       '1:9': ['frame', '次', 'Home', ['0|次|FRAME|300|400|0|0'], ['1:9']]}
-        self.unread, self.parts = 0, {}
+        self.unread, self.parts, self.ghosts = 0, {}, []
         self.gone, self.pages = set(), ['Design', 'Archive']
 
     def run(self, req):
@@ -1001,7 +1025,8 @@ class FakeFigma:
             return {**base, 'total': len(items), 'start': req['start'], 'next': end, 'listHash': h64(dumps(items)), 'items': items[req['start']:end]}
         us = {i: live.get(i) for i in req['ids']}
         if req['mode'] == 'digest':
-            return {**base, 'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4])), self.unread] if u else [i, None] for i, u in us.items()]}
+            return {**base, 'ghosts': {'total': len(self.ghosts), 'first': [{k: v for k, v in g.items() if k != 'values'} for g in self.ghosts[:10]]},
+                    'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4])), self.unread] if u else [i, None] for i, u in us.items()]}
         frames = {}
         for i, u in us.items():
             fh, unread = frame_hash(dumps([u[2], u[1], u[3]])), [{'instance': i, 'why': '見本'}]
@@ -1013,7 +1038,7 @@ class FakeFigma:
                 w = req['want'][i]
                 frames[i] = {'frameHash': fh, 'rows': {str(k): u[3][k] for k in w['rows']}, 'ids': {str(k): u[4][k] for k in w['rows']},
                              'unreadStart': w['unread'][0], 'unread': unread[slice(*w['unread'])], 'unreadHash': frame_hash(dumps(unread))}
-        return {**base, 'frames': frames}
+        return {**base, 'frames': frames, **({'ghosts': self.ghosts} if req['mode'] == 'manifest' else {})}
 
 
 def self_test():
@@ -1260,6 +1285,17 @@ def self_test():
         ck(sorted(x['why'] for x in after['$meta']['読めなかったもの']) == ['残す', '見本', '見本'], '「読めなかったもの」の入れ替えが違う')
         ck(after['digest']['value'] == frame_hash(dumps(after['frames'])) and after['$meta']['directUpdates'][0]['ids'] == ['1:1', '5:5'], 'ハッシュか記録が古いまま')
         ck(cli('check')[0] == 0, '差し替えたのに一致しない')
+        # 結んであるのに、変数の一覧に出ない変数（#239）。名指しし、差し替えで書き出しにも残す
+        setup()
+        rc, out = full()
+        ck('変数の一覧に出ない変数' not in out, f'無いのに言った: {out}')
+        setup()
+        fig.units['1:1'][3][1] = '1|変えた'
+        fig.ghosts = [{'id': f'VariableID:1:{k}', 'name': f'消した変数{k}', 'values': {'m': '#ff0000'}, 'from': '1:1'} for k in range(12)]
+        rc, out = full()
+        ck('変数の一覧に出ない変数 10 件以上' in out and '消した変数3（VariableID:1:3・例 1:1）' in out, f'**一覧に出ない変数を名指ししない**: {out}')
+        refresh()
+        ck(cli('apply', '--write')[0] == 0 and read_json(root / 'frames.json')['$meta']['一覧に出ない変数'] == fig.ghosts, '書き出しに、一覧に出ない変数を残していない')
         # 行は同じで、中のノードだけ作り直された → 前の行を使い回さず、全部読む
         setup()
         fig.units['1:1'][4] = ['1:1', ['1:2', '1:8']]

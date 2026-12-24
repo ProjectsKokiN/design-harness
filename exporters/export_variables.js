@@ -1,4 +1,9 @@
 // VariablesとText/Effect/Color Stylesを全モードで書き出す。案件はCOLLECTION_SCOPEを指定する。
+//
+// **use_figma の戻りは約 20KB で切れます。**1つのコレクションだけで 42KB になった案件があるので、収まらないときは
+// 自分で分けて返します（#239）。戻りに `"$part": {"n": 0, "of": 4}` があったら、下の PART を 1・2・3 に替えて回し、
+// 返ってきた物をそのままファイルに置いて `tools/variables_join.py` でつなぎます（欠け・写し間違いは、ハッシュで止まります）。
+// 収まるときは、これまでと同じ形をそのまま返します。
 function val(n, key) {
   let v;
   try { v = n[key]; } catch (e) { return null; }
@@ -54,6 +59,7 @@ const out = { $meta: {
 }, collections: {}, textStyles: [], effectStyles: [], colorStyles: [] };
 
 // この案件の生成器が扱うコレクションだけを読む。Figmaの作業用コレクションは取り込まない。
+const PART = 0;               // 何番目を返すか（1回に収まらなかったときだけ 1 以上にする）
 const COLLECTION_SCOPE = []; // 空なら全コレクション。絞るときは案件が指定する。
 out.$meta.collectionScope = COLLECTION_SCOPE;
 
@@ -185,8 +191,41 @@ const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
   : JSON.stringify(v);
 const fnv = s => { let x = 0x811c9dc5; for (const ch of s) { x ^= ch.codePointAt(0) & 0xFF; x = (x + ((x << 1) + (x << 4) + (x << 7) + (x << 8) + (x << 24))) >>> 0; } return x >>> 0; };
 const payload = Object.fromEntries(Object.entries(out).filter(([k]) => k !== '$meta'));
-const body = canon(payload);
+// 値の無い欄（undefined）は JSON に出ないので、出る形にそろえてから数える
+const jsonOf = v => JSON.parse(JSON.stringify(v));
+const body = canon(jsonOf(payload));
 out.$meta.payloadDigest = { algo: 'FNV-1a 32bit', rows: Object.keys(payload).length, chars: [...body].length, value: fnv(body) };
+const size8 = s => { let n = 0; for (const ch of s) { const c = ch.codePointAt(0); n += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; } return n; };
+/** 途中で切れる区切り文字を、JSON の書き方で逃がす（#148）。JSON として読めば元に戻る */
+const safe = t => { let o = ''; for (const ch of t) { const c = ch.charCodeAt(0); o += c === 0x2028 || c === 0x2029 || c === 0x85 ? String.fromCharCode(92) + 'u' + c.toString(16).padStart(4, '0') : ch; } return o; };
 // ONLY_META: 中身を写し終えたあと、$meta だけを取り直すとき true にする
-if (typeof ONLY_META !== 'undefined' && ONLY_META) return JSON.stringify(out.$meta);
-return JSON.stringify(out);
+if (typeof ONLY_META !== 'undefined' && ONLY_META) return safe(JSON.stringify(out.$meta));
+const LIMIT = 17000;
+const whole = safe(JSON.stringify(out));
+if (size8(whole) <= LIMIT) {
+  if (PART) throw new Error('PART は 0 にしてください（1回に収まります）');
+  return whole;
+}
+// 分けるとき: [[入れる場所, 値], …] に並べ、1回に収まる分ずつ返す。一覧（変数・スタイル・$meta の一覧）は1件ずつに分ける
+const items = [];
+const spread = (path, v) => {
+  if (Array.isArray(v) && v.some(x => x && typeof x === 'object')) { items.push([path, []]); for (const x of v) items.push([[...path, '+'], x]); } else items.push([path, v]);
+};
+for (const [k, v] of Object.entries(out.$meta)) spread(['$meta', k], v);
+items.push([['collections'], {}]);
+for (const [name, c] of Object.entries(out.collections)) {
+  items.push([['collections', name], {}]);
+  for (const [k, v] of Object.entries(c)) spread(['collections', name, k], v);
+}
+for (const k of ['textStyles', 'effectStyles', 'colorStyles']) spread([k], out[k]);
+const parts = [[]];
+let used = 0;
+for (const x of items) {
+  const n = size8(safe(JSON.stringify(x))) + 1;
+  if (n > LIMIT) throw new Error('1件だけで戻りの上限を超えます: ' + x[0].join(' / ') + ' ' + ((x[1] && x[1].name) || ''));
+  if (used + n > LIMIT) { parts.push([]); used = 0; }
+  parts[parts.length - 1].push(x);
+  used += n;
+}
+if (!parts[PART]) throw new Error('PART は 0〜' + (parts.length - 1) + ' です');
+return safe(JSON.stringify({ $part: { n: PART, of: parts.length, payload: out.$meta.payloadDigest.value, items: fnv(canon(jsonOf(parts[PART]))) }, items: parts[PART] }));
