@@ -23,7 +23,7 @@ git worktree add -b work/header ../<リポジトリの名前>-header
 ## 2. 書きかけを消す・隠す操作で、確認を出す
 
 `templates/git-wip-guard.py` は、Claude Code の PreToolUse の hook です。`stash`・`reset --hard`・`checkout .`・`clean -f` などの前に、
-**書きかけが残っているときだけ**本人に確認を出します（消す操作なのに、どの場所の話かを読めないときも出します）。見る操作と、見ていない所は、ファイルの冒頭にあります。
+**書きかけが残っているときだけ**本人に確認を出します（消す操作なのに、どの場所の話かを読めないときも、書きかけの有無に関係なく出します。例: `git worktree remove --force "$1"`）。見る操作と、見ていない所は、ファイルの冒頭にあります。
 
 案件だけに入れるなら、`.claude/settings.json` に足します（Windows は `python3` を `python` に）。
 

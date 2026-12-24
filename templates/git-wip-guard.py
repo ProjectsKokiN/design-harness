@@ -32,7 +32,8 @@
 - `reset`（`--hard` なし）で、add しておいた印が外れること
 - `git submodule foreach '…'` の中・`$G stash` のように git の名前そのものが変数の形・`echo "git stash" | sh`
 - 同じ文の中で、先に作った物（`git stash pop; git reset --hard`・`echo x > a.txt; git checkout a.txt`）。先に `git add` した新しいファイルは見ます
-- `git submodule foreach` のほか、スクリプトの引数（`$1`）や `while read` で受け取る場所は読めないので、消す操作なら、書きかけが無くても確認が出ます
+- スクリプトの引数（`$1`）や `while read` で受け取る場所は読めないので、消す操作（`git worktree remove --force "$1"` など）なら、書きかけが無くても確認が出ます。
+  読めないときは確認を出す側に倒す、と決めた動きです
 - `git add -A && git commit -m x && git reset --hard` は、先に commit されることまでは見ないので、確認が出ます
 - `git clone … && cd 新しい場所 && git reset --hard` は、まだ無い場所へ移れないと読むので、いまの場所の書きかけで確認が出ます
 - 確認のあとに、ほかの AI が書いた分
