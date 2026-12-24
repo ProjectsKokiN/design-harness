@@ -75,7 +75,7 @@
 | `tools/_exclusions.py` | 検査から除外した物に、代わりの検査があるかを確かめる部品。`stage_check.py --stages` が呼ぶ（#238） |
 | `tools/_figma_typings.py` | **Figma の公式の型定義から、ノードのプロパティ名と取りうる値を読む部品**（import するだけ）。読むべきプロパティの一覧の見直しに使う |
 | `tools/_submodules.py` | **submodule の置き場を `.gitmodules` から導く**（各道具が import するだけ。単体では回さない）。名前で `harness` を外していたため、ハーネス一式を `site/design/harness/` に置く案件では**案件のファイルまで全部外れて0 件**になっていた（#97 / #105） |
-| `tools/issue_scan.py` | 前回まとめた日時以降のやりとりを取り出す（`/harness-issues` が使う） |
+| `tools/issue_scan.py` | 前回まとめた所より後のやりとりを取り出す（`/harness-issues` が使う）。Claude Code と Codex の両方。会話の題・役割で絞れる |
 | **`seeds/<stack>/`** | 種のひな形（わざと違反させたコード）。案件の `design/seeds/` へコピーする |
 | **`tools/gen_io.py`** | **生成器の入出力の基盤**（書き出しを読む・件数を照合・生成物を LF で書く・色の変換） |
 | **`tools/issue_sync.py`** | **直せていない課題を GitHub の Issue に写す**（`--check` は網なし・`--inbox` は全リポジトリ一覧） |
