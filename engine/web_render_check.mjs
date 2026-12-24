@@ -60,9 +60,9 @@ export const INIT = () => {
   // 違反に数えなかった物を、型ごとに要素の数で数える（同じ要素を、測る時点ごとに数え直さない・#233）
   S.passed = {}; S.passedNames = {}; S.known = new Set(); S.looked = new Set(); S.drew = false;
   const passedSeen = {};
-  S.pass = (kind, el) => {
+  S.pass = (kind, el, note = '') => {
     const seen = passedSeen[kind] ??= new WeakSet();
-    if (!seen.has(el)) { seen.add(el); S.passed[kind] = (S.passed[kind] ?? 0) + 1; (S.passedNames[kind] ??= new Set()).add(S.desc(el)); }
+    if (!seen.has(el)) { seen.add(el); S.passed[kind] = (S.passed[kind] ?? 0) + 1; (S.passedNames[kind] ??= new Set()).add(S.desc(el) + note); }
   };
   // その要素の字を切る枠。**自分の枠も入れる**（自分の overflow・行数の指定・1×1px の隠し方は、自分の字を切る・#218）。
   // position: fixed・absolute は、位置の基準にならない祖先には切られない
@@ -177,6 +177,8 @@ export const INIT = () => {
       if (!drawn(ps)) continue;
       // 枠線と影は、位置が分からないので、字を覆える太さ（6px 以上）があるときだけ塗りに数える
       const thick = ['Top', 'Right', 'Bottom', 'Left'].some(s => parseFloat(ps[`border${s}Width`]) >= 6 && alpha(ps[`border${s}Color`]) > 0)
+        // 中身の大きさが無い疑似要素は、線そのもの。細くても、当たった点は線の上にある
+        || ['Top', 'Right', 'Bottom', 'Left'].some(s => parseFloat(ps[`border${s}Width`]) >= 1 && alpha(ps[`border${s}Color`]) > 0) && (parseFloat(ps.height) < 2 || parseFloat(ps.width) < 2)
         || /inset/.test(ps.boxShadow ?? '') && (ps.boxShadow.match(/-?[\d.]+px/g) ?? []).some(n => Math.abs(parseFloat(n)) >= 6);
       const p = Math.max(words(ps) ? inkAlpha(ps) : 0, /^url\(|-gradient\(/.test(ps.content) ? 2 : 0, back(ps), thick ? 1 : 0);
       if (p > 0 && only(el, pseudo, () => document.elementsFromPoint(x, y).includes(el))) v = Math.max(v, p === 2 ? 2 : p * parseFloat(ps.opacity));
@@ -267,25 +269,42 @@ export const INIT = () => {
   // **字どうしは、点ではなく塗られる範囲の重なりで見る**（#233。中心の1点だけでは、短い字・ずれた行を見逃す）
   S.covers = (el, k, points, skip, page) => {
     const out = new Map(), add = (h, v) => out.set(h, Math.max(out.get(h) ?? 0, v));
+    out.words = new Set();                  // 字で覆っている物。飾りの許しは、字には使わない
+    const need = Math.max(2, 0.15 * (k.b - k.t));
     for (const [x, y] of points) for (const h of S.over(el, x, y, skip)) {
       add(h, Math.max(S.paint(h, x, y), S.shadow(h, x, y)));
       // 中心は空いていても、横の枠線が字の高さの4分の1以上にかかっていれば覆っている
       const cs = getComputedStyle(h), q = box(h), tall = (k.b - k.t) / 4;
-      for (const [u, d, color] of [[q.t, q.t + parseFloat(cs.borderTopWidth), cs.borderTopColor], [q.b - parseFloat(cs.borderBottomWidth), q.b, cs.borderBottomColor]])
-        if (d - u >= tall && Math.min(d, k.b) - Math.max(u, k.t) >= tall) add(h, alpha(color) * opacity(h));
+      const side = (l, t, r, b, color) => {
+        const w = Math.min(r, k.r) - Math.max(l, k.l), d = Math.min(b, k.b) - Math.max(t, k.t);
+        if (Math.min(r - l, b - t) >= tall && w >= tall && d >= tall) add(h, alpha(color) * opacity(h));
+      };
+      const [bt, br, bb, bl] = ['Top', 'Right', 'Bottom', 'Left'].map(s => parseFloat(cs[`border${s}Width`]) || 0);
+      side(q.l, q.t, q.r, q.t + bt, cs.borderTopColor); side(q.l, q.b - bb, q.r, q.b, cs.borderBottomColor);
+      side(q.l, q.t, q.l + bl, q.b, cs.borderLeftColor); side(q.r - br, q.t, q.r, q.b, cs.borderRightColor);
+      // 箱の外に引いた線（outline）と、箇条書きの印。どちらも当たり判定には出ない
+      const ow = cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth) || 0, g = parseFloat(cs.outlineOffset) || 0, a = {l: q.l - g, t: q.t - g, r: q.r + g, b: q.b + g};
+      if (ow) {
+        side(a.l - ow, a.t - ow, a.r + ow, a.t, cs.outlineColor); side(a.l - ow, a.b, a.r + ow, a.b + ow, cs.outlineColor);
+        side(a.l - ow, a.t, a.l, a.b, cs.outlineColor); side(a.r, a.t, a.r + ow, a.b, cs.outlineColor);
+      }
+      if (cs.display === 'list-item' && (cs.listStyleType !== 'none' || cs.listStyleImage !== 'none')) {
+        const em = parseFloat(cs.fontSize), line = parseFloat(cs.lineHeight) || em * 1.2, inside = cs.listStylePosition === 'inside', x0 = inside ? q.l + bl : q.l - em * 1.5;
+        side(x0, q.t + bt, x0 + em * 1.5, q.t + bt + line, getComputedStyle(h, '::marker').color || cs.color);
+      }
     }
     for (const t of page.texts) {
       if (t.el === el || skip(t.el)) continue;
       const l = Math.max(k.l, t.k.l), r = Math.min(k.r, t.k.r), u = Math.max(k.t, t.k.t), d = Math.min(k.b, t.k.b);
       if (r - l < 2 || d - u < Math.max(2, 0.15 * Math.min(k.b - k.t, t.k.b - t.k.t))) continue;
-      if (S.over(el, (l + r) / 2, (u + d) / 2, skip).includes(t.host)) add(t.el, t.a);
+      if (S.over(el, (l + r) / 2, (u + d) / 2, skip).includes(t.host)) { add(t.el, t.a); out.words.add(t.el); }
     }
     // SVG の絵も、中心の1点ではなく、**描かれた線が字の範囲に入っている大きさ**で見る（細い線は、中心の点には当たらない）
     for (const t of page.shapes) {
       if (el.contains(t.el) || t.el.ownerSVGElement?.contains(el) || skip(t.el) || out.get(t.el) > 0) continue;
       const l = Math.max(k.l, t.k.l, 0), r = Math.min(k.r, t.k.r, innerWidth - 1), u = Math.max(k.t, t.k.t, 0), d = Math.min(k.b, t.k.b, innerHeight - 1);
       if (r - l < 2 || d - u < 2) continue;
-      const dx = Math.max(1, (r - l) / 160), dy = Math.max(1, (d - u) / 16), need = Math.max(2, 0.15 * (k.b - k.t));
+      const dx = Math.max(1, (r - l) / 160), dy = Math.max(1, (d - u) / 16);
       let a = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       scan: for (let y = u + dy / 2; y < d; y += dy) for (let x = l + dx / 2; x < r; x += dx) {
         if (!S.over(el, x, y, skip).includes(t.el)) continue;
@@ -301,9 +320,22 @@ export const INIT = () => {
       const grid = []; for (let i = 0; i < count; i++) for (const f of [0.25, 0.5, 0.75]) grid.push([k.l + (w * (i + 0.5)) / count, k.t + h * f]);
       for (const m of page.marks) {
         if (m.el === el || m.el.contains(el) || el.contains(m.el) || skip(m.el)) continue;
-        if (out.get(m.el) > 0) continue;
         const near = grid.filter(([x, y]) => S.over(el, x, y, skip).includes(m.el));
-        if (near.length && only(m.el, m.pseudo, () => near.some(([x, y]) => S.over(el, x, y, skip).includes(m.el)))) add(m.el, m.a);
+        if (near.length && only(m.el, m.pseudo, () => near.some(([x, y]) => S.over(el, x, y, skip).includes(m.el)))) { add(m.el, m.a); out.words.add(m.el); }
+      }
+    }
+    // 中心の点では塗っていない（か薄い）物が上にあるとき、**行の全体**を細かく見る。端だけを塗る疑似要素・中の要素を見逃さない
+    if ([...out.values()].some(v => v < 0.5)) {
+      const w = k.r - k.l, count = Math.min(60, Math.max(3, Math.ceil(w / 6))), run = new Map();
+      for (let i = 0; i < count; i++) {
+        const col = new Map(), x = k.l + (w * (i + 0.5)) / count;
+        for (const f of [0.25, 0.5, 0.75]) for (const h of S.over(el, x, k.t + (k.b - k.t) * f, skip)) {
+          const v = Math.max(S.paint(h, x, k.t + (k.b - k.t) * f), S.shadow(h, x, k.t + (k.b - k.t) * f));
+          if (v >= 0.05) { const c = col.get(h) ?? {n: 0, v: 0}; col.set(h, {n: c.n + 1, v: Math.max(c.v, v)}); }
+        }
+        // 細い縦線1本や、字の端に触れるだけの物は数えない（2列続けて、字の高さの半分以上）
+        for (const h of [...run.keys()]) if (!((col.get(h)?.n ?? 0) >= 2)) run.delete(h);
+        for (const [h, c] of col) if (c.n >= 2) { const was = run.get(h); run.set(h, c.v); if (was) add(h, Math.min(was, c.v)); }
       }
     }
     return out;
@@ -357,8 +389,9 @@ export const INIT = () => {
   const FOCUSABLE = 'a[href],area[href],button,input,select,textarea,summary,iframe,[tabindex],[contenteditable],audio[controls],video[controls]';
   const focusable = el => el.matches(FOCUSABLE) && el.tabIndex >= 0 && !el.disabled && !el.closest('[inert]')
     && getComputedStyle(el).visibility !== 'hidden' && el.getClientRects().length > 0;
+  const inPage = n => n.matches('a[href]') && n.href.includes('#') && n.href.split('#')[0] === location.href.split('#')[0];
   S.revealed = list => {
-    const out = new Set();
+    const out = new Map();
     if (!list.length) return out;
     const rules = [], undo = [];
     const walk = (group, parent) => {
@@ -436,8 +469,9 @@ export const INIT = () => {
         // 重ねると出る作りなのに重ねて出せない物は、focus で出ても数えない
         const broken = () => shows([['data-hr-hover', [...line, ...hiddenNodes]]]) || near(p => p.hover).some(host => shows([['data-hr-hover', up(host)]]));
         const byFocus = () => [...near(p => p.focus), ...near(p => p.within).flatMap(n => [n, ...n.querySelectorAll(FOCUSABLE)].slice(0, 20))]
-          .some(n => focusable(n) && shows([['data-hr-focus', [n]], ['data-hr-within', up(n)]]));
-        if (byHover || (byFocus() && !broken())) out.add(el);
+          // 見えていない物に focus が入って出るのは、画面の中へのリンク（「本文へ」）だけを認める。隠れたまま壊れたボタンと見分けられないため
+          .some(n => focusable(n) && (seen(n) >= 0.05 || inPage(n)) && shows([['data-hr-focus', [n]], ['data-hr-within', up(n)]]));
+        if (byHover || (byFocus() && !broken())) out.set(el, byHover ? 'hover' : 'focus');
       }
     } finally {
       for (const [r, own] of undo) r.selectorText = own;
@@ -706,10 +740,16 @@ function collect({allow, ignore}) {
         if (x < cl || x > cr || y < ct || y > cb) { S.pass('枠に切られて描かれない行', el); continue; }
         if (x < sl || x > sr || y < st || y > sb) { S.pass('スクロール枠の外', el); continue; }
         // ignore に書いた要素は、上に重なっていても無いものとして、その下の要素を相手にする（#192）
-        const cover = [...S.covers(S.host(el), line.ink, [[x, y]], ignored, page)].find(([h, v]) => {
+        const over = S.covers(S.host(el), line.ink, [[x, y]], ignored, page);
+        let clear = 1;                                       // 重なった薄い飾りは、濃さを合わせて見る
+        const cover = [...over].find(([h, v]) => {
           if (v === 0) { S.pass('何も塗っていない物の下', el); return false; }
           // 押せない飾り（薄いぼかし・影など）は、半分以上の濃さで塗っているときだけ「隠れている」とする
-          if (pressable.get(h) === false && v < 0.5) { S.pass('押せない薄い飾りの下', el); return false; }
+          if (pressable.get(h) === false && v < 0.5 && !over.words.has(h)) {
+            if (allowed('occluded', el, h)) return false;
+            clear *= 1 - v;
+            if (clear > 0.5) { S.pass('押せない薄い飾りの下', el, `（${desc(h)} 濃さ ${Math.round(v * 100)}%）`); return false; }
+          }
           if (allowed('occluded', el, h)) return false;
           return true;
         })?.[0];
@@ -754,7 +794,7 @@ function collect({allow, ignore}) {
   }
   const revealed = S.revealed([...dark.keys()].filter(el => !allowed('hidden', el)));
   for (const [el, o] of dark) {
-    if (revealed.has(el)) S.pass('hover・focus で出る物', el);
+    if (revealed.has(el)) S.pass('hover・focus で出る物', el, `（${revealed.get(el)}）`);
     else push('hidden', el, `見えない（不透明度 ${o.toFixed(2)}）`);
   }
   // 動きのイベントは要素ではなく名前で残るので、許可は名前で突き合わせる
@@ -776,9 +816,11 @@ function seen({selector, at, ignore}) {
   for (const el of els) {
     const texts = [...el.querySelectorAll('*'), el].filter(n => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(n.tagName))
       .flatMap(n => [...n.childNodes].filter(c => c.nodeType === 3 && c.textContent.trim()).map(c => [n, c]));
+    // 中の読み上げ専用の字は、ignore に書けば外れる（要素そのものを外して、読めたことにはしない）
+    const kept = texts.filter(([n]) => !ignore.some(sel => { const c = n.closest(sel); return c && c !== el && el.contains(c); }));
     const lines = () => {
       const all = [];
-      for (const [n, c] of texts) {
+      for (const [n, c] of kept) {
         const range = document.createRange(); range.selectNodeContents(c);
         // 字の大きさが 0 の行も残す（消すと、残りの行だけで読めることになる）。幅の無い折り返しの空白だけを除く
         const rects = [...range.getClientRects()], real = rects.filter(q => q.width > 0);
@@ -802,8 +844,14 @@ async function settle(page, ms) {
       return t && t.endTime === Infinity;
     }) && performance.now() - window.__hr.lastMut > 300, null, {timeout: ms, polling: 50});
     await page.waitForTimeout(100);
-    return true;
-  } catch { return false; }
+  } catch { return '動きが落ち着きません'; }
+  // 書体が届く前に測ると、代わりの書体の大きさで字の高さを決めてしまう。字を一度測ると、そこで使う書体の
+  // 読み込みが始まることがあるので、測ってから、そろうまで待つ（#233。WebKit で、行の重なりが時々出た）
+  try {
+    await page.evaluate(() => { window.__hr.scan(); });
+    await page.waitForFunction(() => document.fonts.status === 'loaded', null, {timeout: ms, polling: 50});
+    return null;
+  } catch { return '書体の読み込みが終わりません'; }
 }
 
 function validate(config) {
@@ -856,7 +904,8 @@ export async function check(config) {
         results.push({...where, status: 'failed', check: 'status', target: p.url, detail: `HTTP ${code} が返りました（${p.status !== undefined ? `宣言は ${p.status}` : '宣言が無いので 400 未満が要ります'}）。中身は測っていません`});
         return;
       }
-      if (!await settle(page, settleMs)) { results.push({...where, status: 'unverified', why: `${settleMs}ms たっても動きが落ち着きません（測れません）`}); return; }
+      const late = await settle(page, settleMs);
+      if (late) { results.push({...where, status: 'unverified', why: `${settleMs}ms たっても${late}（測れません）`}); return; }
       // 動きの無いページは一瞬で落ち着くので、記録が最低枚数たまるまで待つ
       await page.waitForFunction(n => window.__hr.frames >= n, MIN_FRAMES, {timeout: 2000}).catch(() => {});
       const frames = await page.evaluate(() => window.__hr.frames);
@@ -934,7 +983,7 @@ export async function check(config) {
     '`texts.notSeen` は、宣言したスクロール位置では一度も画面に入らず、見ていない字の数です（名前は `texts.names`）',
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS の規則を当てて測ります（スクリプトで出す物は hidden に数えます）',
-    '箱の外に引いた `outline`・箇条書きの印・疑似要素の細い線（6px 未満）・閉じた shadow DOM の中は、覆いに数えていません',
+    '閉じた shadow DOM の中と、箱のある疑似要素に付いた 6px 未満の枠線は、覆いに数えていません',
     '字と背景の色の差（白い背景の白い字など）は見ていません',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',
     'Safari の操作バー・iOS 実機は見ていません',
