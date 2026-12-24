@@ -204,7 +204,7 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
       // WebKit は、行からはみ出た字を中身の高さに入れないので、行の高さの型は Chromium だけに出る
       for (const r of checked) assert.deepEqual(r.passed, {...(browser === 'chromium' ? {'行の高さによる縦のはみ出し': 1} : {}), '何も塗っていない物の下': 2, '押せない薄い飾りの下': 1, 'スクロール枠の外': 1, 'hover・focus で出る物': 3}, say);
       // 件数だけでなく、名前も出る
-      for (const r of checked) for (const [k, n] of Object.entries(r.passed)) assert.ok(r.passedNames[k].length >= 1 && r.passedNames[k].length <= n, say);
+      for (const r of checked) for (const [k, n] of Object.entries(r.passed)) assert.ok(new Set(r.passedNames[k].map(name => name.split('（')[0])).size >= 1 && new Set(r.passedNames[k].map(name => name.split('（')[0])).size <= n, say);
       for (const r of checked) assert.ok(r.passedNames['押せない薄い飾りの下'].join() === '#under-fade（i.cover 濃さ 20%）' && r.passedNames['hover・focus で出る物'].includes('#tip（hover）') && r.passedNames['hover・focus で出る物'].includes('#skip（focus）'), say);
     });
   });
@@ -370,6 +370,72 @@ const ALLOWED = (() => {
     },
   };
 })();
+
+// 枠線・細い棒・影の中の絵の形（#233 の3回目の監査）。`bad` は字にかかる絵、`good` は、よく似ているが字にかからない絵
+const LINES = (() => {
+  const box = (more, text = '選ぶ欄の長い文字の列', css = '') => `<div class="box" style="width:300px;height:40px;${css}"><p id="t" style="white-space:nowrap;display:inline-block">${text}</p>${more}</div>`;
+  const at = (l, t, w, css, tag = 'i') => `<${tag} id="v" style="position:absolute;left:${l}px;top:${t}px;width:${w}px;height:${w}px;box-sizing:border-box;${css}"></${tag}>`;
+  const ring = 'border:3px solid #000;border-top-color:transparent;border-radius:50%', chev = 'border:solid #000;border-width:0 2px 2px 0;transform:rotate(45deg)';
+  const pseudo = (css, host = '') => `<style>#v::after{content:"";box-sizing:border-box;${css}}</style>` + box(`<b id="v" style="${host}"></b>`);
+  const shadow = inner => box('<x-b id="v" class="cover"></x-b>') + `<script>customElements.define('x-b', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '${inner}'; } })</script>`;
+  const card = (css, inner = '<p id="t">札の中の文です</p>') => `<style>.card{position:relative;margin:4px;padding:16px;width:260px}.card::after{content:"";position:absolute;pointer-events:none;${css}}</style><div class="card">${inner}</div>`;
+  return {
+    bad: {
+      '輪': box(at(70, 2, 20, ring)), '回した山形': box(at(74, 4, 12, chev)), '山形が字の端': box(at(130, 6, 12, chev)), '細い丸': box(at(70, 0, 24, 'border:1.5px solid #000;border-radius:50%')), '押せない輪': box(at(70, 2, 20, ring + ';pointer-events:none')),
+      '大きな丸の斜めの所': box(at(62, -6, 120, 'border:3px solid #000;border-radius:50%')), '二重線の丸': box(at(70, 0, 24, 'border:4px double #000;border-radius:50%')), '別々の丸みの枠': box(at(60, 3, 30, 'border:2px solid #000;border-radius:12px 2px 40% 0')), '三角': box(at(74, 8, 0, 'border:6px solid transparent;border-top-color:#000')),
+      '字の真ん中を横切る1pxの枠線': box('<i id="v" style="position:absolute;left:30px;top:9px;width:120px;height:28px;border:1px solid #d00;box-sizing:border-box"></i>'), '字の途中の縦の枠線': box('<a id="v" href="#x" style="position:absolute;left:60px;top:0;width:200px;height:40px;border-left:3px solid #333"></a>'), '字の真ん中の2pxの棒': box('<i id="v" style="position:absolute;left:0;top:14px;width:150px;height:2px;background:#000"></i>'),
+      '傾いた親の中の輪': box(`<div style="position:absolute;left:60px;top:0;width:30px;height:24px;transform:rotate(30deg)">${at(5, 2, 20, ring)}</div>`), '縮小した親の中の輪': box(`<div style="position:absolute;left:60px;top:0;width:60px;height:48px;transform:scale(.5);transform-origin:0 0">${at(10, 4, 40, 'border:6px solid #000;border-radius:50%')}</div>`),
+      '箱の外の線の丸': box(at(72, 4, 16, 'outline:2px solid #000;border-radius:50%')), '箱の内の線': box(at(60, 0, 34, 'outline:2px solid #000;outline-offset:-10px')), '影で描いた丸': box(at(72, 4, 16, 'box-shadow:0 0 0 2px #000;border-radius:50%')), '内側の影の線': box(at(70, 2, 20, 'box-shadow:inset 0 0 0 2px #000')),
+      '疑似要素の、影で描いた丸': pseudo('position:absolute;left:72px;top:4px;width:16px;height:16px;border-radius:50%;box-shadow:0 0 0 2px #000'), '回した箱の外の線': box(at(72, 4, 14, 'outline:2px solid #000;transform:rotate(45deg)')), '字を縦に切る1pxの線': box('<i id="v" style="position:absolute;left:101px;top:0;width:150px;height:40px;border-left:1px solid #d00"></i>'),
+      '疑似要素の輪': pseudo('position:absolute;left:70px;top:2px;width:20px;height:20px;' + ring), '疑似要素の山形': pseudo('position:absolute;left:74px;top:4px;width:12px;height:12px;' + chev), '疑似要素の輪・中央そろえ': pseudo(`position:absolute;left:50%;top:50%;width:20px;height:20px;transform:translate(-50%,-50%);${ring}`, 'position:absolute;left:0;top:0;width:160px;height:24px'),
+      '上の辺だけの1pxの線': box('<i id="v" style="position:absolute;left:30px;top:9px;width:120px;height:0;border-top:1px solid #d00"></i>'), '裏返した親の疑似要素の輪': pseudo('position:absolute;left:40px;top:0;width:20px;height:20px;' + ring, 'position:absolute;left:70px;top:2px;width:20px;height:20px;transform:rotate(180deg)'),
+      '流れに並ぶ疑似要素の輪': pseudo('display:block;width:20px;height:20px;' + ring, 'position:absolute;left:70px;top:2px'), '疑似要素の細い線': pseudo('position:absolute;left:0;top:14px;width:150px;height:1px;background:#000'), '札の上の疑似要素の輪': card('left:60px;top:18px;width:20px;height:20px;box-sizing:border-box;' + ring),
+      '行の中の枠': box('<a id="v" href="#x" style="border:4px solid #000;font-size:2px">.</a>').replace('<a id="v" href="#x" style="', '<a id="v" href="#x" style="position:relative;left:-100px;top:-4px;'),
+      '影の中の矢印': shadow('<svg style="position:absolute;left:68px;top:0" width="24" height="24" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/></svg>'), '影の中の輪': shadow(`<i style="position:absolute;left:70px;top:2px;width:20px;height:20px;box-sizing:border-box;${ring}"></i>`), '影の中の押せない矢印': shadow('<svg style="position:absolute;left:68px;top:0;pointer-events:none" width="24" height="24" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/></svg>'),
+      '影の中の疑似要素の輪': shadow(`<style>i::before{content:"";position:absolute;left:70px;top:2px;width:20px;height:20px;box-sizing:border-box;${ring}}</style><i></i>`),
+      '縦書きの字の上の輪': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap">縦に書いた長い文字の列</p>${at(2, 60, 20, ring)}</div>`,
+    },
+    good: {
+      '輪が字の右': box(at(200, 2, 20, ring)), '山形が字の右': box(at(200, 4, 12, chev)), '丸の角だけが字にかかる': box(at(153, -44, 60, 'border:3px solid #000;border-radius:50%')), '回した枠の角の外': box(at(160, 14, 40, 'border:2px solid #000;transform:rotate(45deg)')),
+      '透明な辺だけが字にかかる': box(at(100, 4, 80, 'border:4px solid transparent;border-bottom-color:#000')), '全部が透明な枠': box(at(70, 2, 20, 'border:3px solid transparent;border-radius:50%')), '見えない輪': box(at(70, 2, 20, ring + ';opacity:0')),
+      '字を囲む細い枠': box('<i id="v" style="position:absolute;left:-4px;top:-2px;width:180px;height:30px;border:2px solid #d00;box-sizing:border-box;border-radius:8px"></i>'), '字を囲む1pxの枠': box('<a id="v" class="cover" href="#x" style="border:1px solid #999"></a>'), '字の端に触れる縦の枠線': box('<a id="v" href="#x" style="position:absolute;left:0;top:0;width:157px;height:40px;border:3px solid #333;border-width:0 3px"></a>'), '下線': box('<i id="v" style="position:absolute;left:0;top:22px;width:160px;height:2px;background:#000"></i>'),
+      '札を囲む疑似要素の枠': card('inset:0;border:1px solid #999;border-radius:8px'), '画面の下にはみ出す札の枠': card('inset:0;border:2px solid #999', '<p id="t">札の中の文です</p><div style="height:900px"></div>'), '欄の枠と山形': '<div style="position:relative;width:180px;height:34px;border:1px solid #999;box-sizing:border-box"><span id="t" style="position:absolute;left:8px;top:4px;white-space:nowrap">算数</span>' + at(150, 8, 10, chev) + '</div>',
+      '選んだ印の外の線': box('<a id="v" class="cover" href="#x" style="outline:2px solid #000;outline-offset:2px;border-radius:8px"></a>'), '札を囲む影の線': card('inset:0;box-shadow:0 0 0 2px #000;border-radius:8px'), '落とした影のある箱が右にある': box(at(200, 2, 20, 'box-shadow:0 2px 6px rgba(0,0,0,.6)')), '影の線が字の右': box(at(200, 2, 20, 'box-shadow:0 0 0 3px #000')), '透明な影の線': box(at(72, 4, 16, 'box-shadow:0 0 0 2px transparent')),
+      '見出しの前の印': '<style>#t::before{content:"";display:inline-block;width:8px;height:8px;border:2px solid #000;border-radius:50%;margin-right:4px}</style><p id="t">見出しの文です</p>', '一覧の点': '<style>li{position:relative;list-style:none;padding-left:14px}li::before{content:"";position:absolute;left:2px;top:10px;width:4px;height:4px;background:#000}</style><ul style="margin:0;padding:0"><li id="t">一つ目の文です</li></ul>',
+      '字の後ろの輪': `<div class="box">${at(70, 2, 20, ring)}<p id="t" style="position:relative">上に出した文字の列です</p></div>`, '切り抜いて見えない輪': box(at(70, 2, 20, ring + ';clip-path:inset(0 0 100% 0)')), '影の中の、字の右の矢印': shadow('<svg style="position:absolute;left:230px;top:0" width="24" height="24" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/></svg>'),
+      '縦書き・行の高さ1': '<p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1">縦に書いた長い文章が何行にも折り返しても重ならない文です</p>', '縦書き・英字まじり': '<p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1.1">縦書きの English gypsy words が混ざる文章がつづく例です</p>', '縦書きの2列': '<div style="display:flex"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;line-height:1;height:100px">二列目の字</p></div>',
+      '縮小した縦書き': '<div style="transform:scale(.5);transform-origin:0 0"><p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1">縦に書いた長い文章が何行にも折り返しても重ならない文です</p></div>',
+    },
+  };
+})();
+
+test('枠線・細い棒・影の中の絵は、描かれた所が字にかかるときだけ止める（#233 の3回目の監査）', {timeout: 400000}, async () => {
+  const all = {...LINES.bad, ...LINES.good}, names = Object.keys(all);
+  assert.equal(names.length, Object.keys(LINES.bad).length + Object.keys(LINES.good).length);
+  await serve({...Object.fromEntries(names.map((n, i) => ['/' + i, all[n]])), '/two': '<div class="box" style="width:300px;height:40px"><p id="t">下の文</p><a id="one" class="cover" href="#x"></a><a id="other" class="cover" href="#y"></a></div>',
+    '/low': `<div id="low" style="height:10px;overflow-y:auto;font-size:7px;line-height:9px">${'<p>短い文</p>'.repeat(60)}</div><p>下の文</p>`, '/list': `<div id="low" style="height:120px;overflow-y:auto">${'<p>短い文</p>'.repeat(200)}</div>`}, async url => {
+    const wrong = [];
+    each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
+      for (const name of names) {
+        const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), stop = name in LINES.bad;
+        const right = mine.filter(r => r.status === 'checked').length === 2 && (stop ? hits.filter(r => r.check === 'occluded' && r.target === '#t').length === 2 : !hits.length);
+        if (!right) wrong.push(`${browser} ${name}: ${stop ? '止まらない' : '止まった'} ${JSON.stringify(mine)}`);
+      }
+    });
+    // 読めなければならない要素（visible）でも、同じ絵は「読めない」
+    each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two, visible: [{selector: '#t', at: 'load'}]}))}), (rows, browser) => {
+      for (const name of names) { const lost = rows.some(r => r.name === name && r.check === 'unseen'); if (lost !== name in LINES.bad) wrong.push(`${browser} visible ${name}: ${JSON.stringify(rows.filter(r => r.name === name))}`); }
+    });
+    assert.deepEqual(wrong, []);
+    // 通した物には、上にある相手の名前を全部出す。中身のごく一部しか見えない枠も名前を出す
+    each(await check({...common, pages: ['two', 'low', 'list'].map(name => ({name, url: `${url}/${name}`, viewports: two}))}), rows => {
+      const names = (page, kind) => rows.filter(r => r.name === page && r.status === 'checked').map(r => (r.passedNames?.[kind] ?? []).join());
+      assert.deepEqual(names('two', '何も塗っていない物の下'), Array(2).fill('#t（上にある物 #other）,#t（上にある物 #one）'), JSON.stringify(rows));
+      assert.ok(names('low', '中身のごく一部しか見えないスクロール枠').every(n => /^#low（見える高さ 10px・中身 \d+px）$/.test(n)), JSON.stringify(rows));
+      assert.deepEqual(names('list', '中身のごく一部しか見えないスクロール枠'), ['', '']);
+    });
+  });
+});
 
 test('許す型ごとに、main で止まる欠陥はいまも止まる。通るのは説明のある作りだけ（#233）', {timeout: 400000}, async () => {
   const rows = Object.entries(ALLOWED).flatMap(([type, t]) => ['stop', 'why', 'more', 'fine'].flatMap(kind => Object.entries(t[kind] ?? {}).map(([name, v]) => ({kind, name: `${type}・${name}`, html: Array.isArray(v) ? v[0] : v, why: v[1]}))));
