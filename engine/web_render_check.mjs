@@ -294,8 +294,8 @@ export const INIT = () => {
     put({...base, thin: Math.max(1, Math.min(...w.filter(Boolean)) / 2), inner: `inset(${px(w)} round ${px(inR.map(r => r[0]))} / ${px(inR.map(r => r[1]))})`,
       sides: same ? [{path: 'none', a: Math.max(...ink)}] : [0, 1, 2, 3].filter(i => ink[i] >= 0.05).map(i => ({path: `polygon(${part(i).map(px).join(', ')})`, a: ink[i]}))});
   };
-  // 傾けた祖先がいるか（四角のままの計算が使えるか）
-  const tilted = el => { for (let n = el; n?.nodeType === 1; n = n.parentElement ?? n.getRootNode().host) { const cs = getComputedStyle(n), m = /^matrix\(([^)]+)\)$/.exec(cs.transform)?.[1].split(',').map(Number); if ((cs.transform !== 'none' && !(m && Math.abs(m[1]) + Math.abs(m[2]) < 1e-3)) || cs.rotate !== 'none') return true; } return false; };
+  // 傾けたか裏返した祖先がいるか（四角のままの計算が使えるか）
+  const tilted = el => { for (let n = el; n?.nodeType === 1; n = n.parentElement ?? n.getRootNode().host) { const cs = getComputedStyle(n), m = /^matrix\(([^)]+)\)$/.exec(cs.transform)?.[1].split(',').map(Number); if ((cs.transform !== 'none' && !(m && m[0] > 0 && m[3] > 0 && Math.abs(m[1]) + Math.abs(m[2]) < 1e-3)) || cs.rotate !== 'none') return true; } return false; };
   // 行の中の箱の枠線。行ごとの四角の辺を見る。傾いていれば辺を決められないので、箱の全部を線とする
   const strips = (el, [bt, br, bb, bl], ink) => {
     const most = Math.max(...ink), list = [...el.getClientRects()], last = list.length - 1;
