@@ -71,7 +71,8 @@ AI の巡回を禁じ、規約で AI 目的の収集を禁じていると分か�
 - 文字をつないで作った行き先・設定や引数から受け取る行き先（**どこかで受け取っていることだけ**を、道具の名前と書き方で出します）
 - 取りに行った先からの転送・ページの中のリンクをたどる分・手元のネットワークの IP アドレス
 - 名乗りに書いた自分のサイト（`(+https://…)`）と、説明の文の中のアドレスは、行き先に数えません
-- 全部を変数で組んだ呼び出し・`npm run` の先・自分で作った関数に道具の名前だけを渡す形（`_calls.py` の冒頭）
+- 全部を変数で組んだ呼び出し・`npm run` の先・自分で作った関数に道具の名前だけを渡す形など（一覧は `_calls.py` の冒頭）
+- 逆に、`--run` までを変数に入れた正しい呼び出しは「`--run` を通さずに」と出ます。`--run` は呼び出しの行に直接書いてください
 - 知らない名前の AI だけを禁じるサイト（禁止に数えず、「ほかの名前に禁じている」と名前を出します）
 - 規約の読み違い・台帳の答えが本当に本人のものか（`quote` を人が読みます）
 - アプリの中の通信（Dart・Swift・Kotlin など）
@@ -853,6 +854,17 @@ def self_test():
                     ("all.mjs", "await page.goto('http://localhost:3000')\nspawnSync('python3', ['source_permission_check.py', '--run', 'docs', '--', 'python3', 'get.py'])\n"),
                     ("s.sh", "git add get.py\npython3 -m py_compile get.py\necho '次は python3 get.py'\ncat <<EOF\npython3 get.py\nEOF\n")):
         case("正しい入口: " + f, 0, [], files={f: body})
+    # `--run` を通していても、知らない語の後ろ・並びを変数に入れた形では、除く守りが要る（ひな形の `step` と同じ書き方）
+    through = '"$HARNESS/tools/source_permission_check.py" --run docs -- python3 get.py'
+    given = "'source_permission_check.py', '--run', 'docs', '--', 'python3', 'get.py'"
+    for f, body in (("v.sh", f'step "取得" "$PY" {through}'), ("v.sh", f'step "取得" \\\n  "$PY" {through}'), ("v.sh", f'retry 3 "$PY" {through}'), ("v.sh", f'step "取得" {through}'),
+                    ("a.py", f"import subprocess, sys\nc = [{given}]\nsubprocess.run([sys.executable, *c])"), ("a.py", f"import subprocess, sys\nc = ['python3', {given}]\nsubprocess.run(c)")):
+        case(f"--run を通して呼ぶ: {body[:60]!r}", 0, [], files={f: body + "\n"})
+    # 名前が書いてあるだけで、回さない書き方
+    for body in ("[ -f get.py ] || exit 1", "if [ -f get.py ]; then :; fi", "shellcheck get.py", "export T=get.py", "F=(a.py get.py)", "F=(get.py a.py)", "X=$(basename get.py)", "note --file=x/get.py", "note > get.py",
+                 "case x in\n  get.py)\n  ;;\nesac", "note 'x `python3 get.py` y'", '"$PY" -c "x" get.py', "python3 -c 'x' get.py", "for t in a.py get.py; do echo \"$t\"; done",
+                 "if :; then echo 'python3 get.py を回してください'; fi", 'F="a.py get.py"\nfor t in $F; do git add "$t"; done'):
+        case(f"回さない: {body[:40]!r}", 0, [], files={"v.sh": body + "\n"})
     case("場所で読み込むのは、呼び出しではない", 0, [], files={"a.py": "import importlib.util\nif 0: importlib.util.spec_from_file_location('g', 'get.py')\n"})
     for f, body in (("v.sh", "if ! python3 -u get.py; then exit 1; fi\n"), ("v.sh", "T=get.py\npython3 \"$T\"\n"), ("v.sh", "for t in a.py get.py; do python3 \"$t\"; done\n"), ("v.sh", "step '名前' python3 get.py\n"),
                     ("v.sh", "X=$(python3 get.py)\n"), ("v.sh", "trap 'python3 get.py' EXIT\n"), ("v.sh", "sh -c 'python3 get.py'\n"), ("v.sh", guard.strip() + "; python3 get.py\n"), ("v.sh", "./get.py\n"),
@@ -860,6 +872,29 @@ def self_test():
                     ("a.mjs", "import { spawnSync } from 'node:child_process'\nspawnSync('python3', ['get.py'])\n"), ("a.mjs", "const T = 'get.py'\nrun(process.execPath, [T])\nrun('python3', ['-u', T])\n"),
                     ("a.mjs", "execSync(`python3 get.py`)\n"), ("a.py", "import subprocess\nfor t in ['get.py']:\n    subprocess.run(['python3', t])\n")):
         case(f"--run を通さずに呼ぶ: {f} {body[:40]!r}", 1, ["get.py を --run を通さずに"], files={f: body})
+    deep = {**led, "fetchers": [{"name": "docs", "script": "t/get.py", "sources": ["ex"]}]}
+    # シェルの呼び方。知らない語（step・retry）の後ろの変数・道具だけの名前・`../`・かっこ
+    py = 'PY="${PYTHON:-python3}"\n'
+    for body in (py + 'step "取得" "$PY" t/get.py', py + 'step "取得" \\\n  "$PY" t/get.py --all', 'step "取得" "$PY" t/get.py', 'step "取得" "$PY" -u t/get.py', 'step "取得" t/get.py', 'step "取得" ./t/get.py',
+                 'step "取得" python3 t/get.py', '"$PY" t/get.py', 'step "a.py" ./t/get.py', 'step "a.py" "$PY" t/get.py', 'step x "$PY" "$ROOT/t/get.py"', 'retry 3 "$PY" t/get.py', py + 'T=t/get.py\nstep x "$PY" "$T"', 'T=t/get.py\nstep x "$T"',  # path-check-ignore（自己試験の見本）
+                 'python3 "$(dirname "$0")/../t/get.py"', 'python3 "$HERE/../t/get.py"', 'python3 "$(cd "$(dirname "$0")/.." && pwd)/t/get.py"', "(cd t; python3 get.py)", "(python3 t/get.py)", "X=`python3 t/get.py`", "echo $(python3 t/get.py; date)",  # path-check-ignore（自己試験の見本）
+                 'bash -lc "python3 t/get.py"', 'step x bash -lc "cd t && python3 get.py"', 'bash -euo pipefail -c "python3 t/get.py"', 'bash -euo pipefail -c "step x ./t/get.py"', "bash -e t/get.py", "bash -e -c 'python3 t/get.py'", py + './lock.sh "$PY" t/get.py', "CMD=(python3 t/get.py)", "./lock.sh python3 t/get.py", "ls | xargs ./t/get.py"):  # path-check-ignore（自己試験の見本）
+        case(f"シェルの呼び方: {body[-50:]!r}", 1, ["v.sh:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, "v.sh": body + "\n"})
+        case(f"シェルで別の道具を呼ぶ: {body[-50:]!r}", 2, ["www.site-b.jp"], ledger={**led, "fetchers": [{"name": "docs", "script": "x.sh", "sources": ["ex"]}]}, run=["sh", "x.sh"],
+             files={"get.py": None, "t/get.py": f"import urllib.request\nV = '{other}'\n", "x.sh": f"curl -s {docs} >/dev/null\n{body}\n"})
+    for f, body in (("a.mjs", "spawnSync('python3', [`${__dirname}/../t/get.py`])"), ("a.mjs", "spawnSync('bash', ['-lc', 'python3 t/get.py'])"),  # path-check-ignore（自己試験の見本）
+                    ("a.py", "import subprocess, sys\nsubprocess.run([sys.executable, HERE / '..' / 't' / 'get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-e', 't/get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-lc', 'python3 t/get.py'])")):  # path-check-ignore（自己試験の見本）
+        case(f"別の書き方で呼ぶ: {body[-50:]!r}", 1, [f"{f}:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, f: body + "\n"})
+    # 圧縮した JS（1文字の変数の使い回し）。同じ変数を何度もたどると終わらない
+    short = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    small = "var a='get.py';" + "".join(f"var {x}={'+'.join(short)}+{n};\n" for n in range(20) for x in short) + "spawnSync('python3',[c])\n"
+    try:
+        read = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import _calls; print(_calls.read('x.js', sys.stdin.read()).calls)", str(Path(__file__).resolve().parent)],
+                              input=small, capture_output=True, text=True, encoding="utf-8", timeout=30).stdout
+    except subprocess.TimeoutExpired:
+        read = "30秒で終わらない"
+    if "'get.py'" not in read:
+        fails.append(f"圧縮した JS: {read[:200]}")
     # 実際に回る道具
     deny = f"U = '{other}'\nprint('別が走った')\n"
     for cmd in ([sys.executable, "o.py", "get.py"], ["sh", "-c", "python3 get.py"], [sys.executable, "-c", "1", "get.py"], ["env", "A=1", sys.executable, "o.py", "get.py"], [sys.executable], ["o.py", "get.py"]):
@@ -885,7 +920,6 @@ def self_test():
                            ("拡張子の無い道具", "bin/b", f"#!/bin/sh\ncurl {other}\n")):
         case(label, 1, ["台帳に無いサイトへ行きます: www.site-b.jp"], files={f: body})
     case("手元の字があっても、外から受け取る", 0, ["m.mjs（行き先を外からも受け取る）"], files={"m.mjs": "const u = process.argv[2] ?? 'http://localhost:1'\nawait page.goto(u)\n"})
-    deep = {**led, "fetchers": [{"name": "docs", "script": "t/get.py", "sources": ["ex"]}]}
     for label, f, body in (("Python から", "all.py", "import subprocess\nsubprocess.run(['python3', 't/get.py'])\n"), ("cd してから", "v.sh", "cd t && python3 get.py\n"), ("変数のフォルダで", "v.sh", 'python3 "$T/get.py"\n')):
         case(label + "直接呼ぶ", 1, [f"{f}:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, f: body})
     case("別のフォルダの同じ名前", 0, [], ledger=deep, files={"get.py": None, "t/get.py": get, "u/get.py": "print(1)\n", "v.sh": "python3 " + "u/get.py\n"})
