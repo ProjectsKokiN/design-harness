@@ -211,6 +211,18 @@ test('本数の見込みを最初に出す。数えたあとに層が増えた�
     const end = b.cli('next');
     assert.ok(end.rc === 2 && /層の数が、数えたときと違います|数えたあとに中の層が増えたか減りました/.test(end.out), end.out);
   } finally { b.done(); }
+  // 分けずに丸ごと読む画面の中で増えたときは、層の数の食い違いで止まる
+  const c = bench();
+  try {
+    c.cli('start');
+    await c.play();
+    assert.match(c.cli('next').out, /本数の見込み/);
+    const unit = c.figma.nodes.get('1:1');
+    unit.children.push({ ...c.figma.nodes.get('1:9'), id: '1:999', parent: unit });
+    await c.play();
+    const end = c.cli('next');
+    assert.ok(end.rc === 2 && /層の数が、数えたときと違います/.test(end.out), end.out);
+  } finally { c.done(); }
 });
 test('use_figma で読んだときは、ファイルの名前で止めない。別の fileKey に渡した物は使わない（#227）', async () => {
   const b = bench({ fileName: '見本' });
