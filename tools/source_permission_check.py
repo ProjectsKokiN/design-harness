@@ -825,14 +825,14 @@ def self_test():
             ("別のフォルダから", "sys.path.insert(0, 'shared')\nimport real", {"shared/real.py": f"V = '{other}'\n"}),
             ("場所で読み込む", "import importlib.util\nif 0: importlib.util.spec_from_file_location('r', 'p/real.py')", site),
             ("名前で読み込む", "import importlib\nimportlib.import_module('p.real')", site),
-            ("呼ぶ", "import subprocess\nif 0: subprocess.run(['python3', 'p/real.py'])", site), ("変数に入れて呼ぶ", "import subprocess\nT = 'p/real.py'\nif 0: subprocess.run([sys.executable, T])", site),
-            ("自分の関数で呼ぶ", "def sh(c): pass\nsh(['python3', '-X', 'dev', 'p/real.py'])", site), ("字で呼ぶ", "import os\nif 0: os.system('cd p && python3 real.py')", site),
+            ("呼ぶ", "import subprocess\nif 0: subprocess.run(['python3', 'p/real.py'])", site), ("変数に入れて呼ぶ", "import subprocess\nT = 'p/real.py'\nif 0: subprocess.run([sys.executable, T])", site),  # path-check-ignore（自己試験の見本）
+            ("自分の関数で呼ぶ", "def sh(c): pass\nsh(['python3', '-X', 'dev', 'p/real.py'])", site), ("字で呼ぶ", "import os\nif 0: os.system('cd p && python3 real.py')", site),  # path-check-ignore（自己試験の見本）
             ("-m で呼ぶ", "import subprocess\nif 0: subprocess.run([sys.executable, '-m', 'p.real'])", site)):
         case(f"{label}（回さない）", 2, ["real.py が、書いてある" if "real" in "".join(extra) and "__init__" not in label else ".py が、書いてある"], run=go, files={**goes(docs, more), **extra})
         case(f"{label}（点検）", 1, ["www.site-b.jp"], files={**goes(docs, more), **extra})
-    for label, more in (("案内の文", "print('次は python3 p/real.py を回してください')"), ("一覧", "KEEP = ['p/real.py', 'get.py']"), ("説明の文", "# python3 p/real.py"),
+    for label, more in (("案内の文", "print('次は python3 p/real.py を回してください')"), ("一覧", "KEEP = ['p/real.py', 'get.py']"), ("説明の文", "# python3 p/real.py"),  # path-check-ignore（自己試験の見本）
                         ("扱うだけ", "import subprocess\nif 0: subprocess.run(['git', 'add', 'p/real.py'])"),
-                        ("--run を通して呼ぶ", "import subprocess\nif 0: subprocess.run([sys.executable, 'source_permission_check.py', '--run', 'x', '--', 'python3', 'p/real.py'])")):
+                        ("--run を通して呼ぶ", "import subprocess\nif 0: subprocess.run([sys.executable, 'source_permission_check.py', '--run', 'x', '--', 'python3', 'p/real.py'])")):  # path-check-ignore（自己試験の見本）
         case(f"名前が書いてあるだけ: {label}（回す）", 7, [], run=go, files={**goes(docs, more), **site})
     # 通信しない道具を呼ぶだけなら、その中のアドレスは行き先ではない。台帳の道具を呼ぶ入口は、その道具の側で照らす
     calm = {"p/calm.py": f"V = '{other}'\n"}
