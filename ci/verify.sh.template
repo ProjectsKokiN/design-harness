@@ -800,8 +800,8 @@ step "上流の submodule（行き場のない変更が無いか）" \
 step "決定の取り消し（取り消し済みを実装が引用していないか）" \
   "$PY" "$HARNESS/tools/decisions_check.py"
 # **外のサイトから取る道具**（#243）。通信する道具があるのに、robots.txt と利用規約を確かめた
-# 記録（design/sources.json）が無ければ 2。取得そのものは、段でも手元でも次の形で回します:
-#   "$PY" "$HARNESS/tools/source_permission_check.py" --run <名前> -- "$PY" design/gen/fetch.py
+# 記録（design/sources.json）が無ければ 2。取得そのものは、段でも手元でも
+# この道具の `--run <名前> -- <取得のコマンド>` を通して回します（書き方は道具の説明）。
 step "外のサイトから取る前の確認（robots.txt・利用規約）" \
   "$PY" "$HARNESS/tools/source_permission_check.py"
 # **原本から取り込んだ物の、全量の照合**（#242）。PDF やページから文を取り込んだ案件で要ります。

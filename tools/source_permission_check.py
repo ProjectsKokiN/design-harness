@@ -481,7 +481,7 @@ def self_test():
     case("直接呼ぶ", 1, ["design/verify.sh:1 が get.py を --run を通さずに"],
          files={"design/verify.sh": "python3 get.py\n"})
     case("--run を通して呼ぶ", 0, [],
-         files={"design/verify.sh": "python3 h/source_permission_check.py --run docs -- \\\n  python3 get.py\n"})
+         files={"design/verify.sh": "python3 design/harness/tools/source_permission_check.py --run docs -- \\\n  python3 get.py\n"})
     # 確認の中身
     case("robots の記録が無い", 2, ["robots.txt を確かめた記録"], src={"robots": None})
     case("規約の記録が無い", 2, ["利用規約 を確かめた記録"], src={"terms": None})
