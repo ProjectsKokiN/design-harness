@@ -26,7 +26,7 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { citationError, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
+import { citationError, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
@@ -221,6 +221,31 @@ export const INIT = () => {
   // HTML に書いた閉じた shadow DOM は、作られたことが分からない。その書き方がある画面でだけ、中身が無いのに大きさのある入れ物を疑う
   const maybeSealed = h => S.sealedMarkup && !h.shadowRoot && /^(?:article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$|-/.test(h.localName)
     && ![...h.childNodes].some(n => n.nodeType === 1 ? n.getClientRects().length : n.nodeType === 3 && n.textContent.trim());
+  // 押せない閉じた部品（知らせの入れ物など、画面の全部を覆う物）は、その場所に中の物があるときだけ数える。
+  // 中の物が塗っているかは決めない。箱・字・箱の外の線・影のどれかがかかりうるなら「ある」とする
+  const heldAt = (root, x, y) => {
+    if (root.elementsFromPoint(x, y).some(n => n.getRootNode() === root)) return true;     // 疑似要素も、持ち主の名前で当たる
+    const inside = (q, more = 0) => q.width + more > 0 && q.height + more > 0 && x >= q.left - more && x <= q.right + more && y >= q.top - more && y <= q.bottom + more;
+    const spread = cs => (cs.outlineStyle === 'none' ? 0 : num(cs.outlineWidth) + Math.abs(num(cs.outlineOffset))) + num(cs.strokeWidth)
+      + [cs.boxShadow, cs.textShadow, cs.filter].reduce((n, v) => n + (v && v !== 'none' ? (v.match(/-?[\d.]+px/g) ?? []).reduce((a, b) => a + Math.abs(num(b)), 0) * 2 : 0), 0);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.nodeType === 3) {
+        if (!n.textContent.trim() || /^(?:style|script|template)$/.test(n.parentElement?.localName ?? '')) continue;
+        const range = document.createRange(); range.selectNodeContents(n);
+        if ([...range.getClientRects()].some(q => inside(q))) return true;
+        continue;
+      }
+      if (!n.getClientRects().length) continue;
+      // 変形した親の中では、線や影も伸びる。疑似要素の線と影は位置を読めないので、あれば「ある」とする
+      const more = spread(getComputedStyle(n));
+      if (more && (tilted(n) || inside(n.getBoundingClientRect(), more * Math.max(1, n.offsetWidth ? n.getBoundingClientRect().width / n.offsetWidth : 1)))) return true;
+      if (['::before', '::after'].some(p => { const ps = getComputedStyle(n, p); return drawn(ps) && spread(ps); })) return true;
+      const deep = n.shadowRoot ?? S.sealed.get(n);
+      if (deep && heldAt(deep, x, y)) return true;
+    }
+    return false;
+  };
   // 字の上に、中を見られない物があれば、その入れ物。外から見える入れ物（一番外の host）の名前で返す
   const sealedOver = (el, k, skip) => {
     const known = [...S.sealed.keys()].filter(h => h.isConnected && opacity(h) >= 0.05), out = new Set();
@@ -230,7 +255,7 @@ export const INIT = () => {
     for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
       const x = k.l + (w * (i + 0.5)) / cols, y = k.t + (h * (j + 0.5)) / rows, over = S.over(el, x, y, skip);
       if (!over.length) continue;
-      for (const [one, top] of hosts) if (!out.has(top) && !skip(one) && over.includes(top) && (one === top || one.getRootNode().elementsFromPoint(x, y).includes(one))) out.add(top);
+      for (const [one, top] of hosts) if (!out.has(top) && !skip(one) && over.includes(top) && (one === top || one.getRootNode().elementsFromPoint(x, y).includes(one)) && (!S.unpressable?.has(one) || heldAt(S.sealed.get(one), x, y))) out.add(top);
       for (const one of over) if (!out.has(one) && maybeSealed(one) && opacity(one) >= 0.05) out.add(one);
     }
     return out;
@@ -339,11 +364,17 @@ export const INIT = () => {
   const anchors = cs => {
     const set = (v, off = 'none') => v !== undefined && v !== '' && v !== off;
     if (cs.display === 'contents') return false;
+    // will-change は名前をそのまま比べる。似ているだけの名前（scroll-position・transform-origin・offset-position など）は、基準になる物とならない物があるので決められない
+    const hint = (cs.willChange ?? '').split(',').map(n => n.trim());
+    // 表の行には、contain・content-visibility が効かず、will-change の扱いも分かれる
+    if (/^table-(?!cell|caption)/.test(cs.display)) return cs.position !== 'static' || (['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdropFilter', 'webkitBackdropFilter', 'offsetPath'].some(n => set(cs[n]))
+      || set(cs.transformStyle, 'flat') || set(cs.contain) || set(cs.contentVisibility, 'visible') || set(cs.willChange, 'auto') ? null : false);
     // 行の中の箱には、変形も contain も効かない。will-change の扱いは Chromium と WebKit で違うので「決められない」（null）
     if (cs.display === 'inline') return cs.position !== 'static' || ['filter', 'backdropFilter', 'webkitBackdropFilter'].some(n => set(cs[n])) || (/\b(?:filter|backdrop-filter|position)\b/.test(cs.willChange ?? '') ? null : false);
     if (cs.position !== 'static' || ['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdropFilter', 'webkitBackdropFilter', 'offsetPath'].some(n => set(cs[n])) || set(cs.transformStyle, 'flat')) return true;
     if (/paint|layout|strict|content/.test(cs.contain) || set(cs.contentVisibility, 'visible')) return true;
-    return /\b(?:transform|translate|scale|rotate|perspective|filter|contain|position|transform-style|offset-path)\b/.test(cs.willChange ?? '');
+    if (hint.some(n => /^(?:transform|translate|scale|rotate|perspective|filter|backdrop-filter|contain|position|transform-style|offset-path)$/.test(n))) return true;
+    return hint.some(n => /transform|translate|scale|rotate|perspective|filter|contain|position|offset|visibility/.test(n)) ? null : false;
   };
   // 平面の変形（拡大・回転・裏返し・zoom）を [a, b, c, d] で返す。立体の変形と offset-path は決められない（null）
   const mul = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3]];
@@ -385,19 +416,23 @@ export const INIT = () => {
     if (cs.position !== 'absolute') { const map = onScreen(el); return map && el.getClientRects().length ? near(el.getBoundingClientRect(), map) : all; }
     if (![cs.left, cs.top].every(v => v.endsWith('px'))) return all;
     let p = el;
-    while (p && p !== document.documentElement) { const base = anchors(getComputedStyle(p)); if (base === null) return all; if (base) break; p = above(p); if (S.sealed.has(p)) return all; }
+    while (p) { const base = anchors(getComputedStyle(p)); if (base === null) return all; if (base || p === document.documentElement) break; p = above(p); if (S.sealed.has(p)) return all; }
     // 位置と大きさは、疑似要素の親の拡大（zoom）を除いた値で返る。基準の親との拡大のちがいを掛ける
     let zoom = 1;
     for (let n = el; n && n !== p; n = above(n)) zoom *= num(getComputedStyle(n).zoom) || 1;
-    const place = (map, cx, cy) => around(map.map(v => v * zoom), cx, cy);
+    const place = (map, cx, cy) => { const k = around(map.map(v => v * zoom), cx, cy); return {...k, exact: [k.l + 2, k.t + 2, k.r - 2, k.b - 2], step: Math.max(1, stretch(map))}; };
     const map = p && onScreen(p), left = zoom * (num(cs.left) + num(cs.marginLeft) + W / 2 + sx), top = zoom * (num(cs.top) + num(cs.marginTop) + H / 2 + sy);
     if (!map) return all;
     // 親に基準が無ければ、ページの左上が基準
-    if (p === document.documentElement) return place(map, map[0] * left + map[2] * top - scrollX, map[1] * left + map[3] * top - scrollY);
+    const html = p === document.documentElement;
+    if (html && !anchors(getComputedStyle(p))) return place(map, map[0] * left + map[2] * top - scrollX, map[1] * left + map[3] * top - scrollY);
     const q = p.getBoundingClientRect();
     if (!p.offsetWidth || !p.offsetHeight || getComputedStyle(p).display === 'inline') return near(q, map.map(v => v * zoom));
-    // 変形しても、箱の中心は四角の中心のまま。中心からのずれに、変形を掛ける
-    const x = p.clientLeft - p.scrollLeft + left - p.offsetWidth / 2, y = p.clientTop - p.scrollTop + top - p.offsetHeight / 2;
+    // 変形しても、箱の中心は四角の中心のまま。中心からのずれに、変形を掛ける（html のスクロールは、四角の位置にもう入っている）
+    // offsetWidth は整数に丸めた値なので、計算済みの大きさで端数を戻す
+    const ps = getComputedStyle(p), sides = ps.boxSizing === 'border-box' ? [0, 0] : [['Left', 'Right'], ['Top', 'Bottom']].map(two => two.reduce((n, s) => n + num(ps['padding' + s]) + num(ps[`border${s}Width`]), 0));
+    const [pw, ph] = [[p.offsetWidth, num(ps.width) + sides[0]], [p.offsetHeight, num(ps.height) + sides[1]]].map(([whole, fine]) => Math.abs(whole - fine) <= 1 ? fine : whole);
+    const x = p.clientLeft - (html ? 0 : p.scrollLeft) + left - pw / 2, y = p.clientTop - (html ? 0 : p.scrollTop) + top - ph / 2;
     return place(map, (q.left + q.right) / 2 + map[0] * x + map[2] * y, (q.top + q.bottom) / 2 + map[1] * x + map[3] * y);
   };
   // 画面に出ている字の全部（1行ずつ）と、字を持つ疑似要素の親
@@ -449,7 +484,8 @@ export const INIT = () => {
     if (t.inner && cutTo(t, t.inner, () => [[l, u], [r - 0.1, u], [l, d - 0.1], [r - 0.1, d - 0.1]].every(([x, y]) => touch(t, x, y)))) return 0;
     // 箱の外・内に引いた線も同じ。線の内側のふちの中に字の四隅があれば、線は字にかからない
     if (t.shell?.[1] && cutTo(t, t.shell[1], () => [[l, u], [r - 0.1, u], [l, d - 0.1], [r - 0.1, d - 0.1]].every(([x, y]) => touch(t, x, y)), 'grow')) return 0;
-    const dx = Math.max(1, (r - l) / 160), dy = Math.max(1, Math.min((d - u) / 16, t.thin)), flat = k.size !== undefined ? 1 : 0;
+    const grid = () => [Math.max(1, (r - l) / 160), Math.max(1, Math.min((d - u) / 16, t.thin))];
+    let [dx, dy] = grid(); const flat = k.size !== undefined ? 1 : 0;
     const [head, tail] = flat ? [k.t, k.b] : [k.l, k.r], from = flat ? k.l : k.t;
     let spots = [];
     const look = () => {
@@ -462,7 +498,28 @@ export const INIT = () => {
     if (t.shell) {
       cutTo(t, t.shell[0], look, 'grow');
       if (t.shell[1] && spots.length) cutTo(t, t.shell[1], () => { spots = spots.filter(([x, y]) => !touch(t, x, y)); }, 'grow');
-    } else look();
+    } else {
+      look();
+      // 疑似要素の範囲は見積もり（少し広い）。本当の端を探して、**別の要素で描いた同じ線と、同じ範囲・同じ刻み**で見直す。
+      // 当たり判定は、上と左だけ、本当の端より画面の 1px 外から当たる（2026-12-24 に Chromium と WebKit で実測。拡大・裏返しでも同じ）
+      if (t.pseudo && spots.length) {
+        const [a, b] = [[l, u, r, d], t.k.exact], fit = (i, side, limit) => {                 // i: 0=横 1=縦。side: いちばん外の点から limit へ向かって、当たらなくなる所
+          const edge = (side < 0 ? Math.min : Math.max)(...spots.map(p => p[i])), row = spots.filter(p => p[i] === edge), few = row.filter((_, n) => n % Math.ceil(row.length / 6) === 0);
+          return (side < 0 ? Math.min : Math.max)(...few.map(p => {
+            const at = v => i ? on(p[0], v) : on(v, p[1]);
+            let hit = edge, miss = side < 0 ? limit - 1.01 : limit + 0.01;
+            if (at(miss)) return limit;
+            for (let n = 0; n < 9; n++) { const mid = (hit + miss) / 2; if (at(mid)) hit = mid; else miss = mid; }
+            return side < 0 ? Math.max(limit, hit + 1) : hit;
+          }));
+        };
+        // 位置を計算できていて、当たった端とほぼ同じなら、計算した端を使う（拡大した中では、当たり判定が 1px より大きくずれる）
+        const end = (i, side, n) => { const hit = fit(i, side, a[n]), calc = b && (side < 0 ? Math.max : Math.min)(a[n], b[n]); return b && Math.abs(calc - hit) <= 2 * t.k.step ? calc : hit; };
+        [l, u, r, d] = [end(0, -1, 0), end(1, -1, 1), end(0, 1, 2), end(1, 1, 3)];
+        if (r <= l || d <= u) return 0;                   // 1px 手前の当たりだけ。描かれた線は字の範囲に入っていない
+        [dx, dy] = grid(); spots = []; look();
+      }
+    }
     if (t.inner && spots.length) {
       cutTo(t, t.inner, () => { spots = spots.filter(([x, y]) => !touch(t, x, y)); });
       for (const {path, a} of t.sides) if (spots.length) cutTo(t, path, () => { for (const p of spots) if (touch(t, p[0], p[1])) p[2] = Math.max(p[2], a); });
@@ -572,6 +629,7 @@ export const INIT = () => {
   S.hittable = on => {
     if (!on) { for (const root of S.hitRoots ?? []) root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter(x => x !== S.sheet); S.hitRoots = null; return; }
     S.sheet ??= new CSSStyleSheet();
+    S.unpressable = new Set([...S.sealed.keys()].filter(h => h.isConnected && getComputedStyle(h).pointerEvents === 'none'));   // 規則を入れる前の値
     S.sheet.replaceSync(HIT);
     const roots = [document], look = root => { for (const el of root.querySelectorAll('*')) if (el.shadowRoot) { roots.push(el.shadowRoot); look(el.shadowRoot); } };
     look(document);
@@ -1241,12 +1299,13 @@ export async function check(config, base = '.') {
   const outs = [...new Map([...(config.ignore ?? []), ...config.pages.flatMap(p => p.ignore ?? [])].map(g => [JSON.stringify(g), g])).values()];
   for (const g of outs) notes.push(`点検しない要素: ${g.selector} は1画面で ${skipped.get(g.selector) ?? 0} 件まで${skipped.get(g.selector) ? '' : '（どの画面にもありません）'} — ${g.why}`);
   const allows = [...new Map(config.pages.flatMap(p => p.allow ?? []).map(a => [JSON.stringify(a), a])).values()], loose = allows.filter(a => !a.measured && !TIMED.includes(a.check));
-  const warnings = [...waiting(allows), ...(loose.length ? [`数を書いていない許し（allow）が ${loose.length} 種類あります。許した要素が増えても落ちません（measured.count を書くと落ちます）`] : [])];
+  const warnings = [...waiting(allows), ...unread(allows, decisions), ...(loose.length ? [`数を書いていない許し（allow）が ${loose.length} 種類あります。許した要素が増えても落ちません（measured.count を書くと落ちます）`] : [])];
   return {...(warnings.length ? {warnings} : {}), ...run, notes, limits: [
     '`texts.notSeen` は、宣言したスクロール位置では一度も画面に入らず、見ていない字の数です（名前は `texts.names`）',
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',
     'hover・focus で出る物は、CSS の規則を当てて測ります（スクリプトで出す物は hidden に数えます）',
-    '閉じた shadow DOM の中は見られません。字の上にあれば「中を見られない物が上にある」と止めます（確かめたら allow で外せます）。スクリプトの setHTMLUnsafe などで作った物と、HTML に書いた物の中の押せない物は見つけられません',
+    '閉じた shadow DOM の中は見られません。字の上にあれば「中を見られない物が上にある」と止めます（確かめたら allow で外せます）。スクリプトの setHTMLUnsafe などで作った物と、HTML に書いた物のうち、中の物が押せない形・差し込んだ子が見えている形（画面を覆う白い幕の中に札を差し込んだ形など）は見つけられません。スクリプトで作った押せない入れ物は、字の上に中の物が1つも無ければ通します',
+    '疑似要素の線は、位置を見積もってから探します。疑似要素自身に zoom と位置のずれがある形と、拡大した疑似要素の離した外の線（outline-offset）は、字に重なっていても見逃すことがあります',
     'ぼかした影・行の中の要素（display: inline）の細い outline・字を直接持つ要素の、疑似要素か子の要素が自分の字に重なる形（ボタンの字の上に、同じボタンの ::after や中の span で描いた輪・白い箱など）は、覆いに数えていません',
     '字と背景の色の差（白い背景の白い字など）は見ていません',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',

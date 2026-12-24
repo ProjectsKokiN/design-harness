@@ -528,7 +528,7 @@ def judge(conf, d):
             bad.append(f'宣言した件数と違います（実測 {k}・宣言 {a["measured"].get("count")}）: {a.get("kind")} {a.get("id")} {a.get("name")}')
         elif a.get('kind') in KINDS and (a.get('decision') or a.get('undecided')) and not _declared.shape_error(a, needs_decision=False):
             print(f'認めた物: {a["kind"]} {a.get("id")} {a.get("name")} {k} 件 — {_declared.say_why(a)}')
-    for m in _declared.waiting(conf.allow):
+    for m in _declared.waiting(conf.allow) + _declared.unread(conf.allow, conf.decisions):
         print(m)
     print('見ていない物:')
     print(f'  読んでいないページ: {"・".join(d["unread"]) or "なし"}')

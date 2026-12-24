@@ -21,7 +21,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
-import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
+import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
@@ -389,7 +389,8 @@ export async function check(config, base = '.') {
   // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）
   const warnings = tolerance > TOLERANCE ? [`**許す差を、決まりの ${TOLERANCE}px より広い ${tolerance}px にしています** — ${config.toleranceWhy}。${TOLERANCE}px なら違反になる寸法は ${wide.length} 件です`, ...wide] : [];
   if (!Object.values(refs).some(r => r.kind === 'figma')) warnings.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
-  warnings.push(...waiting(config.screens.flatMap(s => s.parts.flatMap(p => [...(p.known ?? []), ...(p.skip ?? [])]))));
+  const said = config.screens.flatMap(s => s.parts.flatMap(p => [...(p.known ?? []), ...(p.skip ?? [])]));
+  warnings.push(...waiting(said), ...unread(said, decisions));
   return {...(warnings.length ? {warnings} : {}), results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',

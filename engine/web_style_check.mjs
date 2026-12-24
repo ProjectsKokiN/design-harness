@@ -16,7 +16,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolver } from './web_color.mjs';
-import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
+import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
 
 const NEAR = 0.1;                    // 計算後の値の端数
@@ -204,7 +204,7 @@ export async function check(config, base = '.') {
       else notes.push(`${b}: ${head} の ${l.length} 件を認めました — ${sayWhy(k)}`);
     }
   }
-  const warnings = waiting(known);
+  const warnings = [...waiting(known), ...unread(known, decisions)];
   return {...(warnings.length ? {warnings} : {}), results: [...early, ...run.results], plan: run.plan, styles: table.length, notes: [...new Set(notes)], limits: [
     '見るのは大きさ・太さ・行の高さ・字間の組だけです。書体・色・字の置き換え（大文字）は見ていません',
     '::before・::after の字、iframe の中、絵の中の字は見ていません。開いた画面の、いまの状態だけです（操作の後は steps に書く）',
