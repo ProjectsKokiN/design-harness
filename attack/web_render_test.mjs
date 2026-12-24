@@ -381,6 +381,12 @@ const LINES = (() => {
   const shadow = inner => box('<x-b id="v" class="cover"></x-b>') + `<script>customElements.define('x-b', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '${inner}'; } })</script>`;
   // 閉じた shadow DOM。中の字・絵は外から見えない（#233 の4回目の監査）
   const sealed = (inner, more = '', css = '') => `<x-c id="v" ${css}></x-c>${more}<script>customElements.define('x-c', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'closed'}).innerHTML = '${inner}'; } })</script>`;
+  // 画面の全部を覆う、押せない閉じた部品（知らせの入れ物）
+  const quietSealed = (inner, more = '', off = ';pointer-events:none') => box('') + `<x-c id="v" style="position:fixed;inset:0${off}"></x-c><script>${more}customElements.define('x-c', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'closed'}).innerHTML = '${inner}'; } })</script>`;
+  // 基準にならない親・余白のある html・表の行が基準と読まれると、輪の位置を取りちがえる形
+  const farBased = css => `<style>#v::after{content:"";box-sizing:border-box;position:absolute;left:70px;top:2px;width:20px;height:20px;${ring}}</style><div style="position:relative;width:300px;height:200px"><p id="t">選ぶ欄の長い文字の列</p><div style="${css};margin:100px 0 0 150px;width:40px;height:20px"><b id="v"></b></div></div>`;
+  const htmlBased = css => `<style>html{margin:60px 0 0 90px;${css}}#v::after{content:"";box-sizing:border-box;position:absolute;left:70px;top:2px;width:20px;height:20px;${ring}}</style><p id="t">選ぶ欄の長い文字の列</p><b id="v"></b>`;
+  const rowBased = css => `<style>#v::after{content:"";box-sizing:border-box;position:absolute;left:70px;top:2px;width:20px;height:20px;${ring}}</style><div style="position:relative;width:300px"><p id="t">選ぶ欄の長い文字の列</p><table style="margin-top:80px"><tr style="${css}"><td><b id="v">.</b></td></tr></table></div>`;
   // 位置の基準になる親（position は static のまま）の中の疑似要素の輪。box の左上から 70px 右にある
   const based = css => `<style>#v::after{content:"";box-sizing:border-box;position:absolute;left:0;top:0;width:20px;height:20px;${ring}}</style>` + box(`<b id="v" style="display:block;width:20px;height:20px;margin:-24px 0 0 70px;${css}"></b>`);
   // 字の並びの線（ベースライン）から y px 下に、上の端をそろえた 2px の線。書体の寸法によらず同じ位置に引ける
@@ -400,7 +406,7 @@ const LINES = (() => {
       '行の中の枠': box('<a id="v" href="#x" style="border:4px solid #000;font-size:2px">.</a>').replace('<a id="v" href="#x" style="', '<a id="v" href="#x" style="position:relative;left:-100px;top:-4px;'),
       '影の中の矢印': shadow('<svg style="position:absolute;left:68px;top:0" width="24" height="24" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/></svg>'), '影の中の輪': shadow(`<i style="position:absolute;left:70px;top:2px;width:20px;height:20px;box-sizing:border-box;${ring}"></i>`), '影の中の押せない矢印': shadow('<svg style="position:absolute;left:68px;top:0;pointer-events:none" width="24" height="24" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/></svg>'),
       '影の中の疑似要素の輪': shadow(`<style>i::before{content:"";position:absolute;left:70px;top:2px;width:20px;height:20px;box-sizing:border-box;${ring}}</style><i></i>`),
-      ...Object.fromEntries(['will-change:transform', 'will-change:filter', 'perspective:500px', 'translate:0 0', 'scale:1', 'scale:.9', 'rotate:0deg', 'backdrop-filter:blur(0px)', 'content-visibility:auto', 'transform-style:preserve-3d', 'contain:content', 'offset-path:path("M0 0L1 1");offset-rotate:0deg;offset-anchor:0 0;position:relative'].map(css => [`基準の親が ${css}`, based(css.replaceAll('"', '&quot;'))])),
+      ...Object.fromEntries(['will-change:transform', 'will-change:filter', 'will-change:offset-position', 'perspective:500px', 'translate:0 0', 'scale:1', 'scale:.9', 'rotate:0deg', 'backdrop-filter:blur(0px)', 'content-visibility:auto', 'transform-style:preserve-3d', 'contain:content', 'offset-path:path("M0 0L1 1");offset-rotate:0deg;offset-anchor:0 0;position:relative'].map(css => [`基準の親が ${css}`, based(css.replaceAll('"', '&quot;'))])),
       '基準にならない親（container-type）': `<div style="position:relative;left:70px;width:20px"><style>#v::after{content:"";box-sizing:border-box;position:absolute;left:0;top:-22px;width:20px;height:20px;${ring}}</style><div style="position:relative;left:-70px;width:300px;height:0"><p id="t" style="white-space:nowrap;position:absolute;top:-24px">選ぶ欄の長い文字の列</p></div><b id="v" style="display:block;margin-left:200px;width:20px;height:20px;container-type:inline-size"></b></div>`.replace('<div style="', '<div style="margin-top:40px;'),
       '拡大した親の中の疑似要素の輪': `<div style="zoom:1.5">${pseudo('position:absolute;left:70px;top:2px;width:20px;height:20px;' + ring)}</div>`, '大きさの指定で裏返した親の疑似要素の輪': pseudo('position:absolute;left:40px;top:0;width:20px;height:20px;' + ring, 'position:absolute;left:70px;top:2px;width:20px;height:20px;scale:-1 1'),
       '輪の上の端が字の下にかかる': box(at(70, 15, 20, ring.replace('-top', '-bottom'))), '字の下半分からの帯': box('<i id="v" style="position:absolute;left:0;top:15px;width:160px;height:9px;background:#000"></i>'), '字の下の端より少し上の線': box('<i id="v" style="position:absolute;left:0;top:15px;width:160px;height:2px;background:#000"></i>'), '縦書きの字の右側にかかる線': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap">縦に書いた長い文字の列</p><i id="v" style="position:absolute;left:15px;top:0;width:2px;height:180px;background:#000"></i></div>`,
@@ -408,6 +414,14 @@ const LINES = (() => {
       '大きな字の下の端にかかる輪の弧': `<div style="margin-top:20px;font-size:40px;line-height:1;white-space:nowrap"><span id="t">gypq gypq</span><b id="v" style="display:inline-block;box-sizing:border-box;width:20px;height:20px;margin-left:-60px;position:relative;top:21px;${ring.replace('-top', '-bottom')}"></b></div>`, '字の下の端の15%より上の線': rule(-9, 40, 'HEADING'),
       '閉じた部品の白い箱': box(sealed('<b style="position:absolute;inset:0;background:#fff"></b>')), '閉じた部品の輪': box(sealed(`<i style="position:absolute;left:70px;top:2px;width:20px;height:20px;box-sizing:border-box;${ring}"></i>`)), '閉じた部品の押せない字': box(sealed('<b style="position:absolute;left:20px;top:0;pointer-events:none">重なる字</b>')),
       '開いた部品の中の閉じた部品': box('<x-o id="v"></x-o>' + sealed('<b style="position:absolute;inset:0;background:#fff"></b>').replace('<x-c id="v" ></x-c>', '')) + `<script>customElements.define('x-o', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '<x-c></x-c>'; } })</script>`, 'HTML に書いた閉じた部品': box('<div id="v" class="cover"><template shadowrootmode="closed"><b style="position:absolute;inset:0;background:#fff"></b></template></div>'),
+      // will-change の名前の一部が似ているだけの指定・余白のある html が基準の形・表の行（#233 の5回目の監査。main は止める）
+      ...Object.fromEntries(['scroll-position', 'transform-origin', 'perspective-origin', 'object-position', 'background-position', 'mask-position', 'transform-box'].map(n => [`基準の親ではない will-change（${n}）`, farBased(`will-change:${n}`)])),
+      ...Object.fromEntries(['position:relative', 'transform:translate(0)', 'will-change:transform'].map(css => [`余白のある html が基準（${css}）`, htmlBased(css)])),
+      ...Object.fromEntries(['will-change:contain', 'content-visibility:auto', 'contain:layout'].map(css => [`表の行（${css}）`, rowBased(css)])),
+      '押せない閉じた部品の、上にある札': quietSealed(`<b style="position:absolute;left:0;top:0;width:160px;height:24px;background:#fff"></b>`), '押せない閉じた部品の、上にある字': quietSealed('知らせの長い文字の列です'),
+      '押せない閉じた部品の、上にある影': quietSealed('<b style="position:absolute;left:200px;top:0;width:10px;height:24px;box-shadow:-130px 0 0 30px #000"></b>'), '押せない閉じた部品の、上にある外の線': quietSealed('<b style="position:absolute;left:200px;top:0;width:60px;height:24px;outline:100px solid #000"></b>'),
+      '押せない閉じた部品の、上にある疑似要素': quietSealed('<style>b::after{content:"";position:absolute;left:0;top:0;width:160px;height:24px;background:#fff}</style><b></b>'), '押せない閉じた部品の中の部品': quietSealed('<x-i></x-i>', `customElements.define('x-i', class extends HTMLElement { connectedCallback() { this.attachShadow({mode: 'closed'}).innerHTML = '<b style="position:absolute;left:0;top:0;width:160px;height:24px;background:#fff"></b>'; } });`),
+      '押せる閉じた部品の、空の入れ物': quietSealed('', '', ''),
       '縦書きの字の上の輪': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap">縦に書いた長い文字の列</p>${at(2, 60, 20, ring)}</div>`,
     },
     good: {
@@ -423,6 +437,9 @@ const LINES = (() => {
       '疑似要素の罫線（行の高さ1.2）': '<style>#v{position:relative;width:200px;font-size:13px;line-height:1.2}#v::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:1px;background:#999}</style><div id="v"><p id="t">Type gypq 1,234</p></div>', '真下の札の上の枠（行の高さ1）': '<p id="t" style="font-size:16px;line-height:1;margin-top:20px">Type gypq 札の文</p><div style="border-top:2px solid #06c;height:20px;position:relative"></div>', '影で描いた下線': box('<i id="v" style="position:absolute;left:0;top:12px;width:160px;height:2px;box-shadow:0 2px 0 0 #d00"></i>', '選んだ見出しの文字の列', 'font-size:14px;line-height:1;margin-top:20px'),
       '字の端に触れる箱の外の線': box('<a id="v" href="#x" style="position:absolute;left:0;top:0;width:157px;height:40px;outline:3px solid #333"></a>'), '縦書きの、となりが大きな字の列': '<div style="display:flex;margin-left:20px"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;font-size:200px;line-height:1.4;height:220px;margin-left:-41px">大</p></div>', '足の長い字の、足だけを横切る下線': rule(1, 40, 'gypq gypq'), '足の無い字の、下の端に触れる線': rule(-3, 40, 'HEADING'),
       '縦書きの傍線': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;line-height:1;white-space:nowrap">縦に書いた長い文字の列</p><i id="v" style="position:absolute;left:14px;top:0;width:2px;height:180px;background:#d00"></i></div>`,
+      // 位置を計算できない疑似要素（流れに並べて、少し上げた下線）
+      ...Object.fromEntries([[14, 2], [28, 4]].map(([size, h]) => [`流れに並べた下線（${size}px）`, `<style>#v{font-size:${size}px;line-height:1;display:inline-block}#v::after{content:"";display:block;position:relative;top:-${h}px;height:${h}px;background:#06c}</style><div id="v"><span id="t">Settings page</span></div>`])),
+      '押せない閉じた部品の、空の入れ物': quietSealed(''), '押せない閉じた部品の、右下の札': quietSealed('<style>b{position:absolute;right:8px;bottom:8px;width:120px;height:40px;background:#000;box-shadow:0 2px 8px #000;color:#fff}</style><b>保存しました</b>'),
       '閉じた部品が字の右': box(sealed('<b style="position:absolute;left:200px;top:0;width:60px;height:24px;background:#fff"></b>')), '閉じた部品に差し込んだ字': sealed('<div style="padding:8px"><slot></slot></div>').replace('></x-c>', '><p id="t">部品の中の文です</p></x-c>'), '見えない閉じた部品': box(sealed('<b style="position:absolute;inset:0;background:#fff"></b>', '', 'style="opacity:0"')), '字の後ろの閉じた部品': box(sealed('<b style="position:absolute;inset:0;background:#eee"></b>', '<p id="t" style="position:relative">上に出した文字の列です</p>')).replace(/<p id="t" style="white.*?<\/p>/, ''),
       '縮小した縦書き': '<div style="transform:scale(.5);transform-origin:0 0"><p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1">縦に書いた長い文章が何行にも折り返しても重ならない文です</p></div>',
     },
@@ -471,9 +488,35 @@ test('閉じた shadow DOM が字の上にあれば、中を見られない物�
   });
 });
 
+test('同じ線は、::before・::after で引いても別の要素で引いても同じ結果になる（#233 の5回目の監査。両方のブラウザ）', {timeout: 400000}, async () => {
+  const pages = [], line = (how, wrap, css, text) => {
+    const l = `position:absolute;background:#06c;${css}`;
+    return how === 'i' ? `<div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span><i style="${l}"></i></div>`
+      : `<style>#b::${how}{content:"";z-index:1;${l}}</style><div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span></div>`;
+  };
+  // 通るはずの線（ナビの下線・見出しの短い線など）と、字の下の端から字の真ん中まで少しずつ上げた線
+  for (const [size, lh, h, extra] of [[14, 1, 2, 'right:0'], [28, 1, 4, 'right:0'], [28, 1, 4, 'width:40px'], [20, 1, 4, 'right:0'], [14, 1.2, 3, 'right:0'], [13, 1, 1, 'right:0']])
+    for (const up of [0, 1, 3, 6]) for (const text of up ? ['Settings page'] : ['Settings page', '12,800']) for (const zoom of up ? [''] : ['', ';transform:scale(1.5);transform-origin:0 0'])
+      pages.push({name: `${text} ${size}px 行${lh} 線${h}px ${extra} 上へ${up}${zoom}`, up, zoom, make: how => line(how, `font-size:${size}px;line-height:${lh}${zoom}`, `left:0;bottom:${up}px;height:${h}px;${extra}`, text)});
+  const hows = ['i', 'before', 'after'], html = Object.fromEntries(pages.flatMap((p, i) => hows.map(how => [`/${how}${i}`, p.make(how)])));
+  await serve(html, async url => {
+    const all = await check({...common, jobs: 4, pages: pages.flatMap((p, i) => hows.map(how => ({name: p.name + how, url: `${url}/${how}${i}`, viewports: two})))}), wrong = [], count = {};
+    each(all, (rows, browser) => {
+      const stop = (i, how) => { const mine = rows.filter(r => r.url === `${url}/${how}${i}`); assert.ok(mine.some(r => r.status !== 'unverified'), `${browser} ${pages[i].name}: 測れていません`); return mine.some(r => r.check === 'occluded'); };
+      for (const [i, p] of pages.entries()) {
+        const [one, before, after] = hows.map(how => stop(i, how));
+        count[one] = (count[one] ?? 0) + 1;
+        if (one !== before || one !== after || (!p.up && !p.zoom && one)) wrong.push(`${browser} ${p.name}: 要素 ${one} before ${before} after ${after}`);
+      }
+    });
+    assert.deepEqual(wrong, []);
+    assert.ok(count.true >= 10 && count.false >= 10, '止まる線と通る線の両方が要ります: ' + JSON.stringify(count));
+  });
+});
+
 test('疑似要素の位置の見積もりは、本当にある所を必ず含む（基準の親の指定ごと。両方のブラウザ）', {timeout: 120000}, async () => {
   const css = ['', 'position:relative', 'transform:rotate(30deg) scale(1.2,.8)', 'transform:scaleX(-1)', 'translate:10px 5px', 'scale:1.3', 'scale:-1 1', 'rotate:40deg', 'perspective:500px', 'filter:blur(0px)', 'backdrop-filter:blur(0px)', 'contain:layout', 'contain:paint;height:60px', 'contain:size;height:60px', 'contain:inline-size', 'container-type:size;height:60px', 'container-type:inline-size',
-    'content-visibility:auto', 'offset-path:path("M0 0L50 50")', 'transform-style:preserve-3d', 'zoom:1.5', 'display:contents;position:relative', 'border:4px solid;position:relative', 'overflow:auto;height:30px;position:relative', 'position:relative;transform:scale(.2)', ...['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdrop-filter', 'contain', 'position', 'opacity', 'transform-style', 'offset-path', 'container-type'].map(n => `will-change:${n}`)];
+    'content-visibility:auto', 'offset-path:path("M0 0L50 50")', 'transform-style:preserve-3d', 'zoom:1.5', 'display:contents;position:relative', 'border:4px solid;position:relative', 'overflow:auto;height:30px;position:relative', 'display:table-row', ...['contain:layout', 'will-change:contain', 'content-visibility:auto', 'transform:scale(1.2)', 'position:relative'].map(n => `display:table-row;${n}`), ...['scroll-position', 'transform-origin', '-webkit-transform'].map(n => `will-change:${n}`), 'position:relative;transform:scale(.2)', ...['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdrop-filter', 'contain', 'position', 'opacity', 'transform-style', 'offset-path', 'container-type'].map(n => `will-change:${n}`)];
   const own = ['left:12px;top:6px', 'right:4px;bottom:3px;transform:translate(-50%,20%) rotate(45deg)', 'left:20%;scale:-1.5 1;transform-origin:0 0', 'left:90px;top:10px', 'left:30px;top:2px;translate:-60px 40%', ''];
   const cases = css.flatMap(a => ['div', 'b'].flatMap(tag => own.map(o => [`${tag} ${a} / ${o}`, `<style>#v::after{content:"";position:absolute;width:24px;height:14px;border:3px solid #000;${o}}</style><div style="padding:90px 160px"><div style='position:relative;zoom:.9;width:60px;height:60px'><div style="padding-left:130px;width:150px"><${tag} id=v style='${a}'>文字の列</${tag}></div></div></div>`])));
   const wrong = [];
