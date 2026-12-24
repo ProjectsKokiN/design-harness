@@ -506,18 +506,18 @@ def report(work):
     if {i: k['allow'] for i, k in was.items()} != {i: k['allow'] for i, k in listed.items()}:
         stop.append('前の写しを取ったあとに、守る一覧（ID か allow）が変わっています。結果は前の写しのときの一覧で出しました')
     # 読めなかった欄
-    known, bad = set(), []
+    known, closed = set(), []
     for owner, side, name, what in unsure:
         for w in what:
             field = w.removeprefix('中の ')
             if field in conf.unread_ok:
                 known.add(field)
             elif owner:
-                bad.append(f'{side}の {name}: {w}')
+                closed.append(f'{side}の {name}: {w}')
     if known:
         print('  読めないと宣言した欄（figmaUnreadOk）: ' + '、'.join(f'{k}（{conf.unread_ok[k]}）' for k in sorted(known)))
-    if bad:
-        stop.append(f'守る物の中に、読めなかった欄があります（{len(bad)} 件）: ' + '、'.join(bad[:5]) + (' ほか' if len(bad) > 5 else ''))
+    if closed:
+        stop.append(f'守る物の中に、読めなかった欄があります（{len(closed)} 件）: ' + '、'.join(closed[:5]) + (' ほか' if len(closed) > 5 else ''))
     loose = [u for u in unsure if not u[0]]
     if loose:
         print(f'  読めなかった・比べられなかった物（守る物の外と、上書きの比べ）: {len(loose)} 件。例: {loose[0][1]}の {loose[0][2]} の {"、".join(loose[0][3][:3])}')

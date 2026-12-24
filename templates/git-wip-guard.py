@@ -555,7 +555,7 @@ def self_test():
         repo, other = td / 'repo', td / 'other tree'
 
         def g(*a, at=None):
-            subprocess.run(['git', '-C', str(at or repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *a], check=True, capture_output=True)
+            subprocess.run(['git', '-C', str(at or repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *a], check=True, capture_output=True)
 
         def fresh():
             shutil.rmtree(repo, ignore_errors=True)
