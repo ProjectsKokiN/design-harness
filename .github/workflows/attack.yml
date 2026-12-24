@@ -28,6 +28,7 @@ jobs:
           python3 attack/web_setup_test.py
           node --test attack/exporter_improvement_test.mjs
           node --test attack/figma_direct_test.mjs
+          node --test attack/figma_guard_test.mjs
           node --test attack/figma_audit_test.mjs
           python3 tools/seed_check.py --seeds seeds/web --rules rules/web.json
           python3 tools/rules_selftest.py rules/web.json
@@ -101,6 +102,10 @@ jobs:
         run: python3 tools/figma_freshness.py --vocab-check
       - name: ツールの構文
         run: python3 -m py_compile engine/design_check.py tools/*.py shims/*.py
+
+      # hook のひな形は tools/ の外にあるので、下の「全道具の self-test」には入らない
+      - name: 書きかけを守る hook のひな形（消す・隠す操作で確認が出るか）
+        run: python3 templates/git-wip-guard.py --self-test
 
       # **一覧を手で書かない**（2026-09-02）。それまで5本を手で並べており、
       # 道具が22本に増えても**17本の self-test が CI で一度も走っていなかった**。

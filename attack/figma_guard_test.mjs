@@ -1,0 +1,138 @@
+// 書き換えの前後の写し（tools/figma_guard.py・#229・#231）を、**本物の器の JavaScript で作った戻り**で通す。
+// Python の自己試験は戻りを自分で作るので、器が欄を落としても・ハッシュの作りが違っても気づけない。
+//
+// 走らせ方: node --test attack/figma_guard_test.mjs（Figma には触らない）
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const MIXED = Symbol('mixed');
+
+/** 見本の Figma。部品「ボタン」と、それを使う画面。インスタンスの中の子は、元の部品と別の節点として持つ */
+function figmaOf() {
+  const nodes = new Map();
+  const add = (n, parent) => { n.parent = parent; nodes.set(n.id, n); for (const c of n.children || []) add(c, n); return n; };
+  const node = (id, type, name, more = {}) => ({ id, type, name, x: 0, y: 0, width: 100, height: 40, visible: true, opacity: 1, fills: [], boundVariables: {}, ...more });
+  const text = (id, characters, more = {}) => node(id, 'TEXT', '字', { characters, fontSize: 16, getStyledTextSegments: () => [{ characters, fontSize: 16 }], ...more });
+  const label = text('2:1', 'OK'), icon = node('2:2', 'VECTOR', '印', { vectorPaths: [{ data: 'M0 0 L10 10' }] });
+  const button = node('2:0', 'COMPONENT', 'ボタン', { key: 'k1', remote: false, children: [label, icon], componentPropertyDefinitions: { 'Show#1:0': { type: 'BOOLEAN', defaultValue: true } } });
+  const use = id => node(id, 'INSTANCE', 'ボタン', {
+    children: [text(`I${id};2:1`, 'OK'), node(`I${id};2:2`, 'VECTOR', '印', { vectorPaths: [{ data: 'M0 0 L10 10' }] })],
+    componentProperties: { 'Show#1:0': { type: 'BOOLEAN', value: true } }, getMainComponentAsync: async () => button,
+    // 値は元と同じでも、印だけが残っている上書き
+    overrides: [{ id: `I${id};2:1`, overriddenFields: ['characters', 'fills'] }, { id, overriddenFields: ['componentProperties'] }] });
+  const keep = node('1:3', 'FRAME', '料金', { cornerRadius: MIXED, topLeftRadius: 8, children: [text('1:4', '100円', { reactions: [{ a: 'x'.repeat(5000) + '1' }] }), use('1:5')] });
+  const screen = node('1:1', 'FRAME', '画面', { layoutMode: 'VERTICAL', children: [text('1:2', '見出し\u2028 | 😀', { fontSize: MIXED }), keep] });
+  const page = { id: '0:1', name: 'デザイン', type: 'PAGE', loadAsync: async () => { page.loaded = true; }, children: [screen, node('3:1', 'FRAME', 'となりの画面')] };
+  const parts = { id: '0:2', name: '部品', type: 'PAGE', loadAsync: async () => { parts.loaded = true; }, children: [button] };
+  const doc = { id: '0:0', type: 'DOCUMENT', name: '見本のファイル', children: [page, parts] };
+  for (const p of doc.children) add(p, doc);
+  return { root: doc, nodes, mixed: MIXED, page, parts, screen, keep, button, node, text, use, add,
+    getNodeByIdAsync: async id => nodes.get(id) || null,
+    remove(id) { const n = nodes.get(id); n.parent.children.splice(n.parent.children.indexOf(n), 1); const go = x => { nodes.delete(x.id); (x.children || []).forEach(go); }; go(n); },
+    append(n, parent) { parent.children.push(n); add(n, parent); return n; } };
+}
+/** 器が何かを書き込んだら落ちる Figma */
+function readOnly(x, seen = new Map()) {
+  if (typeof x !== 'object' || x === null) return x;
+  if (seen.has(x)) return seen.get(x);
+  const p = new Proxy(x, {
+    get(t, k) { const v = t[k]; return typeof v === 'function' ? (...a) => { const r = v.apply(t, a); return r instanceof Promise ? r.then(y => readOnly(y, seen)) : r; } : readOnly(v, seen); },
+    set(t, k, v) { if (k === 'skipInvisibleInstanceChildren') return true; throw new Error(`書き込みました: ${String(k)}`); },
+    deleteProperty(t, k) { throw new Error(`消しました: ${String(k)}`); } });
+  seen.set(x, p);
+  return p;
+}
+function bench(nodes = [{ id: '1:3', name: '料金の枠', said: '触らないで' }]) {
+  const dir = mkdtempSync(join(tmpdir(), 'figma-guard-')), f = figmaOf(), played = new Set();
+  mkdirSync(join(dir, 'log'));
+  writeFileSync(join(dir, 'conf.json'), JSON.stringify({ fileKey: 'KEY', figmaProtected: 'list.json' }));
+  writeFileSync(join(dir, 'list.json'), JSON.stringify({ nodes }));
+  const cli = (cmd, name, ...a) => {
+    const r = spawnSync(PY, [join(root, 'tools/figma_guard.py'), cmd, '--config', join(dir, 'conf.json'), '--state', join(dir, 'state'), '--transcript', join(dir, 'log'), '--name', name, ...a], { encoding: 'utf8' });
+    return { rc: r.status, out: r.stdout + r.stderr };
+  };
+  const play = async name => {
+    for (const file of readdirSync(join(dir, 'state', name)).filter(x => x.endsWith('.js')).sort()) {
+      const code = readFileSync(join(dir, 'state', name, file), 'utf8');
+      if (played.has(code)) continue;
+      played.add(code);
+      assert.ok(code.length < 50000, `use_figma の上限を超えた: ${code.length}`);
+      const text = await new AsyncFunction('figma', code)(readOnly(f)), at = new Date().toISOString(), id = 'toolu_' + played.size;
+      assert.ok(Buffer.byteLength(text) < 20000, `戻りが切れる大きさ: ${Buffer.byteLength(text)}`);
+      appendFileSync(join(dir, 'log', 'a.jsonl'), [
+        { type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'mcp__figma__use_figma', input: { fileKey: 'KEY', code } }] } },
+        { type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } },
+      ].map(x => JSON.stringify(x) + '\n').join(''));
+    }
+  };
+  const take = async (cmd, name, ...a) => {
+    let r = cli(cmd, name, ...a);
+    for (let i = 0; i < 3 && r.out.includes('渡し終わったら'); i++) { await play(name); r = cli('next', name); }
+    return r;
+  };
+  /** 前 → 書き換え → 後 */
+  const job = async (work, scope = ['1:1']) => {
+    const r = await take('before', '作業', '--scope', ...scope);
+    assert.equal(r.rc, 0, r.out);
+    await work(f);
+    return take('after', '作業');
+  };
+  return { dir, f, cli, take, job, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const it = (name, work, want, words, nodes, scope) => test(name, async () => {
+  const b = bench(nodes);
+  try {
+    const r = await b.job(work, scope);
+    assert.equal(r.rc, want, r.out);
+    for (const w of words) assert.ok(r.out.includes(w), `「${w}」が無い\n${r.out}`);
+  } finally { b.done(); }
+});
+
+it('何も変えなければ 0。上書きは印と値の2つで言う', () => {}, 0, ['守る物は変わっていません', '印 3 → 3／うち値が元の部品と違う 0 → 0／比べられない 0 → 0', '変わっていません']);
+it('範囲の中だけの変化は、前と後の値を出して 0', f => { f.nodes.get('1:2').characters = '新しい'; }, 0, ['字（TEXT 1:2）: characters: "見出し', '→ "新しい"']);
+it('守る物の中の字の上書き', f => { f.nodes.get('1:4').characters = '200円'; }, 1, ['characters: "100円" → "200円"', '料金の枠']);
+it('守る物の削除', f => f.remove('1:3'), 1, ['削除: 料金（FRAME 1:3）']);
+it('複製して元を消す（作り直し）', f => { f.remove('1:3'); f.append(f.node('8:3', 'FRAME', '料金', { children: [f.text('8:4', '100円')] }), f.screen); }, 1, ['作り直し: 料金（FRAME 1:3） が消えて、同じ名前の 8:3']);
+it('範囲の外側ごと消す', f => f.remove('1:1'), 1, ['削除: 料金']);
+it('外側の画面を隠す', f => { f.screen.visible = false; }, 1, ['外側の枠']);
+it('インスタンスの字を上書きする', f => { f.nodes.get('I1:5;2:1').characters = 'NG'; }, 1, ['上書き 字 の characters: "OK" → "NG"', '違う 0 → 1']);
+it('インスタンスの上書きを、値を変えずに外す（印だけの変化）', f => { f.nodes.get('1:5').overrides = []; }, 1, ['印なし', '印 3 → 0']);
+it('インスタンスの中の、印に残らない変化', f => { f.nodes.get('I1:5;2:2').vectorPaths = [{ data: 'M0 0 L9 9' }]; }, 1, ['インスタンスの中の vectorPaths が変わった']);
+it('インスタンスを別の部品に差し替える', f => { const other = { ...f.button, id: '2:9', name: '別のボタン' }; f.nodes.get('1:5').getMainComponentAsync = async () => other; }, 1, ['mainComponent', '別のボタン']);
+it('透けの 0 と、小さい値の変化を落とさない', f => { f.nodes.get('1:4').opacity = 0; }, 1, ['opacity: （なし・既定） → 0']);
+it('並び順だけの変化', f => { f.keep.children.reverse(); }, 1, ['並び順']);
+it('読めない欄がある守る物は、変わっていないと言わない', f => { Object.defineProperty(f.nodes.get('1:4'), 'effects', { get() { throw new Error('x'); }, enumerable: true }); }, 2, ['読めなかった欄があります', 'effects']);
+it('範囲の外に複製が増えたら言う', f => { f.append(f.node('8:9', 'FRAME', '料金'), f.page); }, 0, ['**変わっています**（1 個 → 2 個']);
+it('インスタンスの中の節点を名指しで守る', f => { f.nodes.get('I1:5;2:1').characters = 'NG'; }, 1, ['字（TEXT I1:5;2:1）'], [{ id: 'I1:5;2:1', name: 'ボタンの字', said: 'そのまま' }]);
+it('長い値は、同じ長さで後ろだけ変わっても言う', f => { f.nodes.get('1:4').reactions = [{ a: 'x'.repeat(5000) + '2' }]; }, 1, ['reactions', 'ハッシュで比べました']);
+
+test('大きい範囲は束に分け、全部を1つずつ読む。開いていないページは読み込まない', async () => {
+  const b = bench();
+  try {
+    for (let i = 0; i < 400; i++) b.f.append(b.f.text(`5:${i}`, `行 ${i} `.repeat(10)), b.f.screen);
+    const r = await b.job(f => { f.nodes.get('5:399').characters = '最後の行'; });
+    assert.equal(r.rc, 0, r.out);
+    assert.ok(r.out.includes('5:399') && r.out.includes('変わった物（守る物の外）: 1 件'), r.out);
+    const doc = JSON.parse(readFileSync(join(b.dir, 'state', '作業', 'before.json'), 'utf8'));
+    assert.ok(doc.chunks.length > 2, `束 ${doc.chunks.length}`);
+    assert.equal(doc.total, 405);
+    assert.ok(b.f.page.loaded && !b.f.parts.loaded, 'ページの読み込み');
+  } finally { b.done(); }
+});
+test('Figma に無い ID があれば、前の写しを保存しない', async () => {
+  const b = bench();
+  try {
+    const r = await b.take('before', '作業', '--scope', '1:1', '99:1');
+    assert.equal(r.rc, 2, r.out);
+    assert.match(r.out, /Figma に無い ID があります: 99:1/);
+    assert.ok(!existsSync(join(b.dir, 'state', '作業', 'before.json')));
+  } finally { b.done(); }
+});

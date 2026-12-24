@@ -26,6 +26,7 @@
 | `engine/web_run.mjs` | 画面を開く点検（表示・配置・文字スタイル・対比）の共通の回し方。束に分けて並べ、予定の全件と突き合わせる（単体では動かない） |
 | `tools/frame_io.py` | 画面をIDで照合し、分割した行を件数・ハッシュで復元する |
 | `tools/figma_direct.py` | **鍵（FIGMA_TOKEN）を使わずに、書き出しがいまの Figma と同じかを確かめる**（#205）。use_figma に渡すスクリプトを書き出し、戻りは会話の記録から自分で読む（手で写させない）。欠け・空・古い・別のファイルは 2。変わった画面だけを取り直して差し替える（`fetch` → `apply`）。版の番号は保証しない。器が読めなかった所と、部品の中で見ていない所の件数を必ず言う |
+| `tools/figma_guard.py` | **Figma を書き換える前と後の写しを取り、変わった所と、守る物が変わっていないかを出す**（#229・#231）。守る物は `--keep` と一覧のファイル（`figmaProtected`）。削除・作り直し・上書きは 1、写しが無い・読めない欄がある・守る物の指定が無いときは 2。インスタンスの上書きは「印」と「値が違う」の2つで数える。手順は `docs/figma-guard.md` |
 | `tools/figma_audit.py` | **Figma 側の点検を1本にまとめる**（#227・#228）。切れ・はみ出し・重なり・結ばれていない値・外部の参照・使用箇所・表記の揃いを、直接／部品の中 × 見える／隠れているに分けて数え、見ていない物も出す。消した部品の残り・効かない切り替え・仮の文字・状態の列は、0件か理由つきの宣言が無ければ落とす。use_figma（鍵なし）でも REST の応答でも同じ数になる。手順は `docs/figma-audit.md` |
 | `tools/figma_audit_rest.mjs` | `figma_audit.py rest` が呼ぶ部品。保存した REST の応答を、use_figma と同じ数え方（`exporters/audit_core.js`）で読む。通信はしない |
 | `tools/screen_ledger.py` | **画面の台帳**（#206）。画面の ID ごとの置き場所（確定・未確定・退役の区画）・参照先を1か所で見て（確定の区画にあれば公開してよい）、移動・退役・消失・改名と、残っている参照を名指しする。依頼の Figma リンクも照らす |
@@ -86,6 +87,7 @@
 | **`exporters/_preamble.js`** | 書き出し器のひな形（許可リスト・器が数える・同名で止まる） |
 | **`tools/figma_names.py`** | **Figma 名 → 識別子の規則の正本**（2026-09-02 に aub から回収）。生成器も検査もここを import する |
 | **`tools/machine_scope.py`** | **検査の段を、その失敗を起こせる機体に結び直す**（`--owns` で段を結び、`--check` で担当外の変更を落とす） |
+| `templates/git-wip-guard.py` | **書きかけを消す・隠す git の操作の前に、本人に確認を出す hook** のひな形（#237）。書きかけが残っているときだけ出す。入れ方と、作業ツリーを分ける手順は `docs/parallel-sessions.md` |
 | `templates/machine-scope.json` | 担当の宣言のひな形（案件の `design/` へコピーする） |
 | **`tools/gap_report.py`** | **検査が見なかったものを機械が出す**（完了レポートの「限界」を自己申告にしない） |
 | **`tools/expectation_source_check.py`** | 照合テストの期待値が書き出し由来か（手書きの期待値を禁じる） |
@@ -111,6 +113,7 @@
 | `tools/token_query.py` | 値からトークン名の逆引き |
 | `vocab/_vocab.json` | status / blockedBy / origin の語彙の正本 |
 | `attack/engine_attack_test.py` | エンジンの妨害テスト（全機能に「落ちるケース」を持つ） |
+| `attack/figma_guard_test.mjs` | 書き換えの前後の写しを、**本物の器の JavaScript で作った戻り**で通す（#229・#231）。器が Figma に書き込まないことも見る |
 | `attack/figma_http_break_test.py` | **Figma の鍵の守りを1つずつ壊し、self-test が落ちることを見る**（#221）。壊し方の一覧を持つ。写しで行い、外への通信は塞ぐ。守りを変えたら、壊し方も足す |
 | `attack/selftest_git_env_test.py` | **自己試験が、外のリポジトリを変えないか**（2026-12-23）。フックと同じ `GIT_DIR` などを渡して全部の道具の自己試験を回し、捨てのリポジトリの全部のファイルが変わらないこと・自己試験が通ること・時間内に終わることを見る。普通の CI ではこの変数が渡らないので、ほかの試験では見つからない |
 | `attack/other_repo_git_env_test.py` | **別のリポジトリを見る検査が、案件のほうを読まないか**（2026-12-23）。ハーネスの中身の段・`pin_check`・`shared_check`（submodule・レジストリ）などを、変数なしと `GIT_DIR` ありで回して答えが同じかを見る。違反が違反のままかも見る。最後に、worktree から本物の push を1回する |
