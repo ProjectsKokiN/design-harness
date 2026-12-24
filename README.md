@@ -80,6 +80,8 @@
 | **`tools/gen_io.py`** | **生成器の入出力の基盤**（書き出しを読む・件数を照合・生成物を LF で書く・色の変換） |
 | **`tools/issue_sync.py`** | **直せていない課題を GitHub の Issue に写す**（`--check` は網なし・`--inbox` は全リポジトリ一覧） |
 | **`tools/duplication_check.py`** | **案件をまたぐ複製を見つける**（回収の候補を機械で出す）。設定は `duplication.json`。違ってよい物は `reviewBy` か、期限なし（`permanent`・`decidedBy`・`files`）で宣言する。許しは `files` に書いたファイルだけに効く |
+| **`tools/full_match_check.py`** | **原本と取り込んだ物の全量の照合**（#242）。頁ごとに、空白だけを無視した完全一致で、抜け・余り・頁の違い・重なりを数える。読めていない頁は名前を出し、同じ読み方での読み直しは確認に数えない。設定は `design/full-match.json` |
+| **`tools/source_permission_check.py`** | **外のサイトから取る前の確認**（#243）。robots.txt と利用規約の記録（`design/sources.json`）が無い情報源と、禁じられていて今日の本人の答えが無い情報源には、`--run` で取得を回さない。台帳に無いサイトへ行く道具を落とす |
 | **`tools/gen_verify.py`** | **生成し直して差分が出たら落ちる**（台帳 `generators.json` が唯一の正）。書かない・2回目で変わる・git に無い・一時フォルダを読む生成器も落とす。原本が無ければ 2。案件ごとの複製を 2026-09-02 に共有化 |
 | **`exporters/_preamble.js`** | 書き出し器のひな形（許可リスト・器が数える・同名で止まる） |
 | **`tools/figma_names.py`** | **Figma 名 → 識別子の規則の正本**（2026-09-02 に aub から回収）。生成器も検査もここを import する |
