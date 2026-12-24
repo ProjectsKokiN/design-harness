@@ -7,8 +7,17 @@
 - **読み込む**: Python の `import`・`from . import part`・`from lib import real`、JS の `import`・`require`、シェルの `source`
 - **読めない**: 呼ぶ道具が引数や設定で決まる形（`python3 "$1"`）。`dark` に書いてある字を入れて、使う側が名前を出す
 
-**限界**: `npm run x`・`make x` の先（package.json と Makefile は、使う側が入口として読む）、`python3 -c`・`node -e` に書いた字の中、
-自分で作った関数に道具の名前だけを渡す形（`run('x.py')`）。
+- シェルの知らない語（`step "名前" …`・`retry 3 …`）の後ろは、回す語・変数（`"$PY"`）・道具の名前の順に探す。渡した物を回さない語は `HANDLES`
+
+**限界**（読めない形）:
+
+- `npm run x`・`make x` の先（package.json と Makefile は、使う側が入口として読む）、`python3 -c`・`node -e` に書いた字の中
+- 自分で作った関数に道具の名前だけを渡す形（Python・JS の `run('x.py')`・`run('python3', 'x.py')`）
+- Python の `shlex.split('python3 x.py')`・`f'{sys.executable} x.py'`、`src/` の部品の `from mypkg import real`
+- シェルで、値がこのファイルに無い変数だけで回す形（`step "名前" "$TOOL"`）
+
+**正しいのに「`--run` を通さずに」と数える形**: `RUN="… --run docs --"` を変数に入れて `$RUN python3 x.py`、
+Python の `G + ['python3', 'x.py']` と `*G`、JS の `...g`（どれも、`--run` の側が変数の中にある）。`--run` は呼び出しの行に直接書く。
 """
 import ast
 import io
@@ -23,14 +32,25 @@ RUNNER = r"(?:python[\d.]*|pypy3?|py|node|bash|sh|zsh|ruby|tsx|ts-node|deno|bun)
 IS_RUNNER = re.compile(rf"(?:.*/)?{RUNNER}(?:\.exe)?$")
 #: 前に付けても、後ろの物がそのまま回る語
 WRAP = {"env", "exec", "time", "nohup", "caffeinate", "command", "npx", "uv", "poetry", "pipenv", "run", "nice", "sudo", "if", "then", "do", "else",
-        "while", "until", "!", "{", "("}
+        "elif", "while", "until", "!", "{", "("}
 #: 値を1つ取るオプション（値を道具と読み違えない）
 VALUED = {"-X", "-W", "-r", "--require", "--import", "--loader", "--experimental-loader", "--tsconfig"}
 #: 後ろの字は、読み上げるか、扱うだけ。回さない
 TALK = re.compile(r"^\s*(?:echo|printf|cat|grep|rg|git|rm|cp|mv|ls|chmod|touch|test|\[|:|diff|head|tail|wc|sed|awk|read|export\s+-f)\b")
+#: 知らない語のうち、渡された道具を回さないもの（調べる・整える・並べる）。ここに無い語は、回すと読む
+HANDLES = re.compile(r"(?:\[\[?|for|case|select|in|set|unset|local|declare|typeset|readonly|export|return|exit|alias|shift|cd|pushd|mkdir|ln|install|tee|tar|zip|unzip|"
+                     r"rsync|scp|find|xargs|sort|uniq|cmp|comm|cut|tr|jq|stat|file|less|more|open|code|vim?|nano|basename|dirname|realpath|readlink|md5|md5sum|"
+                     r"shasum|sha\d+sum|curl|wget|shellcheck|shfmt|black|ruff|flake8|pylint|mypy|pyright|isort|eslint|prettier|biome|tsc|esbuild|.*:)$")
+VAR = re.compile(r"\$\{?(\w+)\}?")
+IS_SH = re.compile(r"(?:.*/)?(?:ba|z|da)?sh$")
 SPAWNS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "system", "popen", "run_path",
           "create_subprocess_exec", "create_subprocess_shell"}
 GUARD = "source_permission_check.py"
+
+
+def is_code(first, w):
+    """first に付けたとき、後ろの字をコードとして回すオプションか（`-c`・`bash -lc`・`node -e`）。シェルの `-e` は「落ちたら止まる」。"""
+    return bool(re.fullmatch(r"-(?:[A-Za-z]*c)?" if IS_SH.match(first) else r"-(?:[A-Za-z]*c|e|p|pe)?|--eval", w))
 
 
 def strip_comments(name, text):
@@ -88,7 +108,7 @@ def target(ws):
         return ("道具", rest[0]) if rest else None
     if is_script(first):
         return ("道具", first)
-    var = re.fullmatch(r"\$\{?\w+\}?", first)
+    var = VAR.fullmatch(first)
     if not (IS_RUNNER.match(first) or var):
         return ("道具", first) if "/" in first and not first.startswith("$") else None
     j = 0
@@ -96,15 +116,74 @@ def target(ws):
         w = rest[j]
         if w == "-m":
             return ("部品", rest[j + 1]) if j + 1 < len(rest) else None
-        if w in ("-c", "-e", "-", "--eval", "-p") or w.startswith("<"):
+        if is_code(first, w) or w.startswith("<"):
             return None
-        if w in VALUED:
+        if re.match(r"[\d&]?>", w):                                      # 出力の行き先。`> x` なら2語
+            j += 1 if re.search(r"[^\d&>]", w) else 2
+        elif w in VALUED or IS_SH.match(first) and re.fullmatch(r"[-+][a-z]*o", w):    # bash -euo pipefail x.sh
             j += 2
         elif w.startswith("-") or first.endswith(("deno", "bun")) and w == "run":
             j += 1
         else:
             return ("変数", w) if re.fullmatch(r"\$\{?[\w@*]+\}?", w) and not var else ("道具", w) if is_script(w) or not var else None
     return ("変数", first) if var else None
+
+
+def sh_code(ws):
+    """`sh -c '…'`・`bash -lc "…"` の中の字。無ければ None。"""
+    for i, w in enumerate(ws):
+        j = i + 1
+        while IS_SH.match(w) and j < len(ws) and ws[j][:1] in ("-", "+"):
+            if is_code(w, ws[j]):
+                return ws[j + 1] if j + 1 < len(ws) else ""
+            j += 2 if re.fullmatch(r"[-+][a-z]*o", ws[j]) else 1
+    return None
+
+
+def front(ws):
+    """前に付ける語（`if`・`do`・`env`・`X=1`）を飛ばした、先頭の語の番号。"""
+    return next((i for i, w in enumerate(ws) if w not in WRAP and not re.match(r"[A-Za-z_]\w*\+?=", w)), len(ws))
+
+
+def later(ws, scripts_of):
+    """先頭が知らない語のとき、その後ろで回る物（`step "名前" "$PY" x.py`・`retry 3 ./x.sh`）。scripts_of は、変数に入れた道具。"""
+    head = front(ws)
+    if head < len(ws) and (IS_RUNNER.match(ws[head]) or VAR.fullmatch(ws[head]) and is_code("python3", (ws[head + 1:] or ["x"])[0])):
+        return []                                                      # `python3 -c "…" x.py` の x.py は、渡す字
+    if head < len(ws) and HANDLES.match(ws[head]) and ws[head] != "xargs":
+        head = len(ws)
+    plain = []
+    for i, w in enumerate(ws[1:], 1):
+        if IS_RUNNER.match(w) or w == "source":
+            return [target(ws[i:])]
+        if i <= head or head == len(ws):
+            continue
+        if VAR.fullmatch(w):
+            got = target(ws[i:])
+            if got and (got[0] != "変数" or scripts_of(w)):
+                return [got]
+            if i + 1 < len(ws) and is_code("python3", ws[i + 1]):
+                return []
+        elif is_script(w) and " " not in re.sub(r"\$\(.*\)", "", w) and not re.match(r"-*[\w-]+=|[<>]", w) and not re.search(r"[<>]$", ws[i - 1]):
+            plain.append((i, ("道具", w)))
+    # すぐ後ろは、名前の札かもしれない（`step "fetch.py" ./x.sh`）。そのときは次も数える
+    return [got for _, got in plain[:2 if plain and plain[0][0] == head + 1 else 1]]
+
+
+def bare(cmd):
+    """切り分けたあとに残る、対の無いかっこと ` を外す（`(cd a; python3 x.py)` の後ろ半分）。一覧の `F=(a.py b.py)` はそのまま。"""
+    if cmd.count("`") % 2:
+        cmd = cmd.replace("`", " ")
+    m = re.match(r"\s*(?:(?:local|declare|readonly|export)\s+(?:-\w+\s+)*)?\w+\+?=\((.*)", cmd, re.S)
+    if m:
+        ws = words(m[1])
+        if not ws or not (IS_RUNNER.match(ws[0]) or VAR.fullmatch(ws[0])):
+            return cmd
+        cmd = m[1]
+    cmd = re.sub(r"^\s*\((?!\()", " ", cmd)
+    while cmd.rstrip().endswith(")") and cmd.count(")") > cmd.count("(") and (len(cmd.split()) > 1 or cmd.strip()[0] in "./$"):   # 1語だけなら case の札
+        cmd = cmd.rstrip()[:-1]
+    return cmd
 
 
 def shell(text, out, first_line=1, inner_text=False):
@@ -125,39 +204,58 @@ def shell(text, out, first_line=1, inner_text=False):
         kept_vars.setdefault(name, []).append(value)
     for name, value in re.findall(r"\bfor\s+(\w+)\s+in\s+([^;\n]+)", body):
         kept_vars.setdefault(name, []).append(value)
+
+    def scripts_of(w):
+        return [x for v in kept_vars.get(re.sub(r"[${}]", "", w), []) for x in words(v.strip("()\"'")) if is_script(x)]
+
+    def runner(w):
+        """`PY="${PYTHON:-python3}"` のように、回す語を入れた変数なら、その語。"""
+        m = VAR.fullmatch(w)
+        for v in kept_vars.get(m[1], []) if m else [w] if w.startswith("${") else []:
+            v = re.sub(r"^\$\{\w+:?[-=](.*)\}$", r"\1", v.strip("\"'")).strip("\"'")
+            if v and IS_RUNNER.match(v.split()[0]):
+                return v.split()[0]
+        return w
+
     at = 0
     for m in re.finditer(r"(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\n;&|\"'])+", body):
         cmd, at = m[0], first_line + body.count("\n", 0, m.start()) + body.count("\x00", 0, m.start())
         cmd = cmd.replace("\x00", " ")
-        for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", cmd):        # $( … ) の中も回る
+        for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", cmd) + re.findall(r"\$\(([^()]*)$", cmd):        # $( … ) の中も回る
             shell(inner, out, at)
         cmd = re.sub(r"\s#.*$", "", cmd)
+        for inner in re.findall(r"(?<!\\)`([^`\\]*)`", re.sub(r"(\"(?:\\.|[^\"\\])*\")|'[^']*'", lambda q: q[1] or "", cmd)) if not inner_text else ():       # `…` も同じ
+            shell(inner, out, at)
         if TALK.match(cmd) or GUARD in cmd and "--run" in cmd:
             continue
-        ws = words(cmd)
-        got = target(ws)
+        ws = [runner(w) for w in words(bare(cmd))]
+        if TALK.match(" ".join(ws[front(ws):])):                       # `do echo "$t"`
+            continue
+        code, got = sh_code(ws), target(ws)
+        todo = [got] if got else []
         if got is None and not inner_text:                             # `step "名前" python3 x.py`・`trap 'sh x.sh' EXIT`
-            for i, w in enumerate(ws[1:], 1):
-                if IS_RUNNER.match(w) or w in ("source",):
-                    got = target(ws[i:])
+            for w in ws[1:] if code is None else ():
+                if IS_RUNNER.match(w) or w == "source":
                     break
-                if " " in w:
+                if " " in re.sub(r"\$\(.*\)", "", w):
                     shell(w, out, at, True)
-        if got is None:
-            i = next((i for i, w in enumerate(ws) if IS_RUNNER.match(w)), None)
-            if i is not None and "-c" in ws[i:i + 3] and re.search(r"(?:ba|z)?sh$", ws[i]):     # sh -c '…'
-                shell(ws[ws.index("-c", i) + 1] if ws.index("-c", i) + 1 < len(ws) else "", out, at)
-        elif got[0] == "部品":
-            out.loads.append((got[1], 0, ()))
-            out.calls.append((got[1].replace(".", "/") + ".py", at))
-        elif got[0] == "道具":
-            out.calls.append((got[1], at))
-        else:
-            name = re.sub(r"[${}]", "", got[1])
-            hits = [w for v in kept_vars.get(name, []) for w in words(v.strip("()\"'")) if is_script(w)]
-            out.calls += [(w, at) for w in hits]
-            if not hits and got[1] != (ws or [""])[0]:
-                out.dark.append(f"{' '.join(ws)[:60]}")
+            todo = [x for x in later(ws, scripts_of) if x]
+        elif got and got[0] == "道具" and not inner_text:                # 道具に、回すコマンドを渡す形（`./lock.sh python3 x.py`）
+            rest = ws[ws.index(got[1]) + 1:]
+            todo += [x for x in (target(rest[i:]) for i, w in enumerate(rest) if IS_RUNNER.match(w)) if x and x[0] == "道具" and is_script(x[1])]
+        if code is not None:
+            shell(code, out, at)
+        for kind, what in todo:
+            if kind == "部品":
+                out.loads.append((what, 0, ()))
+                out.calls.append((what.replace(".", "/") + ".py", at))
+            elif kind == "道具":
+                out.calls.append((what, at))
+            else:
+                hits = scripts_of(what)
+                out.calls += [(w, at) for w in hits]
+                if not hits and what != (ws or [""])[0]:
+                    out.dark.append(f"{' '.join(ws)[:60]}")
 
 
 # ---- Python ----
@@ -231,7 +329,7 @@ def python(text, out):
                         out.loads.append((m, 0, ()))
                         out.calls.append((m.replace(".", "/") + ".py", node.lineno))
                     return
-                if got and got[0] in ("-c", "-e", "-"):
+                if got and is_code((texts_in(elts[0], env) or [""])[0], got[0]):
                     if re.search(r"sh$", (texts_in(elts[0], env) or [""])[0]) and i + 1 < len(elts):
                         for t in texts_in(elts[i + 1], env):
                             shell(t, out, node.lineno)
@@ -311,12 +409,20 @@ def script(text, out):
     for name, value in re.findall(r"\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+([^\n]+?)\)\s*[\n{\w]", text):
         env.setdefault(name, []).append(value)
 
+    kept = {}
+
+    def held(w, deep):
+        """変数 w に入れた字。1文字の変数を使い回す圧縮した JS では、覚えておかないと終わらない。"""
+        if (w, deep) not in kept:
+            kept[w, deep] = list(dict.fromkeys(s for v in dict.fromkeys(env[w]) for s in strings(v, deep)))
+        return kept[w, deep]
+
     def strings(x, deep=0):
         got = [re.sub(r"\$\{[^}]*\}", "{}", s[1:-1]) for s in re.findall(STRING, x)]
         if re.search(r"\b(?:join|resolve)\(", x) and len(got) > 1:
             got = ["/".join(got)]
-        for w in re.findall(r"[A-Za-z_$][\w$]*", re.sub(STRING, "", x)) if deep < 4 else ():
-            got += [s for v in env.get(w, ()) for s in strings(v, deep + 1)]
+        for w in dict.fromkeys(re.findall(r"[A-Za-z_$][\w$]*", re.sub(STRING, "", x))) if deep < 4 else ():
+            got += held(w, deep + 1) if w in env else []
         return got
 
     def runs(x):
@@ -333,8 +439,8 @@ def script(text, out):
         i = 0
         while i < len(args):
             got = strings(args[i])
-            if got and got[0] in ("-c", "-e", "-", "--eval"):
-                if got[0] == "-c" and i + 1 < len(args) and any(re.search(r"sh$", s) for s in strings(first)):
+            if got and is_code(next(iter(strings(first)), ""), got[0]):
+                if got[0].endswith("c") and i + 1 < len(args) and any(re.search(r"sh$", s) for s in strings(first)):
                     for s in strings(args[i + 1]):
                         shell(s, out, line)
                 return
@@ -415,12 +521,18 @@ def read(name, text):
     return out
 
 
+def up(t):
+    """`../` をそろえる。変数の後ろの `$HERE/../tools/x.py` は、案件の中のどこかの tools/x.py。"""
+    return re.sub(r"^(?:\.\./)+", "", posixpath.normpath(t)) if t else t
+
+
 def same(token, path):
     """書いてある場所 token が、案件の中の path を指しうるか。フォルダまで書いてあって違えば、別の同じ名前の物。"""
     t = re.sub(r"^(?:\.{1,2}/)+", "", token.replace("\\", "/"))
     if re.search(r"[${]", t):                                          # 変数の後ろの、決まっている所だけを比べる
-        tail = re.split(r"[}$]\w*\)?/?|\$\([^)]*\)/?", t)[-1].lstrip("/")
+        tail = up(re.split(r"[}$]\w*\)?/?|\$\([^)]*\)/?|\)/", t)[-1].lstrip("/"))
         return bool(tail) and (path == tail or path.endswith("/" + tail) or "/" not in tail and Path(path).name == tail)
+    t = up(t)
     return path == t or path.endswith("/" + t) or t.endswith("/" + path)
 
 
