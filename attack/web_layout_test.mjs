@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boxesOf, capture, check } from '../engine/web_layout_check.mjs';
+import { atCorner } from './mouse_corner.mjs';
 
 const TOOL = fileURLToPath(new URL('../engine/web_layout_check.mjs', import.meta.url));
 const copy = v => JSON.parse(JSON.stringify(v));
@@ -245,4 +246,14 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
     const c = basic(url, createHash('sha256').update(readFileSync(join(dir, 'approved.json'))).digest('hex'));
     await assert.rejects(check(c, dir), /形が違います/);
   });
+});
+
+test('マウスが始めから左上に載っていても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 60000}, async () => {
+  await world(async ({dir, put, url}) => {
+    put('frames.json', {frames});
+    const config = basic(url, put('approved.json', approved)); config.screens[0].parts.pop();
+    const run = () => check(config, dir);
+    assert.deepEqual(bad(await run()), []);
+    assert.deepEqual(bad(await atCorner(run)), []);
+  }, {'/': {css: 'body:hover #row{left:60px}'}});
 });
