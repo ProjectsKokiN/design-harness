@@ -26,7 +26,7 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { citationError, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
+import { citationError, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
@@ -1241,7 +1241,7 @@ export async function check(config, base = '.') {
   const outs = [...new Map([...(config.ignore ?? []), ...config.pages.flatMap(p => p.ignore ?? [])].map(g => [JSON.stringify(g), g])).values()];
   for (const g of outs) notes.push(`点検しない要素: ${g.selector} は1画面で ${skipped.get(g.selector) ?? 0} 件まで${skipped.get(g.selector) ? '' : '（どの画面にもありません）'} — ${g.why}`);
   const allows = [...new Map(config.pages.flatMap(p => p.allow ?? []).map(a => [JSON.stringify(a), a])).values()], loose = allows.filter(a => !a.measured && !TIMED.includes(a.check));
-  const warnings = [...waiting(allows), ...(loose.length ? [`数を書いていない許し（allow）が ${loose.length} 種類あります。許した要素が増えても落ちません（measured.count を書くと落ちます）`] : [])];
+  const warnings = [...waiting(allows), ...unread(allows, decisions), ...(loose.length ? [`数を書いていない許し（allow）が ${loose.length} 種類あります。許した要素が増えても落ちません（measured.count を書くと落ちます）`] : [])];
   return {...(warnings.length ? {warnings} : {}), ...run, notes, limits: [
     '`texts.notSeen` は、宣言したスクロール位置では一度も画面に入らず、見ていない字の数です（名前は `texts.names`）',
     '他の要素に隠れるかは、スクロールしていない最初の画面だけで見ています（固定の見出しがスクロール中に重なるのは対象外）',

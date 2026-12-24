@@ -164,7 +164,7 @@ def apply_known(found, known, decisions):
             errors.append(f"  {head}: 件数が宣言と違います（実測 {len(h)}・宣言 {want}）" + ("" if len(h) > want else "。減ったので、宣言を直してください"))
         else:
             said.append(f"  認めた {head} {want} 件 — {_declared.say_why(k)}")
-    return rest, errors, said + _declared.waiting(known)
+    return rest, errors, said + _declared.waiting(known) + _declared.unread(known, decisions)
 
 
 def check(paths, known_path=None, kinds=KINDS):

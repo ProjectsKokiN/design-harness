@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { citationError, entriesOf, loadDecisions, sayWhy, shapeError, waiting } from '../engine/web_declared.mjs';
+import { citationError, entriesOf, loadDecisions, sayWhy, shapeError, unread, waiting } from '../engine/web_declared.mjs';
 import { contrast, fromHex, resolver, toHex } from '../engine/web_color.mjs';
 import { check } from '../engine/web_layout_check.mjs';
 
@@ -70,8 +70,15 @@ const CITES = [
 
 // 取り消しの書き方。[138 の文, 取り消された番号]
 const GONE = [['決定137 を取り消す', '137'], ['決定137は取り消し', '137'], ['決定137 の取り消し', '137'], ['決定137 と決定136 を取り消す', '136 137'], ['決定137・136 を取り消す', '136 137'], ['決定１３７、１３６ は廃止', '136 137'],
-  ['取り消し: 決定137', '137'], ['**取り消し**：決定137・決定136', '136 137'], ['決定137 は無効にする', '137'], ['決定137 を破棄する', '137'], ['決定 No.137 を撤回した', '137'], ['supersedes: 決定137', '137'], ['**supersedes: 決定137**', '137'], ['**supersedes：決定137、決定136**', '136 137'], ['supersedes: 137', '137'], ['supersedes: 137、136', '136 137'], ['supersedes: 125, 137', '137'], ['supersedes: 137（空の状態を作る）', '137'], ['supersedes: 137（字の部分だけ）', ''],
-  ['supersedes: 決定137（空の状態）', '137'], ['決定137 は取り消さない', ''], ['決定137 を無効にしない', ''], ['決定137 は無効ではない', ''], ['決定137 の取り消しはしない', ''], ['決定137 のとおり、決定136 を取り消す', '136'], ['決定137 に足す', '']];
+  ['取り消し: 決定137', '137'], ['**取り消し**：決定137・決定136', '136 137'], ['決定137 は無効にする', '137'], ['決定137 を破棄する', '137'], ['決定 No.137 を撤回した', '137'], ['supersedes: 決定137', '137'], ['**supersedes: 決定137**', '137'], ['**supersedes：決定137、決定136**', '136 137'], ['supersedes: 137', '137'], ['supersedes: 137、136', '136 137'], ['supersedes: 125, 137', '137'], ['supersedes: 137（空の状態は出さない）', '137'], ['supersedes: 137（空の状態を作る）', ''], ['supersedes: 137（字の部分だけ）', ''],
+  ['supersedes: 決定137（空の状態）', '137'], ['決定137 は取り消さない', ''], ['決定137 を無効にしない', ''], ['決定137 は無効ではない', ''], ['決定137 の取り消しはしない', ''], ['決定137 のとおり、決定136 を取り消す', '136'], ['決定137 に足す', ''],
+  // 文が取り消しで終わる形だけを読む
+  ['決定137 の取り消し。帯は赤', '137'], ['決定137 の取り消し（帯の色）', '137'], ['決定137 を廃止し、赤にする', '137'], ['決定137 を無効とする', '137'], ['決定137 は無効', '137'], ['決定137 は廃止された', '137'], ['決定137 を取り消す\n新しい色は赤', '137'], ['決定137 と\n決定136 を取り消す', '136 137'], ['log:137 を取り消す', '137'], ['**supersedes**: 決定137', '137'], ['supersedes : 決定137', '137'], ['状態: 取り消し済み（決定140 による）', '138'], ['帯の色\n- **状態**: 廃止', '138'],
+  ...['決定137 の無効のボタンの色を灰にする', '決定137 は無効の状態にも当てる', '決定137 の廃止した帯の色', '決定137 を取り消すかは未決', '決定137 を取り消す案は却下', '決定137 の取り消し線の太さ', '決定137 の取り消しボタンは赤', '決定137 の取り消し\nボタンは赤', '決定137 を破棄するか本人に聞く', '決定137 は、取り消しの操作にも当てる', '決定137 は取り消し、削除、保存の3つ', '決定137 を廃止せず残す', '決定137 を取り消さず残す', '決定137 は取り消しではない', '決定137 の破棄の確認画面', '決定137 の無効', '取り消し: 決定137 のボタン', '無効: 決定137 の色を使う', '破棄: 決定137 の確認画面', '次の案は却下、決定137 を取り消す', '決定137 を取り消し、赤にするかは未決',
+    '状態: 無効・ホバー・押下の3つ', '状態: 無効', '状態: 取り消し・元に戻すの2つ', '帯の状態: 取り消し', 'supersedes: 決定137 の余白だけ', 'supersedes: 決定137（余白だけ）', 'supersedes: 決定137、決定136 の色', 'supersedes: 決定137 帯の色は赤にする', 'supersedes: No.137', '決定137（空の状態）を取り消す', '「決定137」を取り消す'].map(t => [t, ''])];
+// 取り消しかもしれないのに読まない文は、名前を出す。はっきり打ち消した文と、関係のない文は出さない
+const UNREAD = [['決定137 を取り消すかは未決', 1], ['決定137（空の状態）を取り消す', 1], ['「決定137」を取り消す', 1], ['決定137 は、すべて取り消す', 1], ['決定137 をやめる', 1], ['決定137 の無効のボタンの色を灰にする', 1], ['supersedes: 決定137 の余白だけ', 1], ['supersedes: No.137', 1],
+  ['決定137 を取り消さず残す', 0], ['決定137 は取り消しではない', 0], ['決定137 に足す', 0], ['決定136 を取り消すかは未決', 0], ['決定137 を取り消す', 0]];
 const HEADS = [['決定137 の取り消し', '137'], ['決定137 と決定136 を取り消す（決定139）', '136 137'], ['決定139 帯の余白', '']];
 const NOTE = '決定137 を補う帯の色（決定150）';        // 見出しそのものを指したら、中の番号は取り消さない
 const LOGS = [...GONE.map(([t]) => `136. 2026-12-17 前の決定\n137. 2026-12-18 空の状態は出さない\n138. 2026-12-19 ${t}\n`), ...HEADS.map(([t]) => `## 決定136 前の決定\n\n本文\n## 決定137 空の状態\n\n出さない\n## ${t}\n\n本文\n`),
@@ -88,6 +95,18 @@ print(json.dumps([[e["ids"][0] for e in d.entries_of(t) if e["dead"]] for t in j
   assert.deepEqual(JSON.parse(run.stdout), js);
   const said = [...GONE, ...HEADS, [NOTE, NOTE]].map(([t, want], i) => [t, js[i].map(n => /^決定(\d+) [前空]/.exec(n)?.[1] ?? n).join(' '), want]);
   assert.deepEqual(said.filter(([, got, want]) => got !== want), []);
+  assert.ok(said.length > 60);
+});
+
+test('取り消しなのか読めない文は、引用した決定の名前を出す。画面の側と Figma の側で同じ（#236）', () => {
+  const cite = [D({id: '137', says: '空の状態は出さない'})], logs = UNREAD.map(([t]) => `136. 2026-12-17 前の決定\n137. 2026-12-18 空の状態は出さない\n138. 2026-12-19 ${t}\n`);
+  const js = logs.map(t => unread(cite, entriesOf(t)));
+  const run = spawnSync(process.env.PYTHON ?? 'python3', ['-c', 'import json,sys\nsys.path.insert(0, sys.argv[1])\nimport _utf8, _declared as d\nx = json.load(sys.stdin)\nprint(json.dumps([d.unread(x[0], d.entries_of(t)) for t in x[1]]))', fileURLToPath(new URL('../tools', import.meta.url))], {input: JSON.stringify([cite, logs]), encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), js);
+  assert.deepEqual(UNREAD.map(([t], i) => [t, js[i].length]), UNREAD);
+  assert.ok(js[0][0].includes('決定「137」を取り消したのか') && js[0][0].includes('未決'));
+  assert.deepEqual(unread([{why: 'x', undecided: 'x'}], entriesOf(logs[0])), []);
 });
 
 test('例外の書き方と、決定の引用先を確かめる。画面の側と Figma の側で答えが同じ（#236）', async () => {

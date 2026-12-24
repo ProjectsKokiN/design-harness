@@ -27,6 +27,9 @@
 
     **supersedes-part: 2026-09-03（1回目）送りの決まり / 「一番下まで来たら次の段へ送る」**
 
+`supersedes: 決定137` のように番号でも指せます。**番号の後ろに字を書くなら、その決定の見出しと同じ字**にします。
+合わなければ「指す決定がありません」で落とします（番号の書き間違いか、一部だけの取り消しかもしれないため）。
+
 引用した文は、前の決定に**その文字のまま**（空白と `*` は無視）あることを確かめます。
 
 ## 記録の場所（#222）
@@ -38,7 +41,8 @@
 無ければ `DECISIONS.md`・`design/DECISIONS.md`・`design/decisions/DECISIONS.md`・`docs/DECISIONS.md` を探し、
 2つ以上あれば、どれが正かを決められないので 2 で止まります。
 **記録ごとに、読めた決定の件数を出します。**1件も読めない記録が1つでもあれば 2 で止まります
-（この道具が読む決定は `## ` の見出しだけです。`137. …` のように番号で並べた記録は読めません）。
+（この道具が読む決定は `## ` の見出しだけです。`137. …` のように番号で並べた記録は読めません。
+見出しが1件でもあれば、残りが番号の記録でも合格するので、出ている件数を見てください）。
 
 ## 記録を移したとき（#222。移した回に、手で1回だけ回す）
 
@@ -84,10 +88,10 @@ import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf
 #: 決定の見出しは `## ` だけ。`### ` は節の中の小見出し（「決めたこと」など）で、
 #: 同じ言葉が何度も出るのが普通（aub の実測: 53件の中に2つあった）
 HEAD_RX = re.compile(r"^##\s+(?!#)(.+?)\s*$", re.M)
-SUPERSEDES_RX = re.compile(r"supersedes[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+SUPERSEDES_RX = re.compile(r"supersedes(?:\*\*)?\s*[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 
 #: 一部だけの置き換え。前の決定の見出しと、置き換えた文の引用
-PART_RX = re.compile(r"supersedes-part[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+PART_RX = re.compile(r"supersedes-part(?:\*\*)?\s*[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 PART_BODY_RX = re.compile(r"(.+)\s*[/／]\s*「(.+)」$")
 
 CONFIG = "design/decisions.json"
@@ -117,12 +121,12 @@ def parse(text):
 
 
 def pointed(raw, names):
-    """`supersedes:` の後ろが指す見出し。「決定137」とだけ書いてあれば、その番号を持つ見出し。"""
-    from _declared import cited, dropped, targets
+    """`supersedes:` の後ろが指す見出し。番号だけなら、その番号を持つ見出し。**読めなければ書いてあるまま**（見出しに無いので落ちる）。"""
+    from _declared import about, cited, targets, title_of
+    own = {n: [x for x in names if n in cited(x) and n not in about(x)] for n in {n for x in names for n in cited(x)}}
     out = []
-    for t in targets(raw, set(names)):
-        hit = [n for n in names if t in cited(n) and t not in dropped(n)] if t not in names else []
-        out += hit if len(hit) == 1 else [t]
+    for t in targets(raw, set(names), lambda n: [title_of(x, n) for x in own.get(n, [])]) or [raw]:
+        out += own[t] if t not in names and len(own.get(t, [])) == 1 else [t]
     return out
 
 
@@ -317,7 +321,8 @@ def main(argv=None):
             if s not in names:
                 errs.append(f"  「{it['name']}」の supersedes が指す決定が"
                             f"ありません: 「{s}」\n"
-                            f"    綴り違いか、消してしまった可能性があります。")
+                            f"    綴り違いか、消してしまったか、番号の後ろの字がその決定の見出しと合いません"
+                            f"（一部だけの取り消しなら supersedes-part: で書きます）。")
                 continue
             dead.add(s)
         for raw in it["parts"]:
@@ -354,6 +359,12 @@ def main(argv=None):
 
     count = f"決定 {len(items)} 件 / 取り消し済み {len(dead)} 件 / 一部の置き換え {len(parts)} 件"
     looked = f"実装 {len(seen)} ファイル（{'・'.join(places)}）" + (f"。**無い置き場: {'・'.join(absent)}**" if absent else "")
+    from _declared import entries_of
+    dim = list(dict.fromkeys(f"「{e['ids'][0][:30]}」について: {t.strip()[:60]}" for x in texts for e in entries_of(x)
+                             if not e["dead"] for t in e["unread"] if not t.startswith("supersedes")))
+    if dim:
+        looked += f"\n  **取り消しなのか読めない文 {len(dim)} 件**（取り消しなら supersedes: で書いてください）: " + "／".join(dim[:5]) \
+                  + (f" ほか {len(dim) - 5} 件" if len(dim) > 5 else "")
     if skipped:
         looked += "\n  見ていない（依存か、組み立ての出力）: " + "・".join(f"{p} の {n} ファイル" for p, n in sorted(skipped.items()))
     if errs:
@@ -480,6 +491,20 @@ def self_test():
         rc, out = run("## 決定137 帯\n\n本文\n\n## 決定139 青にする\n\nsupersedes: 決定140\n")
         if rc != 1 or "「140」" not in out:
             print(f"self-test NG: 無い番号の取り消しを通した（{rc}）\n{out}"); ok = False
+        # 番号の後ろの字が、その決定の見出しと合わない（番号の書き間違い・一部だけの取り消し）
+        two = "## 決定137 空の状態は出さない\n\n本文\n\n## 決定173 帯の色は赤にする\n\n本文\n\n## 決定180 青\n\n**supersedes: {}**\n"
+        for ref, want in (("決定137 帯の色は赤にする", 1), ("決定137 の余白だけ", 1), ("決定137（余白だけ）", 1), ("137（余白だけ）", 1), ("決定137、決定173 の余白", 1),
+                          ("決定137 空の状態を出さない", 1), ("決定137 空の", 1), ("No.137", 1), ("決定137〜173", 1),
+                          ("決定137", 0), ("決定137 空の状態は出さない", 0), ("決定137（空の状態は出さない）", 0), ("決定137 空の状態、決定173 帯の色は赤にする", 0), ("137、173", 0)):
+            rc, out = run(two.format(ref))
+            if rc != want or (want and "指す決定がありません" not in out):
+                print(f"self-test NG: supersedes: {ref} が {rc}（{want} のはず）\n{out}"); ok = False
+        rc, out = run(two.format("決定137").replace("**supersedes: 決定137**", "**supersedes**: 決定137"), "// 決定137 空の状態は出さない\n")
+        if rc != 1:
+            print(f"self-test NG: 太字がコロンの手前で終わる supersedes を読まない（{rc}）"); ok = False
+        rc, out = run(two.format("決定173") + "\n決定137 を取り消すかは未決。\n")
+        if rc != 0 or "読めない文 1 件" not in out or "取り消すかは未決" not in out:
+            print(f"self-test NG: 取り消しかどうか読めない文の名前を出さない（{rc}）\n{out}"); ok = False
 
         # ─── 一部だけの置き換え（#222）
         def check(cond, msg):

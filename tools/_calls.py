@@ -1,0 +1,466 @@
+"""道具のコードから、**読み込む部品**と**実際に呼ぶ道具**だけを読む（#243）。`source_permission_check.py` が使う。
+
+名前が書いてあるだけ（案内の文・守るファイルの一覧・`git add`）では、呼んだことにしない。
+
+- **呼ぶ**: `python3 x.py`・`./x.sh`・`source x.sh` の形。Python と JS では `['python3', 'x.py']` と `spawn('node', ['x.mjs'])` の形。
+  道具の場所を変数に入れてから呼ぶ形は、変数に入れた字まで戻って読む
+- **読み込む**: Python の `import`・`from . import part`・`from lib import real`、JS の `import`・`require`、シェルの `source`
+- **読めない**: 呼ぶ道具が引数や設定で決まる形（`python3 "$1"`）。`dark` に書いてある字を入れて、使う側が名前を出す
+
+**限界**: `npm run x`・`make x` の先（package.json と Makefile は、使う側が入口として読む）、`python3 -c`・`node -e` に書いた字の中、
+自分で作った関数に道具の名前だけを渡す形（`run('x.py')`）。
+"""
+import ast
+import io
+import json
+import posixpath
+import re
+import tokenize
+from pathlib import Path
+
+EXTS = (".py", ".sh", ".mjs", ".cjs", ".js", ".ts", ".tsx", ".jsx", ".rb")
+RUNNER = r"(?:python[\d.]*|pypy3?|py|node|bash|sh|zsh|ruby|tsx|ts-node|deno|bun)"
+IS_RUNNER = re.compile(rf"(?:.*/)?{RUNNER}(?:\.exe)?$")
+#: 前に付けても、後ろの物がそのまま回る語
+WRAP = {"env", "exec", "time", "nohup", "caffeinate", "command", "npx", "uv", "poetry", "pipenv", "run", "nice", "sudo", "if", "then", "do", "else",
+        "while", "until", "!", "{", "("}
+#: 値を1つ取るオプション（値を道具と読み違えない）
+VALUED = {"-X", "-W", "-r", "--require", "--import", "--loader", "--experimental-loader", "--tsconfig"}
+#: 後ろの字は、読み上げるか、扱うだけ。回さない
+TALK = re.compile(r"^\s*(?:echo|printf|cat|grep|rg|git|rm|cp|mv|ls|chmod|touch|test|\[|:|diff|head|tail|wc|sed|awk|read|export\s+-f)\b")
+SPAWNS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "system", "popen", "run_path",
+          "create_subprocess_exec", "create_subprocess_shell"}
+GUARD = "source_permission_check.py"
+
+
+def strip_comments(name, text):
+    """説明の文を落とす。Python は字句どおり（説明だけの文字列も落とす。変数に入れた文字列は残す）。ほかは行ごと。"""
+    if name.endswith(".py"):
+        try:
+            lines, cut = text.splitlines(keepends=True), []
+            for t in tokenize.generate_tokens(io.StringIO(text).readline):
+                if t.type == tokenize.COMMENT:
+                    cut.append((t.start, t.end))
+            for n in ast.walk(ast.parse(text)):
+                if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(n, clean=False) is not None:
+                    d = n.body[0].value
+                    at = [len(lines[row - 1].encode()[:col].decode()) for row, col in ((d.lineno, d.col_offset), (d.end_lineno, d.end_col_offset))]
+                    cut.append(((d.lineno, at[0]), (d.end_lineno, at[1])))
+            for (r1, c1), (r2, c2) in sorted(cut, reverse=True):
+                keep = '""' if r1 != r2 or lines[r1 - 1][c1:c1 + 1] != "#" else ""
+                head, tail = lines[r1 - 1][:c1], lines[r2 - 1][c2:]
+                lines[r1 - 1:r2] = [head + keep + "\n" * (r2 - r1) + tail]
+                lines[r1:r1] = [""] * (r2 - r1)               # 行の数を変えない（後ろから切るので、前の位置は動かない）
+            return "".join(lines)
+        except (SyntaxError, ValueError, tokenize.TokenError, IndentationError, RecursionError):
+            pass
+    return "\n".join("" if re.match(r"\s*(?:#(?!!)|//|\*(?!\S*\())", x) else x for x in text.splitlines())
+
+
+class Found:
+    """1つの道具が読み込む・呼ぶ物。calls は [(書いてある場所, 行)]。"""
+
+    def __init__(self):
+        self.loads, self.calls, self.dark = [], [], []
+
+
+# ---- シェル ----
+
+def words(cmd):
+    return [re.sub(r"[\"']", "", w) for w in re.findall(r"(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|\$\([^)]*\)|\$\{[^}]*\}|\\.|[^\s\"'\\])+", cmd)]
+
+
+def is_script(w):
+    return w.endswith(EXTS)
+
+
+def target(ws):
+    """回す物。("道具", 場所)・("部品", python -m の名前)・("変数", 字)・None（道具ではない）。"""
+    i = 0
+    while i < len(ws) and (ws[i] in WRAP or re.match(r"[A-Za-z_]\w*\+?=", ws[i]) or ws[i].startswith("-") and i and ws[0] in WRAP):
+        i += 1
+    if i < len(ws) and ws[i] in ("timeout", "gtimeout"):
+        return target(ws[i + 2:])
+    if i >= len(ws):
+        return None
+    first, rest = ws[i], ws[i + 1:]
+    if first in ("source", "."):
+        return ("道具", rest[0]) if rest else None
+    if is_script(first):
+        return ("道具", first)
+    var = re.fullmatch(r"\$\{?\w+\}?", first)
+    if not (IS_RUNNER.match(first) or var):
+        return ("道具", first) if "/" in first and not first.startswith("$") else None
+    j = 0
+    while j < len(rest):
+        w = rest[j]
+        if w == "-m":
+            return ("部品", rest[j + 1]) if j + 1 < len(rest) else None
+        if w in ("-c", "-e", "-", "--eval", "-p") or w.startswith("<"):
+            return None
+        if w in VALUED:
+            j += 2
+        elif w.startswith("-") or first.endswith(("deno", "bun")) and w == "run":
+            j += 1
+        else:
+            return ("変数", w) if re.fullmatch(r"\$\{?[\w@*]+\}?", w) and not var else ("道具", w) if is_script(w) or not var else None
+    return ("変数", first) if var else None
+
+
+def shell(text, out, first_line=1, inner_text=False):
+    """シェルの文から、回す物を読む。inner_text は、引用符の中の字（案内の文かもしれないので、頭から回す形だけを読む）。"""
+    kept, end = [], None
+    for line in text.splitlines():                                     # ヒアドキュメントの中身は、回す文ではない
+        if end is not None:
+            kept.append("")
+            end = None if line.strip() == end else end
+            continue
+        kept.append("" if re.match(r"\s*#", line) else line)
+        m = re.search(r"<<-?\s*[\"']?(\w+)[\"']?", line)
+        end = m[1] if m else None
+    body = "\n".join(kept)
+    body = re.sub(r"\\\n", lambda _: " \x00", body)                    # 続きの行。行の数は \x00 で覚える
+    kept_vars = {}
+    for name, value in re.findall(r"(?:^|[\s;(])(\w+)=(\"[^\"]*\"|'[^']*'|\([^)]*\)|[^\s;&|]+)", body):
+        kept_vars.setdefault(name, []).append(value)
+    for name, value in re.findall(r"\bfor\s+(\w+)\s+in\s+([^;\n]+)", body):
+        kept_vars.setdefault(name, []).append(value)
+    at = 0
+    for m in re.finditer(r"(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\n;&|\"'])+", body):
+        cmd, at = m[0], first_line + body.count("\n", 0, m.start()) + body.count("\x00", 0, m.start())
+        cmd = cmd.replace("\x00", " ")
+        for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", cmd):        # $( … ) の中も回る
+            shell(inner, out, at)
+        cmd = re.sub(r"\s#.*$", "", cmd)
+        if TALK.match(cmd) or GUARD in cmd and "--run" in cmd:
+            continue
+        ws = words(cmd)
+        got = target(ws)
+        if got is None and not inner_text:                             # `step "名前" python3 x.py`・`trap 'sh x.sh' EXIT`
+            for i, w in enumerate(ws[1:], 1):
+                if IS_RUNNER.match(w) or w in ("source",):
+                    got = target(ws[i:])
+                    break
+                if " " in w:
+                    shell(w, out, at, True)
+        if got is None:
+            i = next((i for i, w in enumerate(ws) if IS_RUNNER.match(w)), None)
+            if i is not None and "-c" in ws[i:i + 3] and re.search(r"(?:ba|z)?sh$", ws[i]):     # sh -c '…'
+                shell(ws[ws.index("-c", i) + 1] if ws.index("-c", i) + 1 < len(ws) else "", out, at)
+        elif got[0] == "部品":
+            out.loads.append((got[1], 0, ()))
+            out.calls.append((got[1].replace(".", "/") + ".py", at))
+        elif got[0] == "道具":
+            out.calls.append((got[1], at))
+        else:
+            name = re.sub(r"[${}]", "", got[1])
+            hits = [w for v in kept_vars.get(name, []) for w in words(v.strip("()\"'")) if is_script(w)]
+            out.calls += [(w, at) for w in hits]
+            if not hits and got[1] != (ws or [""])[0]:
+                out.dark.append(f"{' '.join(ws)[:60]}")
+
+
+# ---- Python ----
+
+def texts_in(node, env, deep=0):
+    """式の中の字。場所の組み立て（`HERE / 'a' / 'b.py'`・`os.path.join`）は / でつなぐ。変数は、入れた値まで戻る。"""
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else []
+    if isinstance(node, ast.Name):
+        if deep >= 4:
+            return []
+        kept = env.setdefault("", {})                                  # 同じ変数を何度もたどると、大きな道具で終わらない
+        if (node.id, deep) not in kept:
+            kept[node.id, deep] = list(dict.fromkeys(t for v in env.get(node.id, ()) for t in texts_in(v, env, deep + 1)))
+        return kept[node.id, deep]
+    if isinstance(node, ast.JoinedStr):
+        return ["".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
+        left, right = texts_in(node.left, env, deep), texts_in(node.right, env, deep)
+        join = "/" if isinstance(node.op, ast.Div) else ""
+        return [a.rstrip("/") + join + b if join else a + b for a in left or ["{}"] for b in right or ["{}"]][:50]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return [t for x in node.elts for t in texts_in(x, env, deep)]
+    if isinstance(node, ast.Dict):
+        return [t for x in [*node.keys, *node.values] if x is not None for t in texts_in(x, env, deep)]
+    if isinstance(node, ast.Starred):
+        return texts_in(node.value, env, deep)
+    if isinstance(node, ast.Call):
+        got = [texts_in(a, env, deep) for a in node.args]
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("join", "joinpath"):
+            return ["/".join(x[-1] for x in got if x)] if any(got) else []
+        own = texts_in(node.func.value, env, deep) if isinstance(node.func, ast.Attribute) else []
+        return [t for x in got for t in x] + own
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
+        return texts_in(node.value, env, deep)
+    if isinstance(node, ast.IfExp):
+        return texts_in(node.body, env, deep) + texts_in(node.orelse, env, deep)
+    return []
+
+
+def is_runner(node, env):
+    if isinstance(node, ast.Attribute) and node.attr == "executable":
+        return True
+    if isinstance(node, ast.Name) and any(is_runner(v, {}) for v in env.get(node.id, ())):
+        return True
+    return any(IS_RUNNER.match(t) for t in texts_in(node, env))
+
+
+def python(text, out):
+    tree, env = ast.parse(text), {}
+    for n in ast.walk(tree):
+        pairs = [(t, n.value) for t in n.targets] if isinstance(n, ast.Assign) else [(n.target, n.value)] if isinstance(n, ast.AnnAssign) and n.value else \
+            [(n.target, n.iter)] if isinstance(n, (ast.For, ast.comprehension)) else []
+        for t, v in pairs:
+            for name in ast.walk(t):
+                if isinstance(name, ast.Name):
+                    env.setdefault(name.id, []).append(v)
+
+    def listed(node, inside):
+        """回すコマンドの並び。inside は、回す関数にそのまま渡しているか。"""
+        elts = node.elts
+        if not elts or any(GUARD in t for x in elts for t in texts_in(x, env)) and any("--run" in texts_in(x, env) for x in elts):
+            return
+        i = 0
+        if is_runner(elts[0], env):
+            i = 1
+            while i < len(elts):
+                got = texts_in(elts[i], env)
+                if got == ["-m"]:
+                    for m in texts_in(elts[i + 1], env) if i + 1 < len(elts) else ():
+                        out.loads.append((m, 0, ()))
+                        out.calls.append((m.replace(".", "/") + ".py", node.lineno))
+                    return
+                if got and got[0] in ("-c", "-e", "-"):
+                    if re.search(r"sh$", (texts_in(elts[0], env) or [""])[0]) and i + 1 < len(elts):
+                        for t in texts_in(elts[i + 1], env):
+                            shell(t, out, node.lineno)
+                    return
+                if got and got[0].startswith("-"):
+                    i += 2 if got[0] in VALUED else 1
+                    continue
+                break
+            if i >= len(elts):
+                return
+        elif not inside:
+            return
+        hits = [t for t in texts_in(elts[i], env) if is_script(t)]
+        out.calls += [(t, node.lineno) for t in hits]
+        if i and not hits and not (isinstance(elts[i], ast.Name) and elts[i].id == "__file__"):
+            out.dark.append(ast.unparse(node)[:60])
+
+    given = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            out.loads += [(a.name, 0, ()) for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            out.loads.append((n.module or "", n.level, tuple(a.name for a in n.names)))
+        elif isinstance(n, ast.Call):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
+            if name in ("import_module", "__import__") and n.args:
+                out.loads += [(t.lstrip("."), 0, ()) for t in texts_in(n.args[0], env)]
+            if name in ("spec_from_file_location", "SourceFileLoader"):   # 場所で読み込む部品。別に回すのではない
+                out.loads += [(t, "場所", ()) for x in n.args[1:] for t in texts_in(x, env) if is_script(t)]
+                continue
+            if not (name in SPAWNS or re.match(r"(?:exec|spawn)[lv]", name)):
+                continue
+            for a in [*n.args, *(k.value for k in n.keywords if k.arg == "args")]:
+                if isinstance(a, (ast.List, ast.Tuple)):
+                    given.add(id(a))
+                    listed(a, True)
+            if n.args and not isinstance(n.args[0], (ast.List, ast.Tuple)):
+                for t in texts_in(n.args[0], env) if isinstance(n.args[0], (ast.Constant, ast.JoinedStr, ast.BinOp)) else ():
+                    if name == "run_path" or " " not in t.strip():
+                        out.calls += [(t, n.lineno)] if is_script(t) else []
+                    else:
+                        shell(t, out, n.lineno)
+                if name == "run_path" or re.match(r"(?:exec|spawn)[lv]", name):
+                    out.calls += [(t, n.lineno) for x in n.args for t in texts_in(x, env) if is_script(t)]
+    for n in ast.walk(tree):                                           # 変数や、自分で作った関数に渡すコマンドの並び
+        if isinstance(n, (ast.List, ast.Tuple)) and id(n) not in given and isinstance(getattr(n, "ctx", None), ast.Load):
+            listed(n, False)
+
+
+# ---- JS ----
+
+STRING = r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"
+
+
+def elements(text):
+    """かっこの中を、いちばん外の「,」で分ける。閉じかっこで終わる。"""
+    out, depth, cur = [], 0, ""
+    for t in re.findall(STRING + r"|[\s\S]", text):
+        if t in "([{" and len(t) == 1:
+            depth += 1
+        elif t in ")]}" and len(t) == 1:
+            if not depth:
+                break
+            depth -= 1
+        if t == "," and not depth:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += t
+    return [x.strip() for x in [*out, cur] if x.strip()]
+
+
+def script(text, out):
+    env = {}
+    for name, value in re.findall(r"\b(?:const|let|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*([^;\n]+)", text):
+        env.setdefault(name, []).append(value)
+    for name, value in re.findall(r"\bfor\s*\(\s*(?:const|let|var)\s+(\w+)\s+of\s+([^\n]+?)\)\s*[\n{\w]", text):
+        env.setdefault(name, []).append(value)
+
+    def strings(x, deep=0):
+        got = [re.sub(r"\$\{[^}]*\}", "{}", s[1:-1]) for s in re.findall(STRING, x)]
+        if re.search(r"\b(?:join|resolve)\(", x) and len(got) > 1:
+            got = ["/".join(got)]
+        for w in re.findall(r"[A-Za-z_$][\w$]*", re.sub(STRING, "", x)) if deep < 4 else ():
+            got += [s for v in env.get(w, ()) for s in strings(v, deep + 1)]
+        return got
+
+    def runs(x):
+        return "execPath" in x or any(IS_RUNNER.match(s) for s in strings(x))
+
+    def command(first, args, line, inside):
+        """first に args を渡して回す。"""
+        if any(GUARD in s for a in args for s in strings(a)) and any("--run" in strings(a) for a in args):
+            return
+        if not runs(first):
+            if inside:
+                out.calls += [(s, line) for s in strings(first) if is_script(s)]
+            return
+        i = 0
+        while i < len(args):
+            got = strings(args[i])
+            if got and got[0] in ("-c", "-e", "-", "--eval"):
+                if got[0] == "-c" and i + 1 < len(args) and any(re.search(r"sh$", s) for s in strings(first)):
+                    for s in strings(args[i + 1]):
+                        shell(s, out, line)
+                return
+            if got == ["-m"]:
+                for s in strings(args[i + 1]) if i + 1 < len(args) else ():
+                    out.loads.append((s, 0, ()))
+                    out.calls.append((s.replace(".", "/") + ".py", line))
+                return
+            if got and got[0].startswith("-"):
+                i += 2 if got[0] in VALUED else 1
+                continue
+            break
+        if i >= len(args):
+            return
+        hits = [s for s in strings(args[i]) if is_script(s)]
+        out.calls += [(s, line) for s in hits]
+        if not hits and not re.search(r"import\.meta|__filename", args[i]):
+            out.dark.append(f"{first}, {args[i]}"[:60])
+
+    out.loads += [(w, None, ()) for w in re.findall(r"(?:\bfrom|\bimport|\brequire)\s*\(?\s*[\"'`]([.@~][^\"'`$]*/[^\"'`$]+)[\"'`]", text)]
+    for m in re.finditer(r"([\w$]+)\s*\(", text):
+        inside = bool(re.match(r"(?:spawn|exec|fork|execa)\w*$|\$$", m[1]))
+        if not inside and not re.match(rf"\s*(?:{STRING}|[\w.$]+)\s*,\s*\[", text[m.end():m.end() + 200]):
+            continue
+        args = elements(text[m.end():m.end() + 2000])
+        line = text.count("\n", 0, m.start()) + 1
+        if not args or m[1] in ("if", "for", "while", "function", "catch", "switch", "log", "error", "warn", "join", "resolve"):
+            continue
+        if len(args) > 1 and args[1].startswith("[") and (inside or runs(args[0])):
+            command(args[0], elements(args[1][1:]), line, inside)
+        elif m[1] == "fork" or inside and len(args) > 1 and args[1].startswith("["):
+            out.calls += [(s, line) for s in strings(args[0]) if is_script(s)]
+        elif inside:
+            for s in strings(args[0]):
+                if " " in s.strip():
+                    shell(s, out, line)
+                elif is_script(s):
+                    out.calls.append((s, line))
+    for m in re.finditer(r"(?<![\w$)\]])\[", text):                    # ['python3', 'x.py'] という並び
+        args = elements(text[m.end():m.end() + 1000])
+        if len(args) > 1 and re.match(STRING + r"|process\.execPath", args[0]) and runs(args[0]):
+            command(args[0], args[1:], text.count("\n", 0, m.start()) + 1, False)
+    for m in re.finditer(r"(?<![\w$])\$`((?:\\.|[^`\\])*)`", text):    # zx の $`…`
+        shell(re.sub(r"\$\{[^}]*\}", "{}", m[1]), out, text.count("\n", 0, m.start()) + 1)
+
+
+# ---- まとめ ----
+
+def read(name, text):
+    """name の中身から、読み込む部品と呼ぶ道具を読む。"""
+    out, base = Found(), Path(name).name
+    code = strip_comments(name, text)
+    if base == "package.json":
+        try:
+            rows = json.loads(text).get("scripts") or {}
+        except (ValueError, AttributeError):
+            rows = {}
+        for key, cmd in rows.items() if isinstance(rows, dict) else ():
+            at = re.search(r"\"" + re.escape(key) + r"\"\s*:", text)
+            shell(str(cmd), out, text.count("\n", 0, at.start()) + 1 if at else 1)
+    elif name.endswith((".yml", ".yaml")):
+        shell(re.sub(r"(?m)^(\s*)(?:- )?(?:run|entrypoint|script):\s*[|>]?[-+]?", r"\1", re.sub(r"(?m)^(\s*)- (?!run:)", r"\1", code)), out)
+    elif base == "Makefile":
+        shell(re.sub(r"(?m)^\s*[@-]+", "", re.sub(r"\$\((\w+)\)", r"${\1}", code)), out)
+    elif name.endswith(".py") or re.match(r"#!.*python", text):
+        try:
+            python(text, out)
+        except (SyntaxError, ValueError, RecursionError):
+            out.dark.append("Python として読めないファイル")
+    elif name.endswith((".mjs", ".cjs", ".js", ".ts", ".tsx", ".jsx")) or re.match(r"#!.*(?:node|bun|deno)", text):
+        script(code, out)
+    elif name.endswith(".rb"):
+        for m in re.finditer(r"(?:\b(?:system|exec|spawn)\b\s*\(?\s*[\"']|`|%x[({])([^\"'`)}]+)", code):
+            shell(m[1], out, code.count("\n", 0, m.start()) + 1)
+    else:
+        shell(code, out)
+    out.calls, out.dark = list(dict.fromkeys(out.calls)), list(dict.fromkeys(out.dark))
+    return out
+
+
+def same(token, path):
+    """書いてある場所 token が、案件の中の path を指しうるか。フォルダまで書いてあって違えば、別の同じ名前の物。"""
+    t = re.sub(r"^(?:\.{1,2}/)+", "", token.replace("\\", "/"))
+    if re.search(r"[${]", t):                                          # 変数の後ろの、決まっている所だけを比べる
+        tail = re.split(r"[}$]\w*\)?/?|\$\([^)]*\)/?", t)[-1].lstrip("/")
+        return bool(tail) and (path == tail or path.endswith("/" + tail) or "/" not in tail and Path(path).name == tail)
+    return path == t or path.endswith("/" + t) or t.endswith("/" + path)
+
+
+def loaded(name, text, loads, files):
+    """読み込む部品のうち、案件の中にあるファイル。"""
+    here, got = posixpath.dirname(name), set()
+    anywhere = re.search(r"sys\.path|PYTHONPATH|addsitedir", text)
+
+    def add(stem, far):
+        """stem という部品（stem.py か、stem/__init__.py）。far は、ほかのフォルダからも探すか。"""
+        for tail in (stem + ".py", stem + "/__init__.py"):
+            near = [p for p in (posixpath.normpath(posixpath.join(here, tail)), posixpath.normpath(tail)) if p in files]
+            hit = near[:1] or ([p for p in files if p.endswith("/" + tail)] if far else [])
+            if hit:
+                got.update(hit)
+                return True
+        return False
+
+    for mod, level, names in loads:
+        if level == "場所":
+            got.update(p for p in files if same(mod, p))
+            continue
+        if level is None:                                              # JS
+            stems = [posixpath.normpath(posixpath.join(here, mod))] if mod.startswith(".") else \
+                [posixpath.splitext(p)[0] for p in files if re.search(r"(?:^|/)" + re.escape(re.sub(r"^[@~]/", "", mod)) + r"(?:/index)?\.\w+$", p)] if mod[:2] in ("@/", "~/") else []
+            for s in stems:
+                bases = [s, re.sub(r"\.[cm]?jsx?$", "", s)]
+                got.update(p for b in bases for x in ("", *EXTS) for p in (b + x, f"{b}/index{x}") if p in files)
+            continue
+        path = mod.replace(".", "/")
+        if level:
+            base = posixpath.normpath(posixpath.join(here, *[".."] * (level - 1)))
+            path = posixpath.relpath(posixpath.join(base, path), here or ".")
+        far = bool(anywhere) and not level
+        parts = path.split("/")
+        for i in range(1, len(parts)):                                 # 親のフォルダの __init__.py も動く
+            for p in (posixpath.join(here, *parts[:i], "__init__.py"), posixpath.join(*parts[:i], "__init__.py")):
+                got.update({posixpath.normpath(p)} & files.keys())
+        if path not in ("", "."):
+            add(path, far)
+        for n in names:
+            add(posixpath.join(path, n) if path else n, far)
+    return got - {name}
