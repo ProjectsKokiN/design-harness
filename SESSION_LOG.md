@@ -8,6 +8,28 @@
 
 ---
 
+## 2026-12-25（MacBook Air）9回目の監査の直し（#229・#231・#237）
+
+### 作業概要
+
+- **#237（見逃し）**: `git-wip-guard.py` は、`2>&1`・`> ファイル` を場所の名前と読まなくなりました（`git stash push -m x 2>&1`・`git clean -fd 2>&1` で確認が出ます）。`git add -A && git stash`（`reset --hard` も）、`cd -`・`pushd`・`popd`・`cd x | cat` のあと、`for r in a b; do cd $r; …` の中、`git clean -ffdx` で中の別の作業ツリーが消えるとき、`git mv -f`、設定の `pull.rebase` ＋ `rebase.autoStash` でも出ます
+- **#237（出すぎ）**: 場所を読めないときは、先に操作の種類を見て、消さない操作（`submodule status`・`checkout -b` など）は通します。`mktemp -d` で作ったばかりの場所も読みます
+- **#229・#231**: 前と後の写しの間に書き換えの跡も変化も1つも無いときは、合格にせず 2 にします（書き換えたあとに「前」を取った形）。前の写しの前の24時間に、同じファイルへの書き換えの跡があれば、時刻を出します
+- 読むだけと言い切れる `use_figma` は、書き換えに数えません（`tools/_figma_reads.py`・新規）。知らない命令が1つでもあれば、これまでどおり数えます
+- `docs/parallel-sessions.md` の PermissionRequest の話を「念のための備え」に直しました
+
+### 戻したもの
+
+無し。
+
+### 途中・引き継ぎ
+
+- `git submodule foreach '…'` の中・`$G stash`・`echo "…" | sh` は見ていません（hook の冒頭にあります）
+- 書き込む前に止まる・警告が出る仕組み（#231 の一部）は作っていません
+- 本物の Figma・本人の画面に確認が出ること・Windows・GitHub の CI は未確認です
+
+---
+
 ## 2026-12-24（MacBook Air）Issue の9回目（#229・#231・#237）
 
 ### 作業概要

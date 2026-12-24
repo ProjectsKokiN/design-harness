@@ -6,7 +6,7 @@
 
 - 確認を出すのは、**書きかけが実際に残っているときだけ**です。無ければ何も言いません（2026-12-24 ユーザー確定「確認を出す」）
 - 誰の書きかけかは分からないので、自分の物でも出ます。確認の文に、件数・名前・最後に変わった時刻を書きます
-- 書きかけを調べられなかったとき（場所を読めない・git が答えない）も、黙って通さず確認を出します
+- 消す・隠す操作なのに、書きかけを調べられなかったとき（場所を読めない・git が答えない）も、黙って通さず確認を出します
 - 入れ方と、作業ツリーを分ける手順は `docs/parallel-sessions.md`
 
 ## 見る操作
@@ -17,12 +17,12 @@
 | `stash drop`・`stash clear` | しまってある書きかけ |
 | `reset --hard`・`--merge`、`checkout -f`・`switch -f`・`--discard-changes` | 追跡しているファイルの変更 |
 | `checkout -- <場所>`・`checkout <場所>`・`restore`（`--staged` だけの物は除く） | その場所の変更 |
-| `clean -f` | 新しいファイル（`git clean -n` で確かめる） |
-| `rm -f`・`checkout-index -f`・`read-tree --reset`・`submodule update --force`・`submodule deinit -f`・`apply -R` | 変更 |
+| `clean -f` | 新しいファイル（`git clean -n` で確かめる）。`-ff` なら、中にある別の作業ツリーも |
+| `rm -f`・`mv -f`・`checkout-index -f`・`read-tree --reset`・`submodule update --force`・`submodule deinit -f`・`apply -R` | 変更 |
 | merge・rebase・cherry-pick・revert・am の `--abort`・`--skip` | 途中の変更 |
 | `worktree remove --force` | その作業ツリーの書きかけ |
 
-`cd` や `git -C` の行き先、`$(…)`・`bash -c`・`eval`・別名（alias）の中、`xargs` の後ろも見ます。
+`cd`・`cd -`・`pushd`・`popd` や `git -C` の行き先、`$(…)`・`bash -c`・`eval`・別名（alias）の中、`xargs` の後ろも見ます。
 
 ## 見ていない所
 
@@ -30,6 +30,11 @@
 - `ssh` の先・`cd` に失敗したときだけ動く命令（`cd x || …`）の場所
 - `git add -A`・`git commit -a` で、ほかの AI の変更を混ぜること（消えはしないので、止めません。作業ツリーを分けて防ぎます）
 - `reset`（`--hard` なし）で、add しておいた印が外れること
+- `git submodule foreach '…'` の中・`$G stash` のように git の名前そのものが変数の形・`echo "git stash" | sh`
+- 同じ文の中で、先に作った物（`git stash pop; git reset --hard`・`echo x > a.txt; git checkout a.txt`）。先に `git add` した新しいファイルは見ます
+- `git submodule foreach` のほか、スクリプトの引数（`$1`）や `while read` で受け取る場所は読めないので、消す操作なら、書きかけが無くても確認が出ます
+- `git add -A && git commit -m x && git reset --hard` は、先に commit されることまでは見ないので、確認が出ます
+- `git clone … && cd 新しい場所 && git reset --hard` は、まだ無い場所へ移れないと読むので、いまの場所の書きかけで確認が出ます
 - 確認のあとに、ほかの AI が書いた分
 
 ## 使い方
@@ -51,6 +56,10 @@ SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh'}
 GIT_VALUE = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--super-prefix', '--config-env'}
 SUSPECT = re.compile(r'\bgit\b[\s\S]*?\b(?:stash|reset|checkout|switch|restore|clean|rm|abort|skip|autostash|worktree|submodule)\b')
 SHOWN = 5
+#: `mktemp -d` の答え。いま作ったばかりの場所なので、書きかけは無い
+NEWDIR = '/\1mktemp'
+#: for で並べた場所を、いくつまで1つずつ見るか。これより多ければ「読めない」とする
+LOOP = 30
 
 
 class Unsure(Exception):
@@ -60,22 +69,30 @@ class Unsure(Exception):
 # ── シェルの文を、命令ごとに分ける ───────────────────────────────
 
 def lex(text):
-    """[('cmd', 語の並び) | ('(', None) | (')', None)]。語は (字, 中に命令があればその文の並び)。"""
+    """[('cmd', 語の並び, 後ろの区切り) | ('(', None, '') | (')', None, 後ろの区切り)]。語は (字, 中に命令があればその文の並び)。
+    出力・入力の行き先（`2>&1`・`> out.log`）は、語に入れない。区切りは ; & | && || と改行（\n）。"""
     out, words, word, inner = [], [], None, []
+    quoted, away = False, False            # 引用符か \\ の付いた語か・次の語は行き先か
     heredocs, i, n = [], 0, len(text)
 
     def end_word():
-        nonlocal word, inner
+        nonlocal word, inner, quoted, away
         if word is not None:
-            words.append((word, inner))
-        word, inner = None, []
+            if not away:
+                words.append((word, inner))
+            elif inner:
+                out.append(('cmd', [('', inner)], ';'))        # 行き先の中の命令（> $(…)）は動く
+            away = False
+        word, inner, quoted = None, [], False
 
-    def end_cmd():
-        nonlocal words
+    def end_cmd(sep=';'):
+        nonlocal words, away
         end_word()
         if words:
-            out.append(('cmd', words))
-        words = []
+            out.append(('cmd', words, sep))
+        elif out and out[-1][0] == ')' and not out[-1][2]:
+            out[-1] = (')', None, sep)
+        words, away = [], False
 
     def balanced(k):
         """`$(` の中身と、閉じた次の位置。"""
@@ -111,22 +128,22 @@ def lex(text):
         else:
             return None
         inner.append(body)
-        word = (word or '') + '\0'       # 中身の分からない字
+        word = (word or '') + (NEWDIR if re.fullmatch(r'\s*mktemp\b[^;&|\n]*', body) else '\0')       # \0 は、中身の分からない字
         return j
 
     while i < n:
         c = text[i]
         if c == '\\' and i + 1 < n:
             if text[i + 1] != '\n':
-                word = (word or '') + text[i + 1]
+                word, quoted = (word or '') + text[i + 1], True
             i += 2
         elif c == "'":
             j = text.find("'", i + 1)
             if j < 0:
                 raise Unsure('引用符が閉じていません')
-            word, i = (word or '') + text[i + 1:j], j + 1
+            word, i, quoted = (word or '') + text[i + 1:j], j + 1, True
         elif c == '"':
-            word, i = word or '', i + 1
+            word, i, quoted = word or '', i + 1, True
             while i < n and text[i] != '"':
                 if text[i] == '\\' and i + 1 < n:
                     word, i = word + (text[i + 1] if text[i + 1] in '"\\$`' else text[i:i + 2]), i + 2
@@ -160,20 +177,26 @@ def lex(text):
                 if any(os.path.basename(w) in SHELLS for w, _ in owner):
                     owner.append(('', [body]))      # シェルに渡す文は、命令として読む
             heredocs = []
-            end_cmd()
+            end_cmd('\n')
         elif c in ';&|':
             if c == '&' and (text[i - 1:i] in ('>', '<') or text[i + 1:i + 2] == '>'):
                 i += 1          # 2>&1 や &> は、区切りではない
                 continue
-            end_cmd()
-            i += 1
+            sep = c * 2 if c in '&|' and text.startswith(c * 2, i) else c
+            end_cmd(sep)
+            i += len(sep)
         elif c in '()':
             end_cmd()
-            out.append((c, None))
+            out.append((c, None, ''))
             i += 1
         elif c in '<>':
+            if word is not None and not quoted and not inner and re.fullmatch(r'\d+|\{\w+\}', word):
+                word = None                 # 2> の 2。場所の名前ではない
             end_word()
-            i += 1
+            m = re.compile(r'<<<|>>|>\||[<>]&|<>|[<>]').match(text, i)
+            i = m.end()
+            # <(…) と >(…) の中は、命令として読む。シェルに渡す字（bash <<< "…"）も残す
+            away = not (text.startswith('(', i) or m[0] == '<<<' and any(os.path.basename(w) in SHELLS for w, _ in words))
         elif c in ' \t\r':
             end_word()
             i += 1
@@ -208,7 +231,7 @@ class Place:
     """git が動く場所。"""
 
     def __init__(self, where, env, cwd):
-        self.where, self.env, self.cwd = where, env, cwd
+        self.where, self.env, self.cwd, self.added = where, env, cwd, []
 
     def ask(self, *args):
         return git(self.where, *args, env=self.env)
@@ -217,7 +240,12 @@ class Place:
         """書きかけの場所の並び。リポジトリの外なら空。"""
         args = ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=' + ('all' if untracked or ignored else 'no')]
         out = self.ask(*args, *(['--ignored'] if ignored else []), '--', *paths)
-        return [x[3:] for x in (out or '').split('\0') if len(x) > 3]
+        names = [x[3:] for x in (out or '').split('\0') if len(x) > 3]
+        if self.added and not untracked and not ignored:
+            # 同じ文の中で先に `git add` した新しいファイル。この hook が動くのは、add の前
+            fresh = {x for adds, forced in self.added for x in self.changed(adds, True, forced)}
+            names += [x for x in self.changed(paths, True, True) if x in fresh and x not in names]
+        return names
 
     def overwritten(self, ref):
         """`ref` に移ると上書きされる、まだ追跡していないファイル。"""
@@ -243,6 +271,24 @@ class Place:
             return at.strftime('%m-%d %H:%M')
         except (OSError, Unsure):
             return '消してある'
+
+
+class Nowhere(Place):
+    """どこで動くか読めないとき。何の操作かを見るためだけの、書きかけが必ずある場所。"""
+
+    def ask(self, *args):
+        if args[0] == 'config':
+            return args[args.index('--default') + 1]
+        return 'Would remove ?' if 'clean' in args else '?'
+
+    def changed(self, paths=(), untracked=False, ignored=False):
+        return ['?']
+
+    def overwritten(self, ref):
+        return ['?']
+
+    def is_ref(self, word):
+        return word in ('HEAD', '-') or bool(re.fullmatch(r'[0-9a-f]{7,40}', word))
 
 
 def flags(args, short='', long=()):
@@ -332,17 +378,22 @@ def lost(place, sub, args):
             return None         # git 自身が断る
         kept = [a for a in args if a not in ('--force', '--interactive', '--quiet')]
         kept = [('-' + re.sub('[fiq]', '', a[1:]) if re.fullmatch(r'-[a-zA-Z]+', a) and 'e' not in a else a) for a in kept]
-        out = place.ask('-c', 'core.quotePath=false', 'clean', '-n', *(a for a in kept if a != '-')) or ''
+        # f が2つあると、中にある別の作業ツリーやリポジトリも丸ごと消える。下見にも同じ数を渡す
+        twice = sum(a.count('f') if re.fullmatch(r'-[a-zA-Z]+', a) else a == '--force' for a in args) > 1
+        out = place.ask('-c', 'core.quotePath=false', 'clean', '-n', *(['-ff'] if twice else []), *(a for a in kept if a != '-')) or ''
         return '新しいファイルを消します', [x.removeprefix('Would remove ') for x in out.splitlines() if x.startswith('Would remove ')]
     if sub == 'rm':
         if not flags(args, 'f', ('--force',)) or flags(args, long=('--cached',)):
             return None
         return '書きかけごと消します', place.changed([] if from_file else [*words, *after])
+    if sub == 'mv':
+        return ('移した先の書きかけを消します', place.changed(words[-1:], untracked=True)) if flags(args, 'f', ('--force',)) and not flags(args, 'n', ('--dry-run',)) else None
     if sub in ('merge', 'rebase', 'cherry-pick', 'revert', 'am') and flags(args, long=('--abort', '--skip')):
         return '途中の変更を消します', place.changed()
     if sub in ('pull', 'rebase', 'merge'):
         auto = flags(args, long=('--autostash',))
-        rebasing = sub == 'rebase' or sub == 'pull' and flags(args, 'r', ('--rebase',))
+        rebasing = sub == 'rebase' or sub == 'pull' and (flags(args, 'r', ('--rebase',)) or not flags(args, long=('--no-rebase',))
+                                                   and (place.ask('config', '--default', 'false', 'pull.rebase') or '').strip() not in ('false', ''))
         if not auto and not flags(args, long=('--no-autostash',)):
             key = 'rebase.autoStash' if rebasing else 'merge.autoStash'
             auto = (place.ask('config', '--default', 'false', '--bool', key) or '').strip() == 'true'
@@ -369,11 +420,43 @@ def exists(place, paths):
 class Look:
     def __init__(self, cwd):
         self.found, self.cwd, self.vars = [], cwd, {}
+        self.old, self.dirs = os.environ.get('OLDPWD'), []      # cd - の行き先・pushd で積んだ場所
+        self.added = []                                         # この文の中で add した場所
+
+    def state(self):
+        return self.cwd, dict(self.vars), self.old, list(self.dirs)
+
+    def back(self, was, unsure=False):
+        """was の所へ戻る。unsure は、シェルの種類で戻るかどうかが変わるとき（場所が違えば「読めない」にする）。"""
+        if unsure and was[0] != self.cwd:
+            was = (None, *was[1:])
+        self.cwd, self.vars, self.old, self.dirs = was[0], dict(was[1]), was[2], list(was[3])
+
+    def move(self, words):
+        """cd・pushd・popd。"""
+        name, to = words[0], [w for w in words[1:] if not re.fullmatch(r'-[A-Za-z]+|--', w)]
+        if name == 'popd' or name == 'pushd' and (not to or re.fullmatch(r'[+-]\d+', to[0])):
+            if to and re.fullmatch(r'[+-]\d+', to[0]) or not self.dirs:
+                self.cwd = None if to else self.cwd         # 番号で選ぶ形は読まない。積んだ物が無ければ、動かない
+                return
+            there = self.dirs.pop()
+            if name == 'pushd':
+                self.dirs.append(self.cwd)
+            self.old, self.cwd = self.cwd, there
+            return
+        there = self.old if to[:1] == ['-'] else self.value(to[0]) if to else os.path.expanduser('~')
+        goal = None if there is None or self.cwd is None and not os.path.isabs(there) else os.path.normpath(os.path.join(self.cwd or '', there))
+        if goal is None or goal.startswith(NEWDIR) or os.path.isdir(goal):     # 無い場所へは移れない。`cd 無い; git stash` は、いまの場所で動く
+            if name == 'pushd':
+                self.dirs.append(self.cwd)
+            self.old, self.cwd = self.cwd, goal
 
     def value(self, word):
         """変数と ~ を開く。分からない物が残れば None。"""
         def one(m):
             name = m[1] or m[2]
+            if name in ('PWD', 'OLDPWD'):
+                return (self.cwd if name == 'PWD' else self.old) or '\0'
             return self.vars.get(name, os.environ.get(name, '\0'))
         out = os.path.expanduser(re.sub(r'\$(?:(\w+)|\{(\w+)\})', one, word))
         return None if '\0' in out or '$' in out else out
@@ -381,22 +464,71 @@ class Look:
     def text(self, text, depth=0):
         if depth > 6:
             raise Unsure('命令の入れ子が深すぎます')
-        stack = []
-        for kind, words in lex(text):
+        self.run(lex(text), depth)
+
+    def run(self, toks, depth):
+        stack, blocks, piped, was, i = [], [], False, None, -1
+        while i + 1 < len(toks):
+            i += 1
+            kind, words, sep = toks[i]
+            if not piped:
+                was = self.state()                          # この並び（a | b | c）の始まりの場所
             if kind == '(':
-                stack.append((self.cwd, dict(self.vars)))
-            elif kind == ')':
+                stack.append((self.state(), piped, was))
+                piped = False
+                continue
+            if kind == ')':
                 if stack:
-                    self.cwd, self.vars = stack.pop()
+                    here, piped, was = stack.pop()
+                    self.back(here)
             else:
+                heads = [w for w, _ in words]
+                while heads and heads[0] in OPENS | MIDDLE:
+                    if heads[0] in OPENS:
+                        blocks.append((piped, was))
+                        piped = False
+                        was = self.state()
+                    if heads[0] in ('for', 'case', 'select'):
+                        i = self.each(toks, i, heads, depth)
+                        break
+                    heads = heads[1:]
                 for _, inner in words:
                     for body in inner:
-                        here = self.cwd, dict(self.vars)
+                        here = self.state()
                         self.text(body, depth + 1)
-                        self.cwd, self.vars = here
-                self.command([w for w, _ in words], depth)
+                        self.back(here)
+                self.command([w for w, _ in words], depth, sep)
+                if heads and heads[0] in CLOSES and blocks:
+                    piped, was = blocks.pop()
+            # `cd x | cat`・`cd x &` は、別のシェルの中で動く。並びの最後（`ls | cd x`）は、シェルの種類で変わる
+            if sep in ('|', '&'):
+                self.back(was)
+            elif piped:
+                self.back(was, unsure=True)
+            piped = sep == '|'
 
-    def command(self, words, depth):
+    def each(self, toks, i, heads, depth):
+        """`for r in a b; do …; done` の中を、並べた値ごとに見る。見たら done の手前、読めない並びなら i のまま。"""
+        values = [self.value(w) for w in heads[3:]] if heads[0] == 'for' and heads[2:3] == ['in'] else []
+        if not values or len(values) > LOOP or any(v is None or re.search(r'[*?\[{]', v) for v in values):
+            if len(heads) > 1:
+                self.vars[heads[1]] = '\0'
+            return i
+        level, j = 1, i
+        while level:
+            j += 1
+            if j == len(toks):
+                return i
+            words = [w for w, _ in toks[j][1] or []]
+            while words and words[0] in MIDDLE | {'{', 'if'}:
+                words = words[1:]
+            level += (words[:1] in (['for'], ['while'], ['until'], ['select'])) - (words[:1] == ['done'])
+        for v in values:
+            self.vars[heads[1]] = v
+            self.run(toks[i + 1:j], depth)
+        return j - 1
+
+    def command(self, words, depth, sep=';'):
         env = {}
         while words and re.match(r'^\w+=', words[0]):
             k, _, v = words[0].partition('=')
@@ -408,12 +540,10 @@ class Look:
             for k, v in env.items():
                 self.vars[k] = '\0' if v is None else v
             return
-        if words[0] in ('cd', 'pushd'):
-            to = [w for w in words[1:] if not w.startswith('-')]
-            there = self.value(to[0]) if to else os.path.expanduser('~')
-            to = None if there is None or self.cwd is None and not os.path.isabs(there) else os.path.join(self.cwd or '', there)
-            if to is None or os.path.isdir(to):
-                self.cwd = to       # 無い場所へは移れない。`cd 無い; git stash` は、いまの場所で動く
+        if words[0] in ('builtin', 'command') and words[1:2] and words[1] in ('cd', 'pushd', 'popd'):
+            words = words[1:]
+        if words[0] in ('cd', 'pushd', 'popd'):
+            self.move(words)
             return
         for i, w in enumerate(words):
             name = os.path.basename(w.replace('\\', '/')).removesuffix('.exe')
@@ -425,10 +555,10 @@ class Look:
                             return
             elif name == 'git' or name.startswith('git-') and i == 0:
                 fed = any(os.path.basename(x) in ('xargs', 'find', 'parallel') for x in words[:i])
-                self.git(words[i + 1:] if name == 'git' else [name[4:], *words[i + 1:]], env, depth, fed)
+                self.git(words[i + 1:] if name == 'git' else [name[4:], *words[i + 1:]], env, depth, fed, sep)
                 return
 
-    def git(self, args, env, depth, fed=False):
+    def git(self, args, env, depth, fed=False, sep=';'):
         where, cwd = [], self.cwd
         while args and args[0].startswith('-'):
             if args[0] in GIT_VALUE and len(args) > 1:
@@ -457,10 +587,23 @@ class Look:
         if fed and sub in ('checkout', 'restore', 'rm'):
             rest = [*(a if a and a.startswith('-') else None for a in rest), None]      # 場所は、ほかの命令から渡される
         if cwd is None or None in keep.values():
-            if SUSPECT.search('git ' + ' '.join(args)):
+            # 先に操作の種類を見る。書きかけがあっても消さない操作なら、場所を読めなくても通す
+            nowhere = Nowhere([], {}, '')
+            known = [a for a in rest if a is not None]
+            if (lost(nowhere, sub, known) if None not in rest else lost_any(nowhere, sub, rest)) if sub in KNOWN else SUSPECT.search('git ' + ' '.join(args)):
                 raise Unsure('git がどこで動くかを読めません')
             return
         place = Place(['-C', cwd, *where], keep, cwd)
+        if sub in ('add', 'stage') and not flags(rest_known(rest), 'nu', ('--dry-run', '--update')):
+            read = rest_known(rest)
+            words, after, _ = split_paths(read)
+            every = fed or None in rest or flags(read, long=('--pathspec-from-file',)) or not [*words, *after]
+            self.added.append((cwd, [] if every else [*words, *after], flags(read, 'f', ('--force',))))
+            return
+        if sub == 'commit' and sep == '&&':
+            self.added = [x for x in self.added if x[0] != cwd]     # 失敗すれば、後ろは動かない
+            return
+        place.added = [(paths, forced) for at, paths, forced in self.added if at == cwd]
         alias = (place.ask('config', '--default', '', 'alias.' + sub) or '').strip() if sub not in KNOWN and re.fullmatch(r'[\w-]+', sub) else ''
         if alias:
             here = self.cwd
@@ -474,7 +617,14 @@ class Look:
             self.found.append((f'git {sub}', got[0], got[1], place))
 
 
-KNOWN = {'stash', 'reset', 'checkout', 'switch', 'restore', 'clean', 'rm', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull',
+OPENS, MIDDLE, CLOSES = {'{', 'if', 'while', 'until', 'for', 'case', 'select'}, {'then', 'do', 'else', 'elif', '!', 'time'}, {'}', 'fi', 'done', 'esac'}
+
+
+def rest_known(rest):
+    return [a for a in rest if a is not None]
+
+
+KNOWN = {'stash', 'reset', 'mv', 'checkout', 'switch', 'restore', 'clean', 'rm', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull',
          'checkout-index', 'read-tree', 'submodule', 'worktree', 'add', 'commit', 'push', 'fetch', 'log', 'diff', 'show', 'status', 'config'}
 
 
@@ -594,10 +744,21 @@ def self_test():
         ways = ['cd src && git stash', 'git -C src stash', '(cd src; git stash)', 'true; git stash', 'git status && git reset --hard', 'git status | cat\ngit stash',
                 'bash -c "git stash"', "sh -c 'cd src && git reset --hard'", 'eval "git stash"', 'eval git stash', 'echo "$(git stash)"', 'x=`git stash`', 'sudo git stash', '/usr/bin/git stash',
                 'FOO=1 git stash', 'command git stash', 'env A=1 git stash', 'ls | xargs git checkout --', 'if true; then git stash; fi', 'git --no-pager stash', 'git -c a.b=c stash',
-                'git stash >/dev/null 2>&1', 'git stash 2>&1 | tail -1', 'bash <<EOF\ngit stash\nEOF', "D=src; cd $D && git stash", 'git checkout $FILE', 'git stash # しまう', 'git \\\n  stash', 'git "stash"',
+                'git stash >/dev/null 2>&1', 'git stash push -m x 2>&1', 'git stash push -m x 2>&1 | tail -1', 'git stash push -q > out.log', 'git stash push -q >out.log 2>err.log', 'git stash push &> out.log', 'git stash push -q >| out.log', 'git stash push 2>&-',
+                '2>&1 git stash push', 'git checkout -- a.txt 2>/dev/null', 'git restore a.txt 2>/dev/null', 'ls > $(git stash)', 'bash <<< "git stash"', 'cat <(git stash)', 'git reset --hard {fd}>x',
+                'for r in . /tmp; do cd $r; git stash; done', 'for r in src; do (cd $r && git stash); done', 'for d in src; do for e in .; do git -C $d/$e stash; done; done', 'for r in /tmp; do cd $r; cd -; done; git stash', 'git mv -f b.txt a.txt',
+                'cd /tmp; cd -; git stash', 'cd /tmp; cd - >/dev/null; git stash', 'pushd /tmp >/dev/null; popd >/dev/null; git stash', 'pushd /tmp; pushd; git stash', 'cd /tmp | cat; git stash', '{ cd /tmp; ls; } | cat; git stash', 'cd /tmp & git stash',
+                'ls | while read f; do cd /tmp; done; git stash', 'cd /tmp; cd "$OLDPWD" && git stash', 'if cd /tmp; then cd -; fi; git stash', '(cd /tmp; ls) | cat; git stash', 'cd "$PWD" && git stash', 'pushd +1; git stash', 'builtin cd /tmp; cd - && git stash', 'git stash 2>&1 | tail -1', 'bash <<EOF\ngit stash\nEOF', "D=src; cd $D && git stash", 'git checkout $FILE', 'git stash # しまう', 'git \\\n  stash', 'git "stash"',
                 'cd "$UNKNOWN_DIR" && git stash', 'git -C $(pwd) stash', 'git $OP', 'OP="reset --hard"; git $OP', 'cd nowhere; git stash', "echo 'x\ngit stash", 'git st', 'git away', 'git status 2>&1; git stash', 'nohup git stash &', 'for f in a.txt b.txt; do git checkout -- $f; done', 'find . -name "*.txt" -exec git checkout -- {} \\;', 'git diff --name-only | xargs -I% git checkout -- %',
                 'timeout 5 git stash', '{ git stash; }', 'git diff --name-only | while read f; do git checkout "$f"; done', 'git stash;', 'git  stash&&ls', 'GIT_DIR=.git git stash']
-        safe = ['git status', 'git stash list', 'git stash show', 'git stash pop', 'git stash apply', 'git checkout topic', 'git checkout -b new', 'git switch topic', 'git switch -c new',
+        # 出力の行き先は、場所の名前ではない
+        safe = ['for r in /tmp /; do cd $r; git stash; done', 'for r in /tmp /; do git -C $r reset --hard; done', 'T=$(mktemp -d); git worktree add -q $T/h; git worktree remove --force $T/h', 'D=$(mktemp -d) && git clone -q . "$D/c" && cd "$D/c" && git reset --hard',
+                'git -C "$X" checkout 2682c3d', 'git mv b.txt c.txt', 'git mv -f b.txt c.txt',
+                'git checkout topic 2>/dev/null', 'git checkout -q topic >/dev/null 2>&1', 'git checkout b.txt 2>/dev/null > a.txt', 'git restore b.txt > a.txt', 'git switch topic &>/dev/null', 'git stash push b.txt 2>&1',
+                'cd /tmp && git stash', 'pushd /tmp && git stash', 'cd /tmp; cd /; cd - && git stash', 'cd /tmp; (cd -; ls); git stash', 'if true; then cd /tmp; git stash; fi',
+                # 場所を読めなくても、消さない操作
+                *[f'git -C "$X" {c}' for c in ('submodule status', 'worktree list', 'checkout -b y', 'switch -c y', 'stash list', 'stash pop', 'restore --staged .', 'reset --soft HEAD', 'log -- src/reset.css', 'commit -m "stash の話"', 'clean -n', 'pull -q', 'show HEAD:docs/reset.md', 'add -A', 'worktree remove w')],
+                'git status', 'git stash list', 'git stash show', 'git stash pop', 'git stash apply', 'git checkout topic', 'git checkout -b new', 'git switch topic', 'git switch -c new',
                 'git restore --staged a.txt', 'git restore -S .', 'git reset', 'git reset --soft HEAD', 'git reset HEAD a.txt', 'git rm a.txt', 'git rm --cached -f a.txt', 'git clean -n', 'git clean',
                 'git commit -m "git stash と git reset --hard を止める"', "git commit -F - <<'EOF'\ngit reset --hard の話\nEOF", 'grep "git stash" a.txt', 'git log --grep=stash', 'git pull', 'git rebase topic',
                 'git merge topic', 'git stash drop', 'git stash clear', 'git add -A', 'git diff -- a.txt', 'git checkout b.txt', 'git restore b.txt src', 'git stash -- b.txt', 'cd ../elsewhere && ls', 'ls', 'git -C /nonexistent stash',
@@ -606,8 +767,8 @@ def self_test():
         g('config', 'alias.st', 'stash')
         g('config', 'alias.away', '!cd src && git reset --hard')
         # 書きかけが無ければ、どれも出ない（場所を読めない物を除く）
-        ck(False, *tracked, *[w for w in ways if 'UNKNOWN' not in w and "'x\n" not in w and '$(pwd)' not in w], *safe, why='書きかけが無い')
-        ck(True, 'cd "$UNKNOWN_DIR" && git stash', 'git -C $X stash', why='場所や操作を読めない')
+        ck(False, *tracked, *[w for w in ways if 'UNKNOWN' not in w and '+1' not in w and 'ls | while' not in w and "'x\n" not in w and '$(pwd)' not in w], *safe, why='書きかけが無い')
+        ck(True, 'cd "$UNKNOWN_DIR" && git stash', 'git -C $X stash', 'git -C "$X" clean -fd', 'git -C "$X" reset --hard', 'git -C "$X" checkout -- a.txt', 'git -C "$X" stash drop', 'git -C "$X" worktree remove --force w', 'git -C "$X" pull --rebase --autostash', 'pushd +1; git stash', why='場所や操作を読めない')
         (repo / 'a.txt').write_text('2\n', encoding='utf-8')
         ck(True, *tracked, why='追跡しているファイルの書きかけ')
         ck(True, *ways, why='書き方の違い')
@@ -629,8 +790,11 @@ def self_test():
         (repo / 'memo.txt').write_text('x', encoding='utf-8')
         (repo / 'dir').mkdir()
         (repo / 'dir/x.txt').write_text('x', encoding='utf-8')
-        ck(True, 'git stash -u', 'git stash --include-untracked', 'git stash -a', 'git clean -f', 'git clean -fd', 'git clean -xdf', 'git clean -f -- memo.txt', 'git clean --force', why='新しいファイル')
-        ck(False, 'git stash', 'git reset --hard', 'git checkout .', 'git clean -n', 'git clean', 'git clean -fdn', 'git clean -f src', 'git clean -fd -e memo.txt -e dir', why='新しいファイルを消さない操作')
+        ck(True, 'git stash -u', 'git stash --include-untracked', 'git stash -a', 'git clean -f', 'git clean -fd', 'git clean -xdf', 'git clean -f -- memo.txt', 'git clean --force', 'git clean -fd 2>&1', 'git clean -fd 2>&1 | tail -3', 'git clean -fdx > out.log', 'git stash push -u -m x 2>&1',
+           'git add -A && git stash', 'git add . && git stash push -m x', 'git add -A; git reset --hard', 'git add memo.txt && git stash', 'git stage -A && git stash', 'git ls-files -o | xargs git add; git stash', 'git add "$F"; git reset --hard',
+           'git add -A; git commit -m x; git reset --hard', 'cd src; git add -A ..; git stash', why='新しいファイル')
+        ck(False, 'git stash', 'git reset --hard', 'git checkout .', 'git clean -n', 'git clean', 'git clean -fdn', 'git clean -f src', 'git clean -fd -e memo.txt -e dir',
+           'git add -u && git stash', 'git add -n . && git stash', 'git add src && git stash', 'git add -A && git commit -m x && git stash', 'git add memo.txt && git stash -- src', 'git stash; git add -A', why='新しいファイルを消さない操作')
         g('checkout', '-qb', 'has')
         g('add', 'memo.txt')
         g('commit', '-qm', '2')
@@ -655,6 +819,9 @@ def self_test():
         g('config', 'rebase.autoStash', 'true')
         ck(True, 'git rebase topic', 'git pull --rebase', why='設定の autoStash')
         ck(False, 'git rebase --no-autostash topic', 'git pull', why='autoStash を使わない')
+        g('config', 'pull.rebase', 'true')
+        ck(True, 'git pull', why='設定の pull.rebase と autoStash')
+        ck(False, 'git pull --no-rebase', 'git pull --no-autostash', why='autoStash を使わない')
         # 別の作業ツリー
         fresh()
         g('worktree', 'add', '-q', str(other), 'topic')
@@ -663,6 +830,16 @@ def self_test():
         (other / 'a.txt').write_text('2\n', encoding='utf-8')
         ck(True, f'git worktree remove --force "{other}"', 'git worktree remove -f "../other tree"', f'cd "{other}" && git stash', f'git -C "{other}" stash', why='別の作業ツリーの書きかけ')
         ck(False, 'git stash', f'git worktree remove "{other}"', f'(cd "{other}"; ls); git stash', why='書きかけは別の作業ツリーにある')
+        # 中にある別の作業ツリー（-ff のときだけ消える）
+        fresh()
+        g('worktree', 'add', '-q', str(repo / 'in/tree'), 'topic')
+        ck(True, 'git clean -ffdx', 'git clean -ffd 2>&1', 'git clean -f -f -d', 'git clean --force --force -d', why='中の作業ツリーが消える')
+        ck(False, 'git clean -fd', 'git clean -fdx', why='中の作業ツリーは残る')
+        g('worktree', 'remove', '--force', str(repo / 'in/tree'))
+        fresh()
+        g('worktree', 'add', '-q', str(other), 'topic')
+        (other / 'memo').write_text('x', encoding='utf-8')
+        (other / 'a.txt').write_text('2\n', encoding='utf-8')
         # 入力の形・--asks
         def raw(data, *args):
             return subprocess.run([sys.executable, __file__, *args], input=data, capture_output=True)

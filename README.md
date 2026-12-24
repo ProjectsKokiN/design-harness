@@ -75,6 +75,7 @@
 | `tools/_snapshot.py` | 作業ツリーのいまの中身を数にする部品（commit・未コミットのファイルのハッシュ・submodule）。読むだけで、索引も書き直さない（#244） |
 | `tools/_exclusions.py` | 検査から除外した物に、代わりの検査があるかを確かめる部品。`stage_check.py --stages` が呼ぶ（#238） |
 | `tools/_figma_typings.py` | **Figma の公式の型定義から、ノードのプロパティ名と取りうる値を読む部品**（import するだけ）。読むべきプロパティの一覧の見直しに使う |
+| `tools/_figma_reads.py` | **use_figma に渡したコードが、読むだけだと言い切れるか**を見る部品（import するだけ）。知らない命令が1つでもあれば「言い切れない」。`figma_guard.py` が使う（#229・#231） |
 | `tools/_submodules.py` | **submodule の置き場を `.gitmodules` から導く**（各道具が import するだけ。単体では回さない）。名前で `harness` を外していたため、ハーネス一式を `site/design/harness/` に置く案件では**案件のファイルまで全部外れて0 件**になっていた（#97 / #105） |
 | `tools/issue_scan.py` | 前回まとめた所より後のやりとりを取り出す（`/harness-issues` が使う）。Claude Code と Codex の両方。会話の題・役割で絞れる |
 | **`seeds/<stack>/`** | 種のひな形（わざと違反させたコード）。案件の `design/seeds/` へコピーする |

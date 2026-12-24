@@ -43,6 +43,10 @@
 - インスタンスの中は、欄ごとのハッシュで比べる。**変わったことと欄の名前は言えるが、中のどの節点かは言えない**
   （上書きになった変化は、節点の名前まで出る）
 - 範囲の外（同じページ）は、名前・種類・位置・大きさをまとめて比べるだけ。別のページは見ない
+- 守る物の上に別の物を重ねる・覆い（mask）や外側の枠で切り取ることは、守る物の違反にはならない（範囲の変化か、範囲の外の変化には出る）
+- 外側の枠の**ぼかしと混ぜ方**（effects・blendMode）は、その枠が範囲に入っていないと、どこにも出ない
+- 上の物が伸びて守る物が下へずれただけでも、置き場所の違反になる（`y` だけが変わったと出る）
+- インスタンスの中のインスタンスの差し替えは、中の子の ID が変わらなければ見えない
 - 守る物の複製は「範囲の外の件数が増えた」にしか出ない。部品そのものを守っても、使っている側の差し替えは見えない
 - 記録に残らない変更（本人の手作業・ほかの機体）は、誰がしたか分からない。変わったことは出る
 - **書く前には止めない**（2026-12-24 時点では、手順と道具だけ。止めるのは後）
@@ -51,7 +55,11 @@
 
     0  守る物は変わっていない（変わった所は、範囲の中だけ）
     1  守る物が変わった
-    2  確かめられなかった（写しが無い・足りない・読めない欄がある・守る物の指定が無い・写しのあとに書き換えがある）
+    2  確かめられなかった（写しが無い・足りない・読めない欄がある・守る物の指定が無い・写しのあとに書き換えがある・
+       前と後の間に、書き換えの跡も変化も無い）
+
+書き換えの跡は、この機体の会話の記録から数えます。読むだけと言い切れる呼び出し（`_figma_reads.py`）は数えず、
+言い切れない物は「書き換えたかもしれない」に数えます。
 """
 import argparse
 import datetime as dt
@@ -66,6 +74,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _snapshot  # noqa: E402
 import _utf8  # noqa: E402,F401
 import figma_direct as D  # noqa: E402
+from _figma_reads import reads_only  # noqa: E402
 from figma_direct import NotSure, READ_ERRORS, dumps, h64, local, now, read_json, when  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -267,11 +276,18 @@ class Work:
                         given, tool = b.get('input') or {}, str(b.get('name')).rsplit('__', 1)[-1]
                         if self.conf.file_key not in dumps(given) or 'igma' not in str(b.get('name')) and 'fileKey' not in given:
                             continue
-                        if READ_TOOL.match(tool) or tool == 'use_figma' and read_only(given.get('code'), known):
+                        if READ_TOOL.match(tool) or tool == 'use_figma' and (read_only(given.get('code'), known) or reads_only(given.get('code'))):
                             continue
                         if at >= since and (until is None or at <= until):
                             out.append(at)
         return sorted(out)
+
+    def earlier(self, first):
+        """前の写しより前に、同じファイルを書き換えた跡があれば言う。書き換えたあとの状態を「前」と呼ばないため。"""
+        past = self.others(first - EARLIER, first)
+        if past:
+            print(f'**注意**: 前の写しを取る前の {int(EARLIER.total_seconds() // 3600)} 時間に、この Figma ファイルを書き換えたかもしれない呼び出しが {len(past)} 回あります'
+                  f'（{local(past[0])}〜{local(past[-1])}）。**その書き換えは、比べた結果に出ません。**この作業の書き換えなら、「前」とは言えません')
 
     def advance(self):
         """読めた所まで進める。写しを保存したら True。"""
@@ -316,9 +332,13 @@ class Work:
                                      'last': max(times).isoformat(), 'total': head['total'], 'missing': head['missing'],
                                      'outside': head['outside'], 'hash': h64(dumps(chunks)), 'chunks': chunks})
         print(f'{LABEL[phase]}を保存しました: {head["total"]} 個（Figma「{head["file"]}」・{local(min(times))}〜{local(max(times))}）')
+        if phase == 'before':
+            self.earlier(min(times))
         return True
 
 
+#: 前の写しの前を、どこまでさかのぼって見るか
+EARLIER = dt.timedelta(hours=24)
 LABEL = {'before': '前の写し', 'after': '後の写し'}
 
 
@@ -497,7 +517,11 @@ def report(work):
     print(f'「{work.name}」Figma「{after["file"]}」: 前 {before["total"]} 個（{local(when(before["first"]))}）→ 後 {after["total"]} 個（{local(when(after["first"]))}）')
     between = work.others(when(before['last']), when(after['first']))
     print(f'  前と後の間に、この機体の会話から Figma を書き換えたかもしれない呼び出し: {len(between)} 回')
+    work.earlier(when(before['first']))
     stop = []
+    if not between and not red and not plain and [x[2:] for x in before['outside']] == [x[2:] for x in after['outside']]:
+        stop.append('**比べる書き換えがありません。**前の写しと後の写しの間に、書き換えの跡も、変わった所も1つもありません。'
+                    '前の写しを、書き換えたあとに取った疑いがあります。前の状態とは比べられていません')
     # 守る物
     if not keep:
         stop.append('守る物の指定がありません（--keep か、設定の figmaProtected の一覧）。「守る範囲は不変か」は言えません')
@@ -726,6 +750,27 @@ class FakeFigma:
                 'chunks': [[a, b, h64(dumps(list(pack(a, b))))] for a, b in cuts]}
 
 
+READING = [
+    'const n = await figma.getNodeByIdAsync("1:2"); return n.characters',
+    'const out = {}; for (const n of figma.currentPage.findAll(x => x.type === "TEXT")) { out[n.id] = n.fills; } return out',
+    'const o = {id: 1}\no.fills = [1]\nreturn JSON.stringify(o)',
+    'const f = (n, d) => { const e = {}; e.name = n.name; return d ? e : f(n, 1) }; return figma.root.children.map(p => f(p, 0))',
+    'let i = 0; i++; i += 2; let s = ""; s += `${figma.root.name} / ${i}`; return s',
+    'await figma.setCurrentPageAsync(figma.root.children[1]); return figma.currentPage.name',
+    'const r = /[/"]remove\\(/.test(figma.root.name); return r // n.remove()',
+    'return "n.remove()"', 'const {width, height} = figma.root.children[0]; return width / height / 2',
+    'const m = new Map(); m.set("a", 1); m.delete("a"); return [...m.keys()]',
+    'const seen = {}; (seen["a"] = seen["a"] || []).push(1); return Object.assign({}, seen)',
+    'const n = figma.root; return n?.children?.[0]?.name ?? null']
+WRITING = [
+    'n.remove()', 'const n = await figma.getNodeByIdAsync("1:2"); n.characters = "x"', 'const n = figma.root.children[0]; n["name"] = "x"', 'n.x += 1', 'n.x++', '++n.x',
+    'const o = {n: node}; o.n.visible = false', 'const o = {}; for (const o of list) { o.name = "x" }', 'const f = o => { o.name = "x" }; const o = {}; f(n)', 'const o = {}.x || n; o.name = "x"', 'const o = [n][0]; o.name = "x"',
+    'let o = {}; o = n; o.name = "x"', 'const [o] = [n]; o.name = "x"', 'let o; o = {}; o.name = "x"', 'list.map(figma.createFrame)', 'list.map(figma["createFrame"])', 'const {createFrame} = figma; createFrame()', 'figma["create" + "Frame"]()', 'const g = figma["createFrame"]; g()',
+    'n[k](1)', 'n.remove?.()', 'Object.assign(n, {x: 1})', 'Reflect.set(n, "x", 1)', 'new Function("n.remove()")()', 'eval("1")', 'n.setPluginData("a", "b")', 'figma.createRectangle()',
+    'figma.currentPage.selection = []', 'return `${n.remove()}`', 'return `${`${n.remove()}`}`', 'const a = 1 / 2; n.remove(); const b = 1 / 2', 'delete n.x', '[n.x, n.y] = [1, 2]', '({x: n.x} = {x: 1})', 'for (n.x of [1, 2]) {}',
+    'await n.setRangeFills(0, 1, [])', 'figma.importComponentByKeyAsync("k")', 'const r = n.remove; r.call(n)', 'v.setValueForMode(m, 1)', 'mystery()', '"', 'n.remove(', '', None]
+
+
 def self_test():
     import contextlib
     import copy
@@ -767,8 +812,8 @@ def self_test():
             with open(root / 'log' / 'a.jsonl', 'a', encoding='utf-8', newline='\n') as f:
                 f.write(''.join(dumps(x) + '\n' for x in rows))
 
-        def edit(tool='mcp__figma__use_figma', code='n.remove()', **more):
-            log(tool, {'fileKey': 'KEY', 'code': code, **more})
+        def edit(tool='mcp__figma__use_figma', code='n.remove()', at=None, **more):
+            log(tool, {'fileKey': 'KEY', 'code': code, **more}, at=at)
 
         def play(name, change=None):
             for p in sorted((root / 'state' / name).glob('*.js')):
@@ -818,6 +863,27 @@ def self_test():
         conf(price)
         kind(None, 0, '守る物は変わっていません', '何も変えていないのに 0 でない')
         kind(setf('1:2', characters='さようなら'), 0, 'characters: "こんにちは" → "さようなら"', '**範囲の中の変化を出さない**')
+        # 書き換えの跡も変化も無い（書き換えたあとに「前」を取った形）
+        kind(None, 2, '比べる書き換えがありません', '**書き換えたあとに前の写しを取ったのに合格にした**', between=lambda: None)
+        kind(setf('1:2', characters='さようなら'), 0, '守る物は変わっていません', '跡の無い変化（本人の手作業）で 0 でない', between=lambda: None)
+        kind(None, 2, '比べる書き換えがありません', '**間にあるのが読むだけの呼び出しだけなのに、書き換えと数えた**',
+             between=lambda: edit(code='const n = await figma.getNodeByIdAsync("1:3"); return n.name'))
+
+        def outer():
+            fig.outside = [['0:1', 'ページ', 6, 'h2']]
+        kind(None, 0, '**変わっています**（5 個 → 6 個', '範囲の外だけの変化があるのに、書き換えが無いと言った', between=outer)
+        fig = FakeFigma()
+        (root / 'log' / 'a.jsonl').write_text('', encoding='utf-8')
+        edit(at=now() - dt.timedelta(hours=30))
+        rc, out = take('先に書いた1', 'before', '--scope', '1:1')
+        ck(rc == 0 and '前の写しを取る前の' not in out, f'1日より前の跡で注意を出した（{rc}）{out}')
+        edit(at=now() - dt.timedelta(minutes=5))
+        rc, out = take('先に書いた2', 'before', '--scope', '1:1')
+        ck(rc == 0 and '書き換えたかもしれない呼び出しが 1 回' in out, f'**前の写しの前の書き換えを言わない**（{rc}）{out}')
+        edit()
+        rc, out = take('先に書いた2', 'after')
+        ck(rc == 0 and '前の写しを取る前の 24 時間' in out, f'**結果で、前の写しの前の書き換えを言わない**（{rc}）{out}')
+        (root / 'log' / 'a.jsonl').write_text('', encoding='utf-8')
         # 守る物: 上書き・削除・作り直し・追加・並び順・置き場所・外側
         kind(setf('1:4', characters='200円'), 1, '上書き: 値段（TEXT 1:4）: characters: "100円" → "200円"', '**守る物の中の上書きを見逃した**')
         kind(setf('1:3', fills='B'), 1, 'fills', '**守る物そのものの上書きを見逃した**')
@@ -918,7 +984,8 @@ def self_test():
         rc, out, name = job()
         ck('書き換えたかもしれない呼び出し: 1 回' in out, f'間の呼び出しの数を言わない: {out}')
         log('mcp__figma__get_metadata', {'fileKey': 'KEY'})
-        log('mcp__figma__use_figma', {'fileKey': 'OTHER', 'code': 'x'})
+        log('mcp__figma__use_figma', {'fileKey': 'OTHER', 'code': 'x()'})
+        edit(code='const out = {}; for (const n of figma.currentPage.children) out[n.id] = n.name; return out')
         ck(cli('check', '--name', name)[0] == 0, '読むだけの道具・別のファイルの呼び出しを、書き換えと数えた')
         log('mcp__x__upload_assets', {'fileKey': 'KEY'})
         rc, out = cli('check', '--name', name)
@@ -929,6 +996,10 @@ def self_test():
         known = known_readers()
         ck(read_only('const REQ = {"a":1};\n' + body, known) and not read_only('const REQ = {"a":1};\n' + body + '\nn.remove()', known)
            and not read_only('const REQ = (n.remove(),1);\n' + body, known), '**書き換えを足したスクリプトを、読むだけと数えた**')
+        # 読むだけの見分け。よく似た書き換えと並べる
+        for ok, codes in ((True, READING), (False, WRITING)):
+            for c in codes:
+                ck(reads_only(c) == ok, f'{"読むだけの物を書き換えと数えた" if ok else "**書き換えを、読むだけと数えた**"}: {c}')
         # 前の写しのあとで一覧から外す・allow を足す
         for after_list, why in (((), '外した'), ([('1:3', '料金の枠', ['fills'])], 'allow を足した')):
             conf(price)

@@ -79,17 +79,20 @@ function bench(nodes = [{ id: '1:3', name: '料金の枠', said: '触らない�
     return r;
   };
   /** 前 → 書き換え → 後 */
-  const job = async (work, scope = ['1:1']) => {
+  const job = async (work, scope = ['1:1'], trace = true) => {
     const r = await take('before', '作業', '--scope', ...scope);
     assert.equal(r.rc, 0, r.out);
     await work(f);
+    if (trace) appendFileSync(join(dir, 'log', 'a.jsonl'), JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { content: [
+      { type: 'tool_use', id: 'toolu_edit', name: 'mcp__figma__use_figma', input: { fileKey: 'KEY', code: 'node.remove()' } }] } }) + '\n');
     return take('after', '作業');
   };
   return { dir, f, cli, take, job, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
-const it = (name, work, want, words, nodes, scope) => test(name, async () => {
+const it = (name, work, want, words, nodes, scope, first) => test(name, async () => {
   const b = bench(nodes);
   try {
+    if (first) first(b.f);
     const r = await b.job(work, scope);
     assert.equal(r.rc, want, r.out);
     for (const w of words) assert.ok(r.out.includes(w), `「${w}」が無い\n${r.out}`);
@@ -113,6 +116,25 @@ it('読めない欄がある守る物は、変わっていないと言わない'
 it('範囲の外に複製が増えたら言う', f => { f.append(f.node('8:9', 'FRAME', '料金'), f.page); }, 0, ['**変わっています**（1 個 → 2 個']);
 it('インスタンスの中の節点を名指しで守る', f => { f.nodes.get('I1:5;2:1').characters = 'NG'; }, 1, ['字（TEXT I1:5;2:1）'], [{ id: 'I1:5;2:1', name: 'ボタンの字', said: 'そのまま' }]);
 it('長い値は、同じ長さで後ろだけ変わっても言う', f => { f.nodes.get('1:4').reactions = [{ a: 'x'.repeat(5000) + '2' }]; }, 1, ['reactions', 'ハッシュで比べました']);
+
+it('インスタンスの中に読めない欄があれば、変わっていないと言わない', f => { Object.defineProperty(f.nodes.get('I1:5;2:2'), 'effects', { get() { throw new Error('x'); }, enumerable: true }); }, 2, ['読めなかった欄があります', '中の effects']);
+it('字の一部だけの書式の変化', f => {
+  const n = f.nodes.get('1:4'), part = c => [{ characters: '10', fontSize: 16 }, { characters: '0円', fontSize: 20, fills: [{ type: 'SOLID', color: c }] }];
+  n.getStyledTextSegments = () => part('青');
+}, 1, ['segments', '"青"'], undefined, undefined, f => {
+  const n = f.nodes.get('1:4');
+  n.fontSize = MIXED;
+  n.getStyledTextSegments = () => [{ characters: '10', fontSize: 16 }, { characters: '0円', fontSize: 20, fills: [{ type: 'SOLID', color: '赤' }] }];
+});
+test('書き換えの跡も変化も無ければ、合格にしない（書き換えたあとに「前」を取った形）', async () => {
+  const b = bench();
+  try {
+    b.f.nodes.get('1:4').characters = '200円';      // 前の写しより先に書き換えてしまった
+    const r = await b.job(() => {}, ['1:1'], false);
+    assert.equal(r.rc, 2, r.out);
+    assert.match(r.out, /比べる書き換えがありません/);
+  } finally { b.done(); }
+});
 
 test('大きい範囲は束に分け、全部を1つずつ読む。開いていないページは読み込まない', async () => {
   const b = bench();

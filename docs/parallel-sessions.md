@@ -23,7 +23,7 @@ git worktree add -b work/header ../<リポジトリの名前>-header
 ## 2. 書きかけを消す・隠す操作で、確認を出す
 
 `templates/git-wip-guard.py` は、Claude Code の PreToolUse の hook です。`stash`・`reset --hard`・`checkout .`・`clean -f` などの前に、
-**書きかけが残っているときだけ**本人に確認を出します。見る操作と、見ていない所は、ファイルの冒頭にあります。
+**書きかけが残っているときだけ**本人に確認を出します（消す操作なのに、どの場所の話かを読めないときも出します）。見る操作と、見ていない所は、ファイルの冒頭にあります。
 
 案件だけに入れるなら、`.claude/settings.json` に足します（Windows は `python3` を `python` に）。
 
@@ -38,8 +38,10 @@ git worktree add -b work/header ../<リポジトリの名前>-header
 
 1. `python3 <置いた場所>/git-wip-guard.py --self-test` が OK になる
 2. 捨てのリポジトリで1ファイルを書き換え、AI に `git stash` を頼む。確認が出て、断ると隠れない
-3. **PermissionRequest の hook で許可を自動にしている機体では、確認も自動で通ります。**その hook の中で、同じ入力を
-   `git-wip-guard.py --asks` に渡し、終了コードが 10 のときは何も出力しないで終わるようにします
+3. PermissionRequest の hook で許可を自動にしている機体では、**念のための備え**として、その hook の中で同じ入力を
+   `git-wip-guard.py --asks` に渡し、終了コードが 10 のときは何も出力しないで終わるようにします。
+   PreToolUse の確認が、その hook で自動に許可されるかどうかは、返し方の形と版によります。いまは届いていても、
+   返し方を直した日に黙って通るようになるのを防ぐためです
 
 - Python が見つからないなど、hook そのものが動かないときは、**操作は止まらずに通ります**。1 の確かめを機体ごとに行います
 - 確認を受ける人がいない実行（定期の自動実行など）では、操作は断られます
