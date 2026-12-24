@@ -795,8 +795,10 @@ step "上流の submodule（行き場のない変更が無いか）" \
 # **決定の取り消し**。追記式の記録は、前の決定が生きているように読める
 # （aub 2026-09-03: 1日で2回ひっくり返り、実装コメントが取り消し済みの文言を
 #  引用したまま残った。次に読む AI は矛盾した2つの正を見る）
+# 記録の場所と実装の置き場は design/decisions.json に書く（#222。書き方は decisions_check.py の説明）。
+# 例: {"files": ["design/decisions/DECISIONS.md"], "impl": ["web/src"]}
 step "決定の取り消し（取り消し済みを実装が引用していないか）" \
-  "$PY" "$HARNESS/tools/decisions_check.py" --decisions DECISIONS.md --impl lib
+  "$PY" "$HARNESS/tools/decisions_check.py"
 step "散らばった値（表示名など）" \
   "$PY" "$HARNESS/tools/platform_values_check.py" --config design/platform-values.json
 # **決定論的な生成物は担当で縛らない**（2026-09-06 ユーザー確定・issue #78）。

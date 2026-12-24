@@ -20,6 +20,8 @@ DROPS = re.compile(r"(?:決定\s*|log:\s*)([0-9]+)\s*(?:は|を)[、\s]*(?:取�
 DATES = re.compile(r"[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?")
 HEAD = re.compile(r"^##\s+(?!#)(.+?)\s*$")
 NUM = re.compile(r"^([0-9]+)[.)]\s+([0-9]{4}-[0-9]{2}-[0-9]{2})?")
+#: 一部だけの置き換え（書き方は decisions_check.py）。置き換えられた文は、もう引用できない
+PART = re.compile(r"supersedes-part:\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$", re.M | re.I)
 SUPERSEDES = re.compile(r"supersedes:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 
 
@@ -57,11 +59,21 @@ def entries_of(text):
             open_ = True
         if open_:
             out[-1]["body"] += line + "\n"
+    parts = [(t.strip("*").strip(), flat(q)) for e in out for t, q in PART.findall(e["body"])]
     dead = {s.strip("*").strip() for e in out for s in SUPERSEDES.findall(e["body"])}
     dead |= {n for e in out for n in DROPS.findall(unicodedata.normalize("NFKC", e["body"])) if n not in e["ids"]}
     for e in out:
         e["dead"] = any(i in dead for i in e["ids"]) or bool(DROPPED.search(e["body"]))
+        e["gone"] = [q for t, q in parts if t in e["ids"]]
     return out
+
+
+def living(e):
+    """引用してよい文。取り消しの行（前の決定の写し）と、一部だけ置き換えられた文を抜く。"""
+    body = flat(re.sub(r"^.*supersedes(?:-part)?:.*$", "\0", e["body"], flags=re.M | re.I))
+    for q in e["gone"]:
+        body = body.replace(q, "\0")
+    return body
 
 
 def load_decisions(files, base=Path(".")):
@@ -115,6 +127,8 @@ def citation_error(d, decisions):
         return f"決定「{dec['id']}」に、引用した文「{dec['says']}」がありません"
     if all(e["dead"] for e in says):
         return f"決定「{dec['id']}」は、取り消されています"
+    if not any(flat(dec["says"]) in living(e) for e in says if not e["dead"]):
+        return f"引用した文「{dec['says']}」は、別の決定で置き換えられています（決定「{dec['id']}」）"
     return None
 
 

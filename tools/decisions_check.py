@@ -23,6 +23,29 @@
 **取り消しは消しません**（経緯が要る）。ただし**取り消し済みと機械で分かる**
 ようにします。
 
+**一部だけを置き換えるとき**（#222）は、残る部分が生きているので、置き換えた文を引用します。
+
+    **supersedes-part: 2026-09-03（1回目）送りの決まり / 「一番下まで来たら次の段へ送る」**
+
+引用した文は、前の決定に**その文字のまま**（空白と `*` は無視）あることを確かめます。
+
+## 記録の場所（#222）
+
+案件が `design/decisions.json` に書きます。引数なしで、そこを読みます。
+
+    {"files": ["design/decisions/DECISIONS.md", "design/decisions/log-*.md"], "impl": ["web/src"]}
+
+無ければ `DECISIONS.md`・`design/DECISIONS.md`・`design/decisions/DECISIONS.md`・`docs/DECISIONS.md` を探し、
+2つ以上あれば、どれが正かを決められないので 2 で止まります。
+
+## 記録を移したとき（#222。移した回に、手で1回だけ回す）
+
+    decisions_check.py --moved-from HEAD~1:CLAUDE.md
+
+前の記録の決定・解釈・未決の行が、いまの記録のどこかに、その文のまま残っているかを照らします。
+前で取り消されていた決定が、いまも取り消し済みと読めるかも見ます。**言い回しを直して移した行も出ます**
+（同じ意味かどうかは、機械では分かりません。1行ずつ読んで確かめます）。
+
 ## 落とすもの
 
 | | |
@@ -31,6 +54,9 @@
 | **取り消された決定の見出しを、実装が引用している** | 落とす（**今回まさに起きた形**） |
 | 同じ見出しが2つある | 落とす（どちらを取り消したか決められない） |
 | 自分自身を取り消している | 落とす |
+| `supersedes-part` の引用が無い・短い・前の決定にその文が無い | 落とす |
+| **置き換えられた文を、実装が引用している** | 落とす |
+| 取り消しがあるのに、見る実装のファイルが1つも無い | 確かめられなかった（2） |
 
 ## 捕まえないもの
 
@@ -41,7 +67,9 @@
 """
 
 import argparse
+import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -52,6 +80,18 @@ import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf
 #: 同じ言葉が何度も出るのが普通（aub の実測: 53件の中に2つあった）
 HEAD_RX = re.compile(r"^##\s+(?!#)(.+?)\s*$", re.M)
 SUPERSEDES_RX = re.compile(r"supersedes:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+
+#: 一部だけの置き換え。前の決定の見出しと、置き換えた文の引用
+PART_RX = re.compile(r"supersedes-part:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+PART_BODY_RX = re.compile(r"(.+)\s*[/／]\s*「(.+)」$")
+
+CONFIG = "design/decisions.json"
+PLACES = ("DECISIONS.md", "design/DECISIONS.md", "design/decisions/DECISIONS.md", "docs/DECISIONS.md")
+#: 依存と組み立ての出力。人が書いた実装ではない
+SKIP = {"node_modules", ".next", "out", "build", ".git", ".dart_tool", "__pycache__"}
+#: 移した行のうち、落ちていたら困る印
+MARKS = (("解釈", re.compile("解釈|受け取り方")), ("未決", re.compile("未決|未確定|判断待ち|確認待ち|undecided")),
+         ("決定", re.compile("ユーザー確定|本人確定|決定|supersedes|取り消")))
 
 #: 取り消された見出しから、実装が引用していないか探すときの最小の長さ
 MIN_QUOTE = 6
@@ -65,11 +105,20 @@ def parse(text):
         end = heads[i + 1][1] if i + 1 < len(heads) else len(text)
         body = text[pos:end]
         sup = [s.strip().strip("*") for s in SUPERSEDES_RX.findall(body)]
-        out.append({"name": name, "supersedes": sup, "body": body})
+        out.append({"name": name, "supersedes": sup, "parts": PART_RX.findall(body), "body": body})
     return out
 
 
-def quoted_in(impl_dirs, phrase, suffixes):
+def flat(text):
+    return re.sub(r"[\s*`]+", "", text)
+
+
+def impl_files(impl_dirs, suffixes):
+    return [f for d in impl_dirs if d.exists() for f in sorted(d.rglob("*"))
+            if f.suffix in suffixes and not SKIP & set(f.relative_to(d).parts) and f.is_file()]
+
+
+def quoted_in(files, phrase):
     """取り消された決定の言い回しを、実装が引用していないか。
 
     **語尾は変わります。** aub の実害では、決定の見出しが
@@ -90,46 +139,114 @@ def quoted_in(impl_dirs, phrase, suffixes):
     if len(core) < MIN_QUOTE:
         return hits
     head = core[:max(MIN_QUOTE, len(core) * 2 // 3)]
-    for d in impl_dirs:
-        if not d.exists():
-            continue
-        for f in sorted(d.rglob("*")):
-            if not f.is_file() or f.suffix not in suffixes:
+    for f in files:
+        text = f.read_text(encoding="utf-8", errors="ignore")
+        for i, line in enumerate(text.splitlines(), 1):
+            t = line.strip()
+            if not t.startswith(("//", "#", "*", "/*", "{/*")):
                 continue
-            text = f.read_text(encoding="utf-8", errors="ignore")
-            for i, line in enumerate(text.splitlines(), 1):
-                s = line.strip()
-                if not (s.startswith("//") or s.startswith("#")
-                        or s.startswith("*") or s.startswith("///")):
-                    continue
-                if core in line:
-                    hits.append((f, i, s[:80], True))
-                elif head in line:
-                    hits.append((f, i, s[:80], False))
+            if core in line:
+                hits.append((f, i, t[:80], True))
+            elif head in line:
+                hits.append((f, i, t[:80], False))
     return hits
+
+
+class CannotTell(Exception):
+    """確かめられない（終了コード 2）。"""
+
+
+def where(args):
+    """決定の記録のファイルと、実装の置き場。引数 → 案件の宣言 → 決まった場所、の順。"""
+    root = args.root
+    conf, impl, how = root / CONFIG, args.impl, "引数"
+    files = [args.decisions] if args.decisions else None
+    if conf.exists():
+        try:
+            d = json.loads(conf.read_text(encoding="utf-8"))
+            names, dirs = d["files"], d.get("impl")
+            if not names or not all(isinstance(x, str) and x for x in [*names, *(dirs or [])]):
+                raise ValueError("files と impl は、パスの配列で書きます")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise CannotTell(f"{CONFIG} が読めません: {type(e).__name__}: {e}") from e
+        impl = impl or dirs
+        if not files:
+            files, how = [], CONFIG
+            for n in names:
+                hit = sorted(root.glob(n)) if set(n) & set("*?[") else [root / n]
+                if not hit:
+                    raise CannotTell(f"決定の記録がありません: {n}（{CONFIG} に書いてある場所）")
+                files += hit
+    if not files:
+        files, how = [root / p for p in PLACES if (root / p).exists()], "決まった場所"
+        if not files:
+            raise CannotTell("決定の記録が、探した場所にありません: " + "・".join(PLACES)
+                             + f"\n  **別の場所にあるなら、{CONFIG} の files に書いてください。**")
+        if len(files) > 1:
+            raise CannotTell("決定の記録が2か所以上にあります: " + "・".join(str(f.relative_to(root)) for f in files)
+                             + f"\n  どれを読むかを、{CONFIG} の files に書いてください。")
+    missing = [str(f) for f in files if not f.exists()]
+    if missing:
+        raise CannotTell(f"決定の記録がありません: {'・'.join(missing)}（{how}で指した場所）")
+    return list(dict.fromkeys(files)), impl or ["lib"]
+
+
+def old_text(root, spec):
+    """移す前の記録。ファイルか、`<版>:<パス>`。"""
+    f = root / spec
+    if f.exists():
+        return f.read_text(encoding="utf-8")
+    r = subprocess.run(["git", "-C", str(root), "show", spec], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise CannotTell(f"移す前の記録を読めません: {spec}（ファイルか、<版>:<パス> で書きます）")
+    return r.stdout
+
+
+def moved(old, new):
+    """移す前の行のうち、いまの記録に無い物。(印のある行, 印の無い行, 取り消しの印が消えた決定)"""
+    from _declared import entries_of
+    body, lost, plain = flat(new), [], []
+    for i, line in enumerate(old.splitlines(), 1):
+        t = flat(re.sub(r"^[\s>#|\-]+", "", line))
+        if len(t) < 2 or t in body:
+            continue
+        mark = next((k for k, rx in MARKS if rx.search(line)), None) or ("決定" if re.match(r"##\s|\d+[.)]\s", line) else None)
+        (lost if mark else plain).append((i, mark, line.strip()))
+    alive = {n for e in entries_of(new) if not e["dead"] for n in e["ids"]}
+    dead = {n for e in entries_of(new) if e["dead"] for n in e["ids"]}
+    back = [e["ids"][0] for e in entries_of(old) if e["dead"] and alive & set(e["ids"]) and not dead & set(e["ids"])]
+    return lost, plain, back
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="決定の取り消しを見る")
-    ap.add_argument("--decisions", type=Path, default=Path("DECISIONS.md"))
-    ap.add_argument("--impl", nargs="*", default=["lib"],
-                    help="実装の置き場（取り消された文言の引用を探す）")
+    ap.add_argument("--decisions", type=Path, help=f"決定の記録（省くと {CONFIG} か、決まった場所）")
+    ap.add_argument("--impl", nargs="*",
+                    help="実装の置き場（取り消された文言の引用を探す。省くと宣言か lib）")
     ap.add_argument("--root", type=Path, default=Path("."))
-    ap.add_argument("--suffixes", nargs="*", default=[".dart", ".ts", ".tsx", ".py"])
+    ap.add_argument("--suffixes", nargs="*",
+                    default=[".dart", ".ts", ".tsx", ".py", ".js", ".jsx", ".mjs", ".css", ".swift", ".kt"])
+    ap.add_argument("--moved-from", nargs="+", metavar="前の記録",
+                    help="記録を移した回に使う。前の記録（ファイルか <版>:<パス>）の行が、いまの記録に残っているか")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
     if args.self_test:
         return self_test()
 
-    if not args.decisions.exists():
-        print(f"決定の記録がありません: {args.decisions}\n"
-              f"  **決定がどこにも残っていない状態です。**", file=sys.stderr)
+    try:
+        files, places = where(args)
+        texts = [f.read_text(encoding="utf-8") for f in files]
+        olds = [old_text(args.root, x) for x in args.moved_from or []]
+    except (CannotTell, OSError, UnicodeDecodeError) as e:
+        print(f"{e}\n  **確かめていません**（決定が無い、という意味ではありません）。", file=sys.stderr)
         return 2
-    text = args.decisions.read_text(encoding="utf-8")
-    items = parse(text)
+    items = [i for t in texts for i in parse(t)]
+    named = "・".join(str(f) for f in files)
+    if olds:
+        return report_moved(args.moved_from, olds, "\n".join(texts), named)
     if not items:
-        print(f"決定が1つも読めません: {args.decisions}\n"
+        print(f"決定が1つも読めません: {named}\n"
               f"  決定の見出しは `## ` で書いてください。"
               f"**0件は「矛盾なし」ではありません。**", file=sys.stderr)
         return 2
@@ -141,7 +258,7 @@ def main(argv=None):
         errs.append(f"  同じ見出しが2つ以上あります: 「{n}」\n"
                     f"    **どちらを取り消したのか決められません。**")
 
-    dead = set()
+    dead, parts = set(), []
     for it in items:
         for s in it["supersedes"]:
             if s == it["name"]:
@@ -153,26 +270,73 @@ def main(argv=None):
                             f"    綴り違いか、消してしまった可能性があります。")
                 continue
             dead.add(s)
+        for raw in it["parts"]:
+            m = PART_BODY_RX.match(raw)
+            if not m or len(flat(m[2])) < MIN_QUOTE:
+                errs.append(f"  「{it['name']}」の supersedes-part の書き方が違います: {raw}\n"
+                            f"    `前の決定の見出し / 「置き換えた文」` と書きます（文は{MIN_QUOTE}文字以上）。")
+                continue
+            target, quote = m[1].strip().rstrip("/／").strip(), m[2]
+            hit = [i for i in items if i["name"] == target]
+            if target == it["name"]:
+                errs.append(f"  「{it['name']}」が**自分自身を取り消しています**。")
+            elif not hit:
+                errs.append(f"  「{it['name']}」の supersedes-part が指す決定がありません: 「{target}」")
+            elif not any(flat(quote) in flat(h["body"]) for h in hit):
+                errs.append(f"  「{it['name']}」の supersedes-part の文が、「{target}」にありません: 「{quote}」\n"
+                            f"    前の決定に書いてあるとおりに引用してください。")
+            else:
+                parts.append((target, quote))
 
     base = args.root.resolve()
-    impl = [base / p for p in args.impl]
-    for s in sorted(dead):
-        for f, line, snippet, exact in quoted_in(impl, s, tuple(args.suffixes)):
+    impl = [base / p for p in places]
+    absent = [p for p, d in zip(places, impl) if not d.exists()]
+    seen = impl_files(impl, tuple(args.suffixes))
+    for s, phrase in [(s, s) for s in sorted(dead)] + parts:
+        for f, line, snippet, exact in quoted_in(seen, phrase):
             how = ("**取り消された決定を実装が引用しています**" if exact
                    else "取り消された決定と**同じことを言っていませんか**"
                         "（語尾だけ違います）")
             errs.append(f"  {how}: {f.relative_to(base)}:{line}\n"
-                        f"    「{s}」は取り消されました。\n"
+                        f"    「{phrase}」は取り消されました。\n"
                         f"    {snippet}\n"
                         f"    **次に読む人は矛盾した2つの正を見ます。**")
 
+    count = f"決定 {len(items)} 件 / 取り消し済み {len(dead)} 件 / 一部の置き換え {len(parts)} 件"
+    looked = f"実装 {len(seen)} ファイル（{'・'.join(places)}）" + (f"。**無い置き場: {'・'.join(absent)}**" if absent else "")
     if errs:
-        print(f"決定の記録に問題があります（決定 {len(items)} 件 / "
-              f"取り消し済み {len(dead)} 件）:", file=sys.stderr)
+        print(f"決定の記録に問題があります（{count}・{named}）:", file=sys.stderr)
         print("\n".join(errs), file=sys.stderr)
         return 1
-    print(f"決定の記録: {len(items)} 件（うち取り消し済み {len(dead)} 件）。"
-          f"矛盾はありません。")
+    if (dead or parts) and not seen:
+        print(f"取り消された文を、実装が引用していないかを**確かめていません**: 見る{looked}\n"
+              f"  実装の置き場を、{CONFIG} の impl に書いてください（{count}）。", file=sys.stderr)
+        return 2
+    print(f"決定の記録: {count}。矛盾はありません。\n  読んだ記録: {named}\n  見た{looked}")
+    return 0
+
+
+def report_moved(specs, olds, new, named):
+    bad = total = 0
+    for spec, old in zip(specs, olds):
+        lines = [x for x in old.splitlines() if x.strip()]
+        total += len(lines)
+        lost, plain, back = moved(old, new)
+        bad += len(lost) + len(back)
+        print(f"{spec}: {len(lines)} 行のうち、いまの記録に無い行 {len(lost) + len(plain)}（印のある行 {len(lost)}）")
+        for i, mark, text in lost:
+            print(f"  [{mark}] {i}行目: {text}")
+        for n in back:
+            print(f"  [取り消し] 「{n}」は、前は取り消し済みでしたが、いまは生きている決定に読めます")
+        if plain:
+            print(f"  印の無い行（落としません）: {'、'.join(str(i) for i, _, _ in plain)} 行目")
+    if not total:
+        print("移す前の記録に、行が1つもありません。**確かめていません。**", file=sys.stderr)
+        return 2
+    if bad:
+        print(f"\n**移したときに落ちたか、言い回しが変わった行が {bad} 件あります**（いまの記録: {named}）", file=sys.stderr)
+        return 1
+    print(f"\n決定・解釈・未決の行は、すべていまの記録にあります（{named}）")
     return 0
 
 
@@ -180,6 +344,8 @@ def self_test():
     import contextlib
     import io
     import tempfile
+    from _gitenv import isolate
+    isolate()
     ok = True
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -245,6 +411,84 @@ def self_test():
         rc, out = run("見出しのない散文だけ\n")
         if rc != 2:
             print(f"self-test NG: 決定0件で通した（{rc}）"); ok = False
+
+        # ─── 一部だけの置き換え（#222）
+        def check(cond, msg):
+            nonlocal ok
+            if not cond:
+                ok = False
+                print(f"self-test NG: {msg}")
+
+        def part(ref, code="// ふつうのコメント\n"):
+            return run("## 1 送りの決まり\n\n横は手で送る。一番下まで来たら**次の段**へ送る。\n\n"
+                       f"## 2 送りを止める\n\n**supersedes-part: {ref}**\n", code)
+
+        GOOD = "1 送りの決まり / 「一番下まで来たら次の段へ送る」"
+        rc, out = part(GOOD)
+        check(rc == 0 and "一部の置き換え 1 件" in out and "取り消し済み 0 件" in out, f"一部の置き換えが書けない: {out}")
+        rc, out = part(GOOD, "// 一番下まで来たら次の段へ送る\n")
+        check(rc == 1 and "引用しています" in out, "置き換えられた文の引用を通した")
+        check(part(GOOD, "// 横は手で送る\n")[0] == 0, "残っている文の引用で落ちた")
+        for ref, word in (("1 送りの決まり", "書き方が違います"), ("1 送りの決まり / 「短い」", "書き方が違います"),
+                          ("1 送りのきまり / 「一番下まで来たら次の段へ送る」", "指す決定がありません"),
+                          ("1 送りの決まり / 「一番上まで来たら前の段へ送る」", "にありません"),
+                          ("2 送りを止める / 「一番下まで来たら次の段へ送る」", "自分自身")):
+            rc, out = part(ref)
+            check(rc == 1 and word in out, f"間違った一部の置き換えを通した: {ref}: {out}")
+
+        # ─── 記録の場所（#222）
+        def bare(*extra):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = main(["--root", str(root), *extra])
+            return rc, buf.getvalue()
+
+        dec.unlink()
+        rc, out = bare()
+        check(rc == 2 and "design/decisions/DECISIONS.md" in out and "どこにも残っていない" not in out, f"探した場所を言わない: {out}")
+        deep = root / "design" / "decisions"
+        deep.mkdir(parents=True)
+        (deep / "DECISIONS.md").write_text(OKMD, encoding="utf-8")
+        src.write_text("// ふつう\n", encoding="utf-8")
+        rc, out = bare()
+        check(rc == 0 and "取り消し済み 1 件" in out, f"design/decisions の記録を見つけない: {out}")
+        dec.write_text(OKMD, encoding="utf-8")
+        check(bare()[0] == 2, "2か所にあるのに、どちらかを勝手に選んだ")
+        conf = root / CONFIG
+        (deep / "log-1.md").write_text("## 前の決定\n\n本文\n", encoding="utf-8")
+        (deep / "DECISIONS.md").write_text("## 次の決定\n\n**supersedes: 前の決定**\n", encoding="utf-8")
+        conf.write_text('{"files": ["design/decisions/DECISIONS.md", "design/decisions/log-*.md"], "impl": ["web"]}', encoding="utf-8")
+        rc, out = bare()
+        check(rc == 2 and "無い置き場: web" in out, f"見る実装が無いのに通した: {out}")
+        (root / "web" / "node_modules").mkdir(parents=True)
+        (root / "web" / "node_modules" / "x.ts").write_text("// 前の決定についての長い話\n", encoding="utf-8")
+        check(bare()[0] == 2, "依存のファイルを、実装として数えた")
+        (root / "web" / "a.css").write_text("/* ふつう */\n", encoding="utf-8")
+        rc, out = bare()
+        check(rc == 0 and "log-1.md" in out and "実装 1 ファイル" in out, f"宣言した場所を読まない: {out}")
+        for text in ("{}", '{"files": []}', '{"files": "DECISIONS.md"}', "こわれた", '{"files": ["無い.md"]}', '{"files": ["無い-*.md"]}'):
+            conf.write_text(text, encoding="utf-8")
+            check(bare()[0] == 2, f"読めない宣言・無い記録を通した: {text}")
+        conf.unlink()
+
+        # ─── 移したとき（#222 の追記）
+        old = root / "old.md"
+        old.write_text("# 決まり\n\n- 2026-01-01 ユーザー確定: 赤にする\n- 青にもする（この行は私の解釈）\n- 緑は未決\n- ただの説明\n\n"
+                       "## 帯の色\n\n状態: 取り消し\n", encoding="utf-8")
+        (deep / "DECISIONS.md").unlink()
+        dec.write_text("## 色\n\n2026-01-01 **ユーザー確定**: 赤にする\n\n## 帯の色\n\n状態: 取り消し\n", encoding="utf-8")
+        rc, out = bare("--moved-from", str(old))
+        check(rc == 1 and "[解釈] 4行目" in out and "[未決] 5行目" in out and "[決定]" not in out and "落としません）: 1、6 行目" in out,
+              f"移したときに落ちた行を言わない: {out}")
+        dec.write_text(old.read_text(encoding="utf-8").replace("状態: 取り消し", "本文"), encoding="utf-8")
+        old.write_text(old.read_text(encoding="utf-8").replace("状態: 取り消し", "状態: 取り消し\n\n本文"), encoding="utf-8")
+        rc, out = bare("--moved-from", str(old))
+        check(rc == 1 and "「帯の色」は、前は取り消し済み" in out, f"消えた取り消しの印を言わない: {out}")
+        dec.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+        check(bare("--moved-from", str(old))[0] == 0, "そのまま移したのに落ちた")
+        old.write_text("\n", encoding="utf-8")
+        check(bare("--moved-from", str(old))[0] == 2, "空の記録と照らして通した")
+        check(bare("--moved-from", "HEAD:無い.md")[0] == 2, "読めない記録と照らして通した")
     print("self-test:", "OK" if ok else "NG")
     return 0 if ok else 1
 

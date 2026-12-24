@@ -20,6 +20,10 @@ const cited = s => [...s.normalize('NFKC').matchAll(CITES)].map(m => m[1]);
 const NOT = '(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな)';
 // 取り消し。supersedes の行のほか、その決定の「状態: 取り消し」と、ほかの決定の「決定137 を取り消す」も読む
 const DROPPED = new RegExp(`状態\\**\\s*[:：]\\s*\\**\\s*(?:取り?消|廃止|撤回)${NOT}`), DROPS = new RegExp(`(?:決定\\s*|log:\\s*)(\\d+)\\s*(?:は|を)[、\\s]*(?:取り?消し?|廃止|撤回)${NOT}`, 'gi');
+// 一部だけの置き換え（書き方は tools/decisions_check.py）。置き換えられた文は、もう引用できない
+const PART = /supersedes-part:\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$/gim;
+// 引用してよい文。取り消しの行（前の決定の写し）と、一部だけ置き換えられた文を抜く
+const living = e => e.gone.reduce((b, q) => b.replaceAll(q, '\0'), flat(e.body.replace(/^.*supersedes(?:-part)?:.*$/gim, '\0')));
 const DATES = /\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g;
 
 // 決定の記録を、1件ずつに分ける。見出し（## …）か、行の頭の番号（137. …）で始まる
@@ -38,7 +42,8 @@ export function entriesOf(text) {
   }
   const dead = new Set(out.flatMap(e => [...e.body.matchAll(/supersedes:\s*(.+?)\s*(?:\*\*)?\s*$/gim)].map(m => m[1].replace(/^\*+|\*+$/g, '').trim())));
   for (const e of out) for (const m of e.body.normalize('NFKC').matchAll(DROPS)) if (!e.ids.includes(m[1])) dead.add(m[1]);
-  return out.map(e => ({...e, dead: e.ids.some(i => dead.has(i)) || DROPPED.test(e.body)}));
+  const parts = out.flatMap(e => [...e.body.matchAll(PART)].map(m => [m[1].replace(/^\*+|\*+$/g, '').trim(), flat(m[2])]));
+  return out.map(e => ({...e, gone: parts.filter(([t]) => e.ids.includes(t)).map(([, q]) => q), dead: e.ids.some(i => dead.has(i)) || DROPPED.test(e.body)}));
 }
 
 export async function loadDecisions(files, base) {
@@ -76,6 +81,7 @@ export function citationError(d, decisions) {
   const says = hit.filter(e => flat(e.body).includes(flat(d.decision.says)));
   if (!says.length) return `決定「${d.decision.id}」に、引用した文「${d.decision.says}」がありません`;
   if (says.every(e => e.dead)) return `決定「${d.decision.id}」は、取り消されています`;
+  if (!says.some(e => !e.dead && living(e).includes(flat(d.decision.says)))) return `引用した文「${d.decision.says}」は、別の決定で置き換えられています（決定「${d.decision.id}」）`;
   return null;
 }
 
