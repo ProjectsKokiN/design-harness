@@ -183,7 +183,7 @@ def where(args):
             raise CannotTell("決定の記録が、探した場所にありません: " + "・".join(PLACES)
                              + f"\n  **別の場所にあるなら、{CONFIG} の files に書いてください。**")
         if len(files) > 1:
-            raise CannotTell("決定の記録が2か所以上にあります: " + "・".join(str(f.relative_to(root)) for f in files)
+            raise CannotTell("決定の記録が2か所以上にあります: " + "・".join(f.relative_to(root).as_posix() for f in files)
                              + f"\n  どれを読むかを、{CONFIG} の files に書いてください。")
     missing = [str(f) for f in files if not f.exists()]
     if missing:
@@ -484,6 +484,14 @@ def self_test():
         old.write_text(old.read_text(encoding="utf-8").replace("状態: 取り消し", "状態: 取り消し\n\n本文"), encoding="utf-8")
         rc, out = bare("--moved-from", str(old))
         check(rc == 1 and "「帯の色」は、前は取り消し済み" in out, f"消えた取り消しの印を言わない: {out}")
+        # 行は全部残っていて、取り消しの印だけが別の決定へ移った形
+        keep_old, keep_log = old.read_text(encoding="utf-8"), dec.read_text(encoding="utf-8")
+        old.write_text("## 帯の色\n\n帯は赤で塗る。\n\n状態: 取り消し\n\n## 字の色\n\n字は黒で書く。\n", encoding="utf-8")
+        dec.write_text("## 帯の色\n\n帯は赤で塗る。\n\n## 字の色\n\n字は黒で書く。\n\n状態: 取り消し\n", encoding="utf-8")
+        rc, out = bare("--moved-from", str(old))
+        check(rc == 1 and "印のある行 0" in out and "「帯の色」は、前は取り消し済み" in out, f"行が残っていれば、移った取り消しの印を通した: {out}")
+        old.write_text(keep_old, encoding="utf-8")
+        dec.write_text(keep_log, encoding="utf-8")
         dec.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
         check(bare("--moved-from", str(old))[0] == 0, "そのまま移したのに落ちた")
         old.write_text("\n", encoding="utf-8")

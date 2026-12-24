@@ -142,7 +142,7 @@ def judge(src, root, today):
     """（確認が無い理由, 禁じている理由, 知らせ）を返す。"""
     unsure, forbidden, notes = [], [], []
     paths, agent = src.get("paths"), src.get("userAgent")
-    if not isinstance(paths, list) or not paths or not all(str(p).startswith("/") for p in paths):
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p[:1] == "/" for p in paths):
         unsure.append("paths（取りに行く場所。/ で始まる）がありません")
         paths = []
     if not agent:
@@ -533,6 +533,7 @@ def self_test():
     for text, agent, path, want in (
             ("User-agent: *\nDisallow: /\nAllow: /docs/", "x", "/docs/a", True),
             ("User-agent: *\nDisallow: /\nAllow: /docs/", "x", "/a", False),
+            ("User-agent: *\nAllow: /docs/\nDisallow: /", "x", "/docs/a", True),
             ("User-agent: *\nDisallow: /*.pdf$", "x", "/a/b.pdf", False),
             ("User-agent: *\nDisallow: /*.pdf$", "x", "/a/b.pdf?x", True),
             ("User-agent: *\nDisallow:", "x", "/a", True),

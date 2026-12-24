@@ -804,13 +804,19 @@ step "決定の取り消し（取り消し済みを実装が引用していな�
 #   "$PY" "$HARNESS/tools/source_permission_check.py" --run <名前> -- "$PY" design/gen/fetch.py
 step "外のサイトから取る前の確認（robots.txt・利用規約）" \
   "$PY" "$HARNESS/tools/source_permission_check.py"
-# **原本から取り込んだ物の、全量の照合**（#242）。設定を置いた案件だけで回します。
-if [ -f design/full-match.json ]; then
-  step "原本との全量の照合（頁ごと・完全一致）" \
-    "$PY" "$HARNESS/tools/full_match_check.py"
-else
-  echo "原本との全量の照合: design/full-match.json が無いので回していません" \
-       "（PDF やページから文を取り込んだ案件では要ります）"
+# **原本から取り込んだ物の、全量の照合**（#242）。PDF やページから文を取り込んだ案件で要ります。
+# **設定（design/full-match.json）を作ったら、次の2行の頭の # を外します。**外し忘れていたら、下で落とします。
+# step "原本との全量の照合（頁ごと・完全一致）" \
+#   "$PY" "$HARNESS/tools/full_match_check.py" --config design/full-match.json
+if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/full_match_check[.]py" --config'; then
+  echo "=== 原本との全量の照合 ==="
+  if [ -f design/full-match.json ]; then
+    echo "**設定（design/full-match.json）があるのに、原本との全量の照合の段が有効になっていません。**" \
+         "このファイルの「原本との全量の照合」の step の2行の頭の # を外してください。" >&2
+    echo "NG"; FAILED=1; printf '%s\t%s\n' "原本との全量の照合（段が有効になっていません）" 1 >> "$FAILED_LIST"
+  fi
+  echo "**見ていません**（原本との全量の照合の段を有効にしていません）。原本から取り込んだ物があるなら、全部入っているかは分かりません。"
+  echo
 fi
 step "散らばった値（表示名など）" \
   "$PY" "$HARNESS/tools/platform_values_check.py" --config design/platform-values.json

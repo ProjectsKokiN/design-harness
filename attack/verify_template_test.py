@@ -1152,7 +1152,8 @@ def main(argv=None):
             for p, was in keep.items():
                 p.unlink() if was is None else p.write_bytes(was)
         # 既定のモード・Figma 側の点検も同じ（#235・#227）。使っていなければ「見ていません」、設定があるのに # のままなら落とす
-        for title, conf in (("変数の既定のモード", "figma-modes.json"), ("Figma 側の点検", "figma-audit.json")):
+        for title, conf in (("変数の既定のモード", "figma-modes.json"), ("Figma 側の点検", "figma-audit.json"),
+                            ("原本との全量の照合", "full-match.json")):
             rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
             ck(rc == 0 and f"**見ていません**（{title}の段" in out, f"{title}を使っていないのに、見ていないと言わない（rc={rc}）", out)
             (prj / "design" / conf).write_text("{}", encoding="utf-8")
