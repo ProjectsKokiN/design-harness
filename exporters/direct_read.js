@@ -97,10 +97,16 @@ for (const id of REQ.ids) {
   units[id] = { name: unitName(n), section: sectionOf(n), rows, ids, unread: NOT_READ.slice(from) };
 }
 const LF = String.fromCharCode(10);
+/** 行から、高さと縦の位置を外した形。**本物の Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある**（2026-12-25）ので、
+ *  高さだけの違いを、ほかの変更と分けて言うために使う。合格の判定には使わない。tools/figma_direct.py の loosen と同じ形にする */
+const loosen = r => r.replace(/^([0-9]+\|[\s\S]*?\|[A-Z_]+\|[-0-9.a-z]+\|)[-0-9.a-z]+\|([-0-9.a-z]+)\|[-0-9.a-z]+(?=\||$)/, '$1~|$2|~')
+  .replace(/\|override=([0-9.]+)x[0-9.]+->([0-9.]+)x[0-9.]+(?=\||$)/, (m, a, b) => a === b ? '' : '|override=' + a + '->' + b)
+  .replace(/\|at=([-0-9., ]+)(?=\||$)/, (m, at) => '|at=' + at.replace(/,[-0-9.]+/g, ',~'));
+const looseOf = u => h64([u.section, u.name, ...u.rows.map(loosen)].join(LF));
 // 結んであるのに、変数の一覧に出ない変数（#239）。戻りを大きくしないよう、digest では名前だけを10件まで
 const ghosts = await unlistedVars();
 if (REQ.mode === 'digest') {
-  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids)), u.unread.length] : [id, null]),
+  return answer({ units: Object.entries(units).map(([id, u]) => u ? [id, u.rows.length, h64([u.section, u.name, ...u.rows].join(LF)), h64(JSON.stringify(u.ids)), u.unread.length, looseOf(u)] : [id, null]),
     ghosts: ghosts && { total: ghosts.length, first: ghosts.slice(0, 10).map(({ values, ...v }) => v) } });
 }
 const frames = {};
@@ -108,13 +114,13 @@ for (const [id, u] of Object.entries(units)) {
   if (!u) { frames[id] = null; continue; }
   const frameHash = h(JSON.stringify([u.section, u.name, u.rows]));
   if (REQ.mode === 'manifest') {
-    frames[id] = { name: u.name, section: u.section, total: u.rows.length, hashes: u.rows.map(r => h(r)), frameHash,
+    frames[id] = { name: u.name, section: u.section, total: u.rows.length, hashes: u.rows.map(r => h(r)), frameHash, loose: looseOf(u),
       idsHash: h(JSON.stringify(u.ids)), bytes: u.rows.map((r, k) => size8(JSON.stringify([r, u.ids[k]]))),
       unread: u.unread.map(x => size8(JSON.stringify(x))), unreadHash: h(JSON.stringify(u.unread)) };
   } else {
     const want = REQ.want[id], rows = {}, ids = {};
     for (const k of want.rows) { rows[k] = u.rows[k]; ids[k] = u.ids[k]; }
-    frames[id] = { frameHash, rows, ids, unreadStart: want.unread[0], unread: u.unread.slice(want.unread[0], want.unread[1]), unreadHash: h(JSON.stringify(u.unread)) };
+    frames[id] = { frameHash, loose: looseOf(u), rows, ids, unreadStart: want.unread[0], unread: u.unread.slice(want.unread[0], want.unread[1]), unreadHash: h(JSON.stringify(u.unread)) };
   }
 }
 return answer({ frames, ...(REQ.mode === 'manifest' ? { ghosts } : {}) });

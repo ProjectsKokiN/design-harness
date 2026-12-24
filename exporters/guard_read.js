@@ -67,7 +67,8 @@ function insideOf(n) {
       const at = c.id.split(';').slice(1).join(';') || c.id, f = fieldsOf(c);
       for (const k of f.unread || []) unread.add(k);
       delete f.unread;
-      for (const [k, v] of [['node', [c.name, c.type]], ['box', box(c)], ...Object.entries(f)]) (by[k] = by[k] || []).push(at + JSON.stringify(v));
+      const [x, y, w, h] = box(c);      // 高さと縦の位置（tall）は、読むたびに揺れることがあるので分ける
+      for (const [k, v] of [['node', [c.name, c.type]], ['box', [x, w]], ['tall', [y, h]], ...Object.entries(f)]) (by[k] = by[k] || []).push(at + JSON.stringify(v));
       visit(c);
     }
   };
@@ -154,6 +155,15 @@ const enter = (n, parent) => {
 };
 for (const [nested, n] of tops) if (!nested) enter(n, -1);
 for (const [, n] of tops) enter(n, -1);      // インスタンスの中を名指しした物は、ここで入る
+/** 高さと縦の位置（インスタンスの中の分も）を外したハッシュ。**本物の Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある**
+ *  （2026-12-25）ので、高さだけの違いを、ほかの変更と分けるために使う。tools/figma_guard.py の loose_hash と同じ形にする */
+function looseOf(pool, items) {
+  return h64(JSON.stringify(items.map(x => {
+    const f = { ...pool[x[8]] };
+    if (f.inside && 'tall' in f.inside) { f.inside = { ...f.inside }; delete f.inside.tall; }
+    return [x[0], x[1], x[2], x[3], x[4], x[6], f];
+  })));
+}
 async function pack(start, end) {
   const pool = [], at = new Map(), items = [];
   let used = 0, i = start;
@@ -166,7 +176,7 @@ async function pack(start, end) {
     if (!at.has(f)) { at.set(f, pool.length); pool.push(JSON.parse(f)); }
     items.push([...row, at.get(f)]);
   }
-  return { pool, items, next: i, hash: h64(JSON.stringify([pool, items])) };
+  return { pool, items, next: i, hash: h64(JSON.stringify([pool, items])), loose: looseOf(pool, items) };
 }
 if (REQ.mode === 'rows') {
   const c = await pack(REQ.start, Math.min(REQ.end, order.length));
@@ -175,7 +185,7 @@ if (REQ.mode === 'rows') {
 const chunks = [];
 for (let i = 0; i < order.length;) {
   const c = await pack(i, order.length);
-  chunks.push([i, c.next, c.hash]);
+  chunks.push([i, c.next, c.hash, c.loose]);
   i = c.next;
 }
 // 範囲の外。同じページの、ほかの節点の骨組みと位置だけ（どれが変わったかは言えない）
@@ -185,10 +195,10 @@ if (REQ.outside) {
   for (const [, n] of tops) { let p = n; while (p && p.type !== 'PAGE') p = p.parent; if (p) pages.add(p.id); }
   for (const p of figma.root.children) {
     if (!pages.has(p.id)) continue;      // 節点は === で比べられるとは限らない
-    const rows = [];
-    const visit = q => { for (const c of q.children || []) if (!seen.has(c.id)) { rows.push(JSON.stringify([c.id, c.name, c.type, box(c), c.visible !== false])); if (c.type !== 'INSTANCE') visit(c); } };
+    const rows = [], loose = [];
+    const visit = q => { for (const c of q.children || []) if (!seen.has(c.id)) { const at = box(c), seen = c.visible !== false; rows.push(JSON.stringify([c.id, c.name, c.type, at, seen])); loose.push(JSON.stringify([c.id, c.name, c.type, at[0], at[2], seen])); if (c.type !== 'INSTANCE') visit(c); } };
     visit(p);
-    outside.push([p.id, p.name, rows.length, h64(rows.join('\n'))]);
+    outside.push([p.id, p.name, rows.length, h64(rows.join('\n')), h64(loose.join('\n'))]);
   }
 }
 return answer({ total: order.length, missing, chunks, outside });

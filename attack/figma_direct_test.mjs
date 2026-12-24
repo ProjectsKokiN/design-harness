@@ -62,6 +62,7 @@ async function bench() {
   put('scope.json', { allowed: ['Design', '部品'] });
   put('conf.json', { fileKey: 'KEY', framesExport: 'frames.json', export: 'components.json', pageScope: 'scope.json', stylesExport: 'styles.json', descsExport: 'descs.json' });
   const played = new Set();
+  figma.turn = 0;      // 高さの揺れの見本: 1本のスクリプトの中では同じ値、次の1本では別の値
   const cli = (...a) => {
     const r = spawnSync(PY, [join(root, 'tools/figma_direct.py'), a[0], '--config', join(dir, 'conf.json'), '--state', join(dir, 'state'), '--transcript', join(dir, 'log'), ...a.slice(1)], { encoding: 'utf8' });
     return { rc: r.status, out: r.stdout + r.stderr };
@@ -71,6 +72,7 @@ async function bench() {
       const code = readFileSync(join(dir, 'state', f), 'utf8');
       if (played.has(code)) continue;
       played.add(code);
+      figma.turn++;
       assert.ok(code.length < 50000, `use_figma の上限を超えた: ${code.length}`);
       const text = await new AsyncFunction('figma', code)(figma);
       const at = new Date().toISOString(), id = 'toolu_' + played.size;
@@ -228,4 +230,74 @@ test('同じ名前の部品を ID で区別した書き出しを、変わった�
     assert.equal(r.rc, 1, r.out);
     assert.match(r.out, /Figma にしか無い部品: Button\/Size=L（6:1）/);
   } finally { b.done(); }
+});
+
+/** 画面の高さと、その下にある物の縦の位置を、スクリプト1本ごとに行き来させる。of が 1 なら、いつも2つ目の値（人が変えた形） */
+function shake(b, of = 2) {
+  const second = () => of === 1 || b.figma.turn % 2 === 1;
+  const flip = (id, k, a, c) => Object.defineProperty(b.figma.nodes.get(id), k, { configurable: true, get: () => second() ? c : a });
+  flip('1:1', 'height', 400, 390);
+  flip('1:3', 'y', 0, -10);      // 畳んだ兄弟（at=）の縦の位置
+  flip('1:4', 'y', 0, -10);
+}
+/** next を、続きが出なくなるまで */
+const through = async (b, cmd) => { let r = b.cli(cmd); for (let i = 0; i < 20 && r.out.includes('渡し終わったら'); i++) { await b.play(); r = b.cli('next'); } return r; };
+const copy = b => JSON.parse(readFileSync(join(b.dir, 'frames.json'), 'utf8')).frames['1:1'];
+test('高さが読むたびに行き来するだけなら、変わったと言わず、揺れの可能性を名指しする', async () => {
+  const b = await bench();
+  try {
+    shake(b);
+    b.figma.turn = 1;                                      // 初めの読み取りで、写しと違うほうの値が返る並び
+    await through(b, 'start');
+    const r = b.cli('check');
+    assert.equal(r.rc, 0, r.out);
+    assert.match(r.out, /揺れの可能性\*\*: 確定\/ホーム（1:1）/);
+  } finally { b.done(); }
+});
+test('人が高さを変えたら、読み直しても写しの値が出ないので通さない。取り直せば一致する', async () => {
+  const b = await bench();
+  try {
+    shake(b, 1);
+    await through(b, 'start');
+    let r = b.cli('check');
+    assert.equal(r.rc, 1, r.out);
+    assert.match(r.out, /高さか縦の位置だけが違います: 確定\/ホーム（1:1）.*4 回読んで、どれも同じ値でした.*変わった可能性が高い/);
+    await through(b, 'fetch');
+    r = b.cli('apply', '--write');
+    assert.equal(r.rc, 0, r.out);
+    assert.ok(copy(b).rows[0].startsWith('0|ホーム|FRAME|300|390|'), copy(b).rows[0]);
+    assert.equal(b.cli('check').rc, 0);
+  } finally { b.done(); }
+});
+test('揺れている画面でも、文字の変更は変更と言い、取り直した行に別々の高さが混ざらない', async () => {
+  const b = await bench();
+  try {
+    shake(b);
+    b.figma.nodes.get('1:2').characters = '書き換えた文字';
+    await through(b, 'start');
+    let r = b.cli('check');
+    assert.equal(r.rc, 1, r.out);
+    assert.match(r.out, /画面が変わっています: 確定\/ホーム/);
+    r = b.cli('fetch');
+    b.figma.turn = 0;                                      // manifest と行で、別の値が返る並びにする
+    for (let i = 0; i < 20 && r.out.includes('渡し終わったら'); i++) { await b.play(); r = b.cli('next'); }
+    r = b.cli('apply', '--write');
+    assert.equal(r.rc, 0, r.out);
+    const { rows } = copy(b), at = rows.find(x => x.includes('|at='));
+    assert.equal(rows[0].startsWith('0|ホーム|FRAME|300|390|'), at.endsWith('at=0,-10 0,-10'), rows.join('\n'));
+    assert.ok(rows.some(x => x.includes('書き換えた文字')));
+    assert.equal((await through(b, 'start'), b.cli('check')).rc, 0);
+  } finally { b.done(); }
+});
+test('幅・横の位置・名前の違いは、高さが揺れていても、揺れとは言わない', async () => {
+  for (const change of [n => { n.width = 301; }, n => { n.name = 'ホーム2'; }, n => { n.x = 5; }, n => { n.opacity = 0.5; }]) {
+    const b = await bench();
+    try {
+      shake(b);
+      change(b.figma.nodes.get('1:1'));
+      await through(b, 'start');
+      const r = b.cli('check');
+      assert.ok(r.rc === 1 && /画面が変わっています/.test(r.out) && !/揺れの可能性/.test(r.out), r.out);
+    } finally { b.done(); }
+  }
 });

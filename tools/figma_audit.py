@@ -56,6 +56,8 @@ REST の応答（`GET /v1/files/<key>` か `/nodes`）を保存してある案�
 ## 捕まえないもの
 
 - 読んだあとの Figma の変更（いつ読んだかは必ず出す）と、読んでいる途中の変更のうち、層の数が変わらない物（数が変われば止める）
+- **高さの揺れと、人が高さを変えたこととの区別**。Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある（2026-12-25 に実測）。
+  高さの違いでは止めず、違いが見えた画面と項目を「揺れの可能性」として名指しする。はみ出し・切れ・重なりの数は、読み直すと変わりうる
 - 1つの変異だけで10万層を超える部品（結ばれていない切り替えを調べる所で、Figma のエラーになる。合格にはならない）
 - 表記の揃いのうち、意味は同じで言葉が違う物（「削除」と「消去」など）。見るのは全角半角・空白・記号・大文字小文字・長音の違い
 - はみ出しのうち、スクロールする枠・絶対配置の子・省略記号で切る文字（数だけ「見ていない」に出す）
@@ -93,7 +95,9 @@ WORDS_TIMES = 3
 #: 1本に入れる固まりの数（多いとスクリプトが長くなりすぎる）
 PIECES_PER_CALL = 400
 #: 結果の形の版。変わったら読み直しを求める
-FORM = 3
+FORM = 4
+#: 戻りが1回に収まらずに足される続きの数。1,000 層あたり。本物の1ページ（約21万層）で、続きが 44 本出た割合。見込みを言うためだけに使う
+MORE_PER_1000 = 0.2
 #: 項目ごとに、場所を書く数（audit_core.js の WHERE と同じ）
 WHERE = 40
 EPS = 1
@@ -196,11 +200,11 @@ class Request:
 
     def read(self, mode, **args):
         self.data['reads'].append({'mode': mode, 'args': args})
-        self.script(len(self.data['reads']) - 1, 0)
+        self.script(len(self.data['reads']) - 1, None)
 
     def script(self, read, part):
         r, seq = self.data['reads'][read], len(self.data['scripts']) + 1
-        req = {'nonce': self.data['nonce'], 'seq': seq, 'mode': r['mode'], 'slice': part, 'pages': self.data['pages'],
+        req = {'nonce': self.data['nonce'], 'seq': seq, 'mode': r['mode'], 'part': part, 'pages': self.data['pages'],
                'opt': self.data['opt'], **r['args']}
         direct = (EXPORTERS / 'direct_read.js').read_text(encoding='utf-8')
         helpers = direct[direct.index('function h64('):direct.index('/** 節点の置き場所')]
@@ -211,36 +215,88 @@ class Request:
             raise NotSure(f'スクリプトが長すぎます（{len(code)} 字）。--nodes-per-call を下げて start からやり直してください')
         name = f'{seq:03d}-{r["mode"]}.js'
         (self.dir / name).write_text(code, encoding='utf-8', newline='\n')
-        self.data['scripts'].append({'seq': seq, 'mode': r['mode'], 'file': name, 'sha': code_sha(code), 'read': read, 'slice': part})
+        self.data['scripts'].append({'seq': seq, 'mode': r['mode'], 'file': name, 'sha': code_sha(code), 'read': read, 'part': part})
 
     def save(self):
         (self.dir / 'request.json').write_text(json.dumps(self.data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8', newline='\n')
 
 
 def assemble(req, got):
-    """(読み終えた物 {番号: 中身}, まだのスクリプト)。分かれた戻りの続きは、ここで依頼を足す。"""
-    done, waiting = {}, []
+    """(読み終えた物 {番号: 中身}, まだのスクリプト, 揺れ {番号: 計算ごとに違った項目})。分かれた戻りの続きは、ここで依頼を足す。
+
+    **続きは、同じ計算をやり直した物**なので、高さに左右されない分（data）はハッシュが同じでなければ止める。
+    高さで決まる分（measured）は、1つの項目がいつも1回の計算でそろう形で届く（audit_plugin.js）。違いは止めずに、揺れとして残す。
+    """
+    done, waiting, shaky = {}, [], {}
     for i, _ in enumerate(req.data['reads']):
-        mine = {s['slice']: s for s in req.data['scripts'] if s['read'] == i}
-        bad = [(s, got.get(s['seq'])) for s in mine.values() if 'data' not in (got.get(s['seq']) or {})]
+        mine = [s for s in req.data['scripts'] if s['read'] == i]
+        head = (got.get(mine[0]['seq']) or {}).get('data')
+        if head and len({(got[s['seq']]['data']['hash'], got[s['seq']]['data']['size']) for s in mine if 'data' in (got.get(s['seq']) or {})}) != 1:
+            raise NotSure('読んでいる途中で Figma が動きました。start からやり直してください')
+        if head and len(mine) == 1:
+            for part in [{'from': a, 'to': b} for a, b in zip(head['cuts'][1:], head['cuts'][2:])] + [{'keys': k} for k in head['later']]:
+                req.script(i, part)
+            mine = [s for s in req.data['scripts'] if s['read'] == i]
+        bad = [(s, got.get(s['seq'])) for s in mine if 'data' not in (got.get(s['seq']) or {})]
         if bad:
             waiting += bad
-            if 0 not in mine or any(s['slice'] == 0 for s, _ in bad):
-                continue
-        parts = {k: got[s['seq']]['data'] for k, s in mine.items() if 'data' in (got.get(s['seq']) or {})}
-        if len({(p['hash'], p['slices']) for p in parts.values()}) != 1:
-            raise NotSure('読んでいる途中で Figma が動きました。start からやり直してください')
-        more = [k for k in range(parts[0]['slices']) if k not in mine]
-        for k in more:
-            req.script(i, k)
-            waiting.append((req.data['scripts'][-1], None))
-        if more or bad:
             continue
-        whole = ''.join(parts[k]['data'] for k in range(parts[0]['slices']))
-        if h64(whole) != parts[0]['hash']:
+        parts = [(s['part'], got[s['seq']]['data']) for s in mine]
+        whole = ''.join(d['data'] for part, d in sorted((x for x in parts if not (x[0] or {}).get('keys')), key=lambda x: (x[0] or {'from': 0})['from']))
+        if h64(whole) != head['hash']:
             raise NotSure('戻りのハッシュが合いません（一部が欠けています）。start からやり直してください')
-        done[i] = json.loads(whole)
-    return done, waiting
+        asked = set(head['measured']) | {k for part, _ in parts for k in (part or {}).get('keys', [])}
+        if set(head['marks']) - asked:
+            raise NotSure(f'戻りの一部が届いていません（{"・".join(sorted(set(head["marks"]) - asked))}）。start からやり直してください')
+        measured = {}
+        for part, d in parts:
+            lost = [k for k in (part or {}).get('keys', []) if k in d['marks'] and k not in d['measured']]
+            if lost:
+                raise NotSure(f'戻りの一部が届いていません（{"・".join(lost)}）。start からやり直してください')
+            measured.update(d['measured'])
+        shaky[i] = sorted(k for k in {k for _, d in parts for k in d['marks']} if len({d['marks'].get(k) for _, d in parts}) > 1)
+        done[i] = put_back(req.data['reads'][i]['mode'], json.loads(whole), measured)
+    return done, waiting, shaky
+
+
+def put_back(mode, d, measured):
+    """高さで決まる分を、元の場所に戻す。"""
+    if mode == 'outline':
+        for at, heights in measured.items():
+            for u, h in zip(d['page']['units'][int(at):], heights):
+                if u['box']:
+                    u['box']['h'] = h
+        if any(u['box'] and 'h' not in u['box'] for u in d['page']['units']):
+            raise NotSure('画面の高さが全部は届いていません。start からやり直してください')
+    else:
+        for k, v in measured.items():
+            for kind, x in v.items():
+                d[kind][k] = x
+    return d
+
+
+def wobbles(req, got, shaky, pages):
+    """高さが読むたびに違った画面と、数が計算ごとに違った項目。**一覧の高さは、見えた中でいちばん大きい値にする**（重なりを見逃さない側）。"""
+    at, seen = {}, {}
+    for name, (o, pieces, _) in pages.items():
+        for x in pieces:
+            at[tuple(x)] = (name, x[0])
+        for i, u in enumerate(o['page']['units']):
+            seen[(name, i)] = [u['box']['h']] if u['box'] else []
+    for s in req.data['scripts']:
+        r = req.data['reads'][s['read']]
+        if r['mode'] == 'units':
+            for x, h in zip(r['args']['pieces'], got[s['seq']]['data']['heights']):
+                have = seen[at[tuple(x)]]
+                if h is not None and all(abs(h - y) > 0.02 for y in have):      # 戻りは小数2桁に丸めてある
+                    have.append(h)
+    out = []
+    for (name, i), hs in seen.items():
+        if len(hs) > 1:
+            u = pages[name][0]['page']['units'][i]
+            u['box']['h'] = max(hs)
+            out.append([u['id'], u['name'], sorted(hs)])
+    return {'heights': out, 'counts': sorted({k for i, ks in shaky.items() if req.data['reads'][i]['mode'] == 'units' for k in ks})}
 
 
 def counted(reads, done):
@@ -279,7 +335,10 @@ def step(conf, req, roots):
     moved = sorted({g['problem'] for g in got.values() if 'start からやり直してください' in g.get('problem', '')})
     if moved:       # 同じスクリプトをもう一度渡しても直らない
         raise NotSure('読んでいる途中で Figma が動きました: ' + '・'.join(moved[:3]))
-    done, waiting = assemble(req, got)
+    before = len(req.data['scripts'])
+    done, waiting, shaky = assemble(req, got)
+    if len(req.data['scripts']) > before:
+        print(f'  戻りが1回に収まらなかったので、続きを {len(req.data["scripts"]) - before} 本足しました')
     reads = req.data['reads']
     if not waiting and all(r['mode'] in ('outline', 'count') for r in reads):
         pages = counted(reads, done)
@@ -297,7 +356,9 @@ def step(conf, req, roots):
                 for ids, load, _ in lot:
                     req.read(mode, pieces=ids, load=load, **extra)
             print(f'  本数の見込み: 全部で {known:,} 層なので、あと {len(units) + len(words)} 本です（点検 {len(units)}・表記の揃い {len(words)}）。'
-                  '戻りが大きくて1回に収まらない物は、その続きの分だけ増えます')
+                  + (f'戻りが1回に収まらない分の続きが、これに**およそ {extra} 本**足されて、合計はおよそ {len(units) + len(words) + extra} 本です'
+                     '（本物の1ページで測った割合からの目安。画面の中身で変わります）' if (extra := round(known / 1000 * MORE_PER_1000)) else
+                     '戻りが1回に収まらなければ、その続きの分だけ増えます'))
         waiting = [(s, None) for s in req.data['scripts'] if s['seq'] not in got]
     if waiting:
         return waiting, None
@@ -310,6 +371,7 @@ def step(conf, req, roots):
         want = sum(x[2] for x in r['args'].get('pieces', []))
         if r['mode'] in ('units', 'words') and done[i]['nodes'] != want:
             raise NotSure(f'層の数が、数えたときと違います（{want:,} → {done[i]["nodes"]:,}）。読んでいる途中で Figma が動きました。start からやり直してください')
+    wobble = wobbles(req, got, shaky, pages)
     out = []
     for o, pieces, _ in pages.values():
         size = {}
@@ -318,7 +380,7 @@ def step(conf, req, roots):
         out.append({**o['page'], 'units': [{**u, 'nodes': size[i]} for i, u in enumerate(o['page']['units'])]})
     # figma.root.name は、use_figma ではどのファイルでも「Document」と返る。本当の名前ではないので使わない
     return [], build(conf, 'use_figma', first.isoformat(), [], out, outlines[0]['unread'],
-                     [done[i] for i, r in enumerate(reads) if r['mode'] == 'units'], [done[i] for i, r in enumerate(reads) if r['mode'] == 'words'])
+                     [done[i] for i, r in enumerate(reads) if r['mode'] == 'units'], [done[i] for i, r in enumerate(reads) if r['mode'] == 'words'], wobble)
 
 
 def read_rest(conf, files):
@@ -413,7 +475,7 @@ def join_words(parts):
     return out
 
 
-def build(conf, how, at, files, pages, unread, parts, words):
+def build(conf, how, at, files, pages, unread, parts, words, wobble=None):
     """分けて読んだ物を1つにする。**分け方を変えても、同じ結果になる**（足し算と、並びの順の先頭だけ）。"""
     counts, where, unseen, usage, no_page, tags = {}, {}, {}, {k: {} for k in ('部品', '変数', 'スタイル')}, {}, {}
     used, headers, bools, lists = {}, [], {}, {k: [] for k in ('parts', 'props', 'partialProps')}
@@ -466,7 +528,8 @@ def build(conf, how, at, files, pages, unread, parts, words):
                       for p in pages for u in p['units']},
             'counts': dict(sorted(counts.items())), 'where': dict(sorted(where.items())), 'unseen': unseen,
             'usage': {k: dict(sorted(v.items())) for k, v in usage.items()}, 'noPage': no_page, 'placeholders': list(tags.values()),
-            **lists, 'used': used, 'headers': headers, 'words': join_words(words)}
+            **lists, 'used': used, 'headers': headers, 'words': join_words(words),
+            'wobble': wobble or {'heights': [], 'counts': []}}
 
 
 # ── 判定と表示 ───────────────────────────────────────────
@@ -570,6 +633,16 @@ def show(conf, d):
         print(f'  {k}: ' + ' ｜ '.join(f'{x:,}' for x in n))
         for unit, node, name, note in d['where'].get(k, [])[:3]:
             print(f'      例 {node} {name}{f"（{note}）" if note else ""}' + (f' ← {d["units"][unit][0]}' if unit in d['units'] and unit != node else ''))
+    print('  はみ出し・切れ・重なりは、読んだときの高さで数えています。**Figma は、同じ画面の高さを読むたびに少し違う値で返すことがあり、読み直すと数が変わりえます**（止める物には使いません）')
+    w = d['wobble']
+    if w['heights']:
+        print(f'  高さが読むたびに違う画面: {len(w["heights"])} 件（**揺れの可能性**。読んでいる間に人が高さを変えたのとは区別できません。重なりは大きいほうの値で数えました）')
+        for i, name, hs in w['heights'][:WHERE]:
+            print(f'    {name}（{i}）: ' + ' / '.join(f'{h:,.10g}' for h in hs))
+        if len(w['heights']) > WHERE:
+            print(f'    ほか {len(w["heights"]) - WHERE} 件（全部は結果のファイルの wobble にあります）')
+    if w['counts']:
+        print(f'  計算のたびに数か場所が違った項目（**揺れの可能性**。そのうち1回の値です）: {"・".join(w["counts"])}')
     print(f'使用箇所（読んだページだけ: {"・".join(t["page"] for t in d["targets"])}）:')
     for kind, m in d['usage'].items():
         out = {}
@@ -659,7 +732,7 @@ def saved(conf):
         at = when(d['readAt'])
         if d.get('form') != FORM:
             raise NotSure(f'点検の結果の形が古い版です: {conf.result.name}。読み直してください')
-        d['fileKey'], d['file'], d['units'], d['counts'], d['words']['groups'], d['usage'], d['targets']
+        d['fileKey'], d['file'], d['units'], d['counts'], d['words']['groups'], d['usage'], d['targets'], d['wobble']['heights'], d['wobble']['counts']
     except READ_ERRORS as e:
         raise NotSure(f'点検の結果を読めません: {conf.result.name}（{type(e).__name__}）。start か rest で読み取ってください') from e
     if d['fileKey'] != conf.file_key:
@@ -748,6 +821,33 @@ def main(argv=None):
 # ── 自己試験 ────────────────────────────────────────────────
 # 数え方の本体（JS）と use_figma の往復は attack/figma_audit_test.mjs。ここは、まとめ方と判定を見る
 
+def torn_test(ck):
+    """分かれた戻りのつなぎ方。高さで決まる分は揺れてよいが、ほかの違いと、届いていない分は止める。"""
+    whole = json.dumps({'counts': {}, 'where': {}, 'unseen': {}, 'x': 'あいう'}, ensure_ascii=False)
+
+    def run(change=lambda a, b, c: None):
+        req = Request(Path('.'), {'reads': [{'mode': 'units', 'args': {}}], 'scripts': [{'seq': 1, 'read': 0, 'part': None}]})
+        req.script = lambda read, part: req.data['scripts'].append({'seq': len(req.data['scripts']) + 1, 'read': read, 'part': part})
+        base = {'hash': h64(whole), 'size': len(whole), 'marks': {'縦': 'a', '横': 'b'}}
+        one = {**base, 'data': whole[:9], 'measured': {'縦': {'counts': [1, 0, 0, 0]}}, 'cuts': [0, 9, len(whole)], 'later': [['横']]}
+        two, three = {**base, 'data': whole[9:], 'measured': {}}, {**base, 'data': '', 'measured': {'横': {'unseen': 3}}}
+        change(one, two, three)
+        got = {1: {'data': one}}
+        assemble(req, got)
+        got.update({s['seq']: {'data': three if 'keys' in s['part'] else two} for s in req.data['scripts'][1:]})
+        try:
+            done, waiting, shaky = assemble(req, got)
+        except NotSure as e:
+            return str(e)
+        return None if waiting else (done[0], shaky[0])
+    ck(run() == ({'counts': {'縦': [1, 0, 0, 0]}, 'where': {}, 'unseen': {'横': 3}, 'x': 'あいう'}, []), '分かれた戻りをつなげない')
+    r = run(lambda a, b, c: b.update(marks={'縦': 'z', '横': 'b'}))
+    ck(isinstance(r, tuple) and r[1] == ['縦'], f'高さで決まる分の違いを、揺れとして残していない: {r}')
+    for why, f, word in (('高さに左右されない分が違う', lambda a, b, c: b.update(hash='x'), 'Figma が動きました'), ('続きの中身が欠けた', lambda a, b, c: b.update(data=whole[10:]), '欠けています'),
+                         ('高さで決まる分が届かない', lambda a, b, c: c.update(measured={}), '届いていません'), ('頼み忘れた項目がある', lambda a, b, c: a.update(later=[]), '届いていません')):
+        ck(word in str(run(f)), f'**{why}のに止めない**: {run(f)}')
+
+
 def self_test():
     import contextlib
     import io
@@ -758,6 +858,7 @@ def self_test():
     def ck(c, m):
         if not c:
             bad.append(m)
+    torn_test(ck)
 
     def unit(i, name, x, section='S', y=0, w=100):
         return {'id': i, 'name': name, 'type': 'FRAME', 'section': section, 'box': {'x': x, 'y': y, 'w': w, 'h': 100}, 'vis': True, 'nodes': 3}

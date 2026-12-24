@@ -65,6 +65,7 @@ function bench(nodes = [{ id: '1:3', name: '料金の枠', said: '触らない�
       if (played.has(code)) continue;
       played.add(code);
       assert.ok(code.length < 50000, `use_figma の上限を超えた: ${code.length}`);
+      f.turn = (f.turn || 0) + 1;      // 高さの揺れの見本: 1本のスクリプトの中では同じ値、次の1本では別の値
       const text = await new AsyncFunction('figma', code)(readOnly(f)), at = new Date().toISOString(), id = 'toolu_' + played.size;
       assert.ok(Buffer.byteLength(text) < 20000, `戻りが切れる大きさ: ${Buffer.byteLength(text)}`);
       appendFileSync(join(dir, 'log', 'a.jsonl'), [
@@ -156,5 +157,46 @@ test('Figma に無い ID があれば、前の写しを保存しない', async (
     assert.equal(r.rc, 2, r.out);
     assert.match(r.out, /Figma に無い ID があります: 99:1/);
     assert.ok(!existsSync(join(b.dir, 'state', '作業', 'before.json')));
+  } finally { b.done(); }
+});
+
+/** 守る枠の高さと、その中の物の縦の位置・インスタンスの中の高さを、when が真のときだけ別の値にする */
+const tall = (f, when) => {
+  const flip = (id, k, a, c) => Object.defineProperty(f.nodes.get(id), k, { configurable: true, enumerable: true, get: () => when(f) ? c : a });
+  flip('1:3', 'height', 40, 38);
+  flip('1:5', 'y', 0, -2);
+  flip('I1:5;2:2', 'height', 40, 39);
+};
+const odd = f => f.turn % 2 === 1;
+it('高さだけが違うときは、変わったとも変わっていないとも言わず、揺れの可能性を名指しする', f => tall(f, () => true), 2,
+  ['高さか縦の位置だけが違います（', '**揺れの可能性**', 'after --redo', 'height: 40 → 38', '料金（FRAME 1:3）', 'インスタンスの中の 高さか縦の位置 が変わった']);
+it('高さが揺れていても、中の字の変更は変わったと言う', f => { tall(f, () => true); f.nodes.get('1:4').characters = '200円'; }, 1, ['characters: "100円" → "200円"', '守る物が変わっています（1 件）']);
+it('高さは同じで、縦に動かしただけなら、変わったと言う', f => { f.nodes.get('1:5').y = 30; }, 1, ['y: 0 → 30', '守る物が変わっています']);
+it('幅も変わっていれば、変わったと言う', f => { f.keep.height = 38; f.keep.width = 99; }, 1, ['width: 100 → 99']);
+it('インスタンスの中の幅の変化は、変わったと言う', f => { f.nodes.get('I1:5;2:2').width = 99; }, 1, ['インスタンスの中の 横の位置か幅 が変わった']);
+it('範囲の外の高さだけの違いも、揺れの可能性と言う', f => { f.nodes.get('3:1').height = 41; }, 0, ['高さか縦の位置だけが違います（**揺れの可能性**。1 個 → 1 個']);
+test('写しを取っている間に高さが行き来しても、止まらない。取り直して前と同じ値が出れば 0', async () => {
+  const b = bench();
+  try {
+    tall(b.f, odd);                                        // 束の切れ目を決めたときと、中身を読んだときで値が違う
+    let r = await b.job(() => {});
+    assert.ok(!r.out.includes('途中で Figma が動いた'), r.out);
+    assert.match(r.out, /前の写しを取る間に、高さが読むたびに違う値で返りました（\*\*揺れの可能性\*\*）: 画面（1:1）/);
+    assert.equal(r.rc, 0, r.out);
+    b.f.turn++;                                            // 後の写しだけ、別の値が返る並び
+    r = await b.take('after', '作業', '--redo');
+    assert.equal(r.rc, 2, r.out);
+    b.f.turn++;
+    r = await b.take('after', '作業', '--redo');
+    assert.equal(r.rc, 0, r.out);
+  } finally { b.done(); }
+});
+test('写しを取っている間に字が変わったら、高さが揺れていても止める', async () => {
+  const b = bench();
+  try {
+    tall(b.f, odd);
+    Object.defineProperty(b.f.nodes.get('1:4'), 'characters', { configurable: true, enumerable: true, get: () => b.f.turn > 1 ? '200円' : '100円' });
+    const r = await b.take('before', '作業', '--scope', '1:1');
+    assert.ok(r.rc === 2 && /途中で Figma が動いた/.test(r.out), r.out);
   } finally { b.done(); }
 });

@@ -4,7 +4,13 @@
 // `audit_core.js` の後ろにこれをつなぎ、`REQ` を頭に付けてスクリプトを作ります。**読むだけで、Figma は変えません。**
 //
 // REQ.mode: outline（REQ.page の単位の一覧と、層を数えた分）/ count（数える続き）/ units（REQ.pieces の点検）/ words（REQ.pieces の表記の揃い）
-// 戻りが1回に収まらないときは、同じ計算をやり直して REQ.slice 番目だけを返します。ハッシュが違えば、途中で Figma が動いています。
+//
+// **戻りが1回に収まらないときは、同じ計算をやり直して、続き（REQ.part）だけを返します。**本物の Figma は、同じ層の高さを
+// 読むたびに少し違う値で返すことがあるので、答えを2つに分けます。
+//   data      高さに左右されない分。文字列を切って返し、`hash` で照らす。違えば、途中で Figma が動いている（止める）
+//   measured  高さで決まる分（{ 項目: 値 }）。**項目の途中では切らない**ので、1つの項目はいつも1回の計算でそろう。
+//             `marks`（項目ごとのハッシュ）が計算ごとに違えば、揺れとして名指しする（止めない）
+// 1本目は data の初めと、入る分の measured と、残りの分け方（cuts・later）を返します。続きの分け方は1本目だけが決めます。
 
 // 見えない層も読む（既定で飛ばす設定だと、隠れている数が REST と食い違う）。読み方の設定で、ファイルは変わらない
 figma.skipInvisibleInstanceChildren = false;
@@ -70,6 +76,7 @@ const A = {
 };
 const chosen = figma.root.children.filter(p => REQ.pages.includes(p.name));
 let result;
+const tops = [];      // units: 固まりごとの、いちばん外の画面
 /** 固まり1つを、点検が歩ける形にする。外側の様子（隠れている・部品の中・部品の本体）は、親をたどって決める */
 async function openPiece([, id, , from, to]) {
   const node = await figma.getNodeByIdAsync(id);
@@ -100,18 +107,50 @@ if (REQ.mode === 'outline' || REQ.mode === 'count') {
     if (!u) return answer({ error: '一覧を読んだあとに消えた単位があります: ' + piece[1] + '（start からやり直してください）' });
     if (u.moved) return answer({ error: '数えたあとに中の層が増えたか減りました。start からやり直してください: ' + piece[1] });
     units.push(u);
+    tops.push(u.top);
   }
   result = REQ.mode === 'words' ? auditWords(A, units, REQ.opt, REQ.whole) : await auditUnits(A, units, REQ.opt);
 }
-const whole = JSON.stringify(result), cuts = [0];
-while (cuts[cuts.length - 1] < whole.length) {
-  let end = cuts[cuts.length - 1], size = 0;
-  while (end < whole.length && size < 16000) {
+/** 高さで決まる分を result から抜き出す */
+const measured = {};
+if (REQ.mode === 'outline') {
+  const LOT = 500, heights = result.page.units.map(u => u.box && u.box.h);
+  for (let i = 0; i < heights.length; i += LOT) measured[i] = heights.slice(i, i + LOT);
+  result.page.units = result.page.units.map(u => ({ ...u, box: u.box && { x: u.box.x, y: u.box.y, w: u.box.w } }));
+}
+if (REQ.mode === 'units') for (const k of MEASURED) {
+  const m = {};
+  for (const kind of ['counts', 'where', 'unseen']) if (k in result[kind]) { m[kind] = result[kind][k]; delete result[kind][k]; }
+  if (Object.keys(m).length) measured[k] = m;
+}
+const marks = {};
+for (const [k, v] of Object.entries(measured)) marks[k] = h64(JSON.stringify(v));
+// 固まりごとの、画面の高さ。一覧の値と比べて、揺れている画面を名指しするため
+const heights = REQ.mode === 'units' ? tops.map(n => { const b = A.rec(n).box; return b && Math.round(b.h * 100) / 100; }) : [];
+const whole = JSON.stringify(result), ROOM = 16000, bytes = o => size8(JSON.stringify(o));
+/** start から room に収まる所まで */
+const cutAt = (start, room) => {
+  let end = start, size = 0;
+  while (end < whole.length && size < room) {
     const ch = String.fromCodePoint(whole.codePointAt(end));      // 絵文字の途中で切らない
     const c = ch.codePointAt(0);
     size += ch === '"' || ch === '\\' ? 2 : c < 128 ? 1 : c === 0x2028 || c === 0x2029 || c === 0x85 || (c >= 0xd800 && c < 0xe000) ? 6 : size8(ch);
     end += ch.length;
   }
-  cuts.push(end);
+  return end;
+};
+const base = { hash: h64(whole), size: whole.length, marks, heights };
+const pick = keys => Object.fromEntries(keys.filter(k => k in measured).map(k => [k, measured[k]]));
+if (REQ.part) return answer({ ...base, data: REQ.part.keys ? '' : whole.slice(REQ.part.from, REQ.part.to), measured: pick(REQ.part.keys || []) });
+const now = [], later = [], fixed = bytes([marks, heights]);
+let used = fixed, lot = 0;
+for (const k of Object.keys(measured)) {
+  const n = bytes(measured[k]) + size8(k) + 6;
+  if (!later.length && used + n <= ROOM * 0.6) { now.push(k); used += n; continue; }
+  if (!later.length || lot + n > ROOM - fixed) { later.push([]); lot = 0; }
+  later[later.length - 1].push(k);
+  lot += n;
 }
-return answer({ slice: REQ.slice, slices: cuts.length - 1, hash: h64(whole), data: whole.slice(cuts[REQ.slice], cuts[REQ.slice + 1]) });
+const cuts = [0, cutAt(0, ROOM - used)];
+while (cuts[cuts.length - 1] < whole.length) cuts.push(cutAt(cuts[cuts.length - 1], ROOM - fixed));
+return answer({ ...base, data: whole.slice(0, cuts[1]), measured: pick(now), cuts, later });

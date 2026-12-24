@@ -24,6 +24,12 @@
 const EPS = 1;
 /** 1回の読み取りで、項目ごとに場所を書く上限（数は全部数える） */
 const WHERE = 40;
+/** 層の高さで決まる項目。Figma は、同じ層の高さを読むたびに少し違う値で返すことがある（2026-12-25。4480 と 4470 など）ので、
+ *  ほかの項目と分けて返す（audit_plugin.js）。**高さや位置から数える項目を足したら、ここにも足す** */
+const MEASURED = ['枠が中身を切っている（横）', '枠が中身を切っている（縦）', '子が枠からはみ出している（横）', '子が枠からはみ出している（縦）', '固定の枠より大きい文字',
+  '絶対配置の子のはみ出し', '描かれる大きさを読めない固定の文字'];
+/** 場所に書く名前の長さ。文字の層の名前は、本文そのもののことがある */
+const short = s => { const c = [...s]; return c.length > 80 ? c.slice(0, 80).join('') + '…' : s; };
 const PLACED = ['FRAME', 'INSTANCE', 'COMPONENT', 'COMPONENT_SET', 'SECTION', 'SLOT'];
 
 /** 点検の単位: 区画の中の子（入れ子の区画は開く）と、ページの直下の子。区画そのものも、場所だけ持つ。**中の層は歩かない** */
@@ -102,7 +108,7 @@ async function auditUnits(A, units, opt) {
   const add = (item, slot, r, unit, note) => {
     (out.counts[item] = out.counts[item] || [0, 0, 0, 0])[slot]++;
     const w = out.where[item] = out.where[item] || [];
-    if (slot === 0 && w.length < WHERE) w.push([unit.id, r.id, r.name, note || '']);
+    if (slot === 0 && w.length < WHERE) w.push([unit.id, r.id, short(r.name), note || '']);
   };
   const use = (kind, id, name, remote, slot, page) => {
     const u = out.usage[kind][id] = out.usage[kind][id] || { name, remote: !!remote, n: [0, 0, 0, 0], pages: {} };
@@ -256,7 +262,7 @@ function auditWords(A, units, opt, whole) {
       if (AUTO_NAME.test(name.trim())) {
         out.counts['名前を付けていない層'] = (out.counts['名前を付けていない層'] || 0) + 1;
         const w = out.where['名前を付けていない層'] = out.where['名前を付けていない層'] || [];
-        if (w.length < WHERE) w.push([unit.id, r.id, r.name, '']);
+        if (w.length < WHERE) w.push([unit.id, r.id, short(r.name), '']);
       } else if (r.type !== 'TEXT') put('層の名前', name, page);   // 文字の層の名前は、文字そのものになる
       if (at >= 0) {
         const label = r.name.slice(at + opt.marker.length).trim(), k = unit.id + '|' + label;

@@ -45,7 +45,8 @@
 - 範囲の外（同じページ）は、名前・種類・位置・大きさをまとめて比べるだけ。別のページは見ない
 - 守る物の上に別の物を重ねる・覆い（mask）や外側の枠で切り取ることは、守る物の違反にはならない（範囲の変化か、範囲の外の変化には出る）
 - 外側の枠の**ぼかしと混ぜ方**（effects・blendMode）は、その枠が範囲に入っていないと、どこにも出ない
-- 上の物が伸びて守る物が下へずれただけでも、置き場所の違反になる（`y` だけが変わったと出る）
+- **高さの揺れと、書き換えとの区別**。Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある（2026-12-25 に実測）。
+  守る物の高さと、それに押された縦の位置だけが違うときは、変わったとも変わっていないとも言わず「揺れの可能性」と名指しして 2 で止める
 - インスタンスの中のインスタンスの差し替えは、中の子の ID が変わらなければ見えない
 - 守る物の複製は「範囲の外の件数が増えた」にしか出ない。部品そのものを守っても、使っている側の差し替えは見えない
 - 記録に残らない変更（本人の手作業・ほかの機体）は、誰がしたか分からない。変わったことは出る
@@ -55,7 +56,7 @@
 
     0  守る物は変わっていない（変わった所は、範囲の中だけ）
     1  守る物が変わった
-    2  確かめられなかった（写しが無い・足りない・読めない欄がある・守る物の指定が無い・写しのあとに書き換えがある・
+    2  確かめられなかった（守る物の高さだけが違う・写しが無い・足りない・読めない欄がある・守る物の指定が無い・写しのあとに書き換えがある・
        前と後の間に、書き換えの跡も変化も無い）
 
 書き換えの跡は、この機体の会話の記録から数えます。読むだけと言い切れる呼び出し（`_figma_reads.py`）は数えず、
@@ -311,16 +312,23 @@ class Work:
         if not head['total'] and phase == 'before':
             raise NotSure('写す物が 0 件です。範囲の ID を確かめてください')
         if len(req['scripts']) == 1 and head['chunks']:
-            for start, end, _ in head['chunks']:
+            for start, end, *_ in head['chunks']:
                 self.add(req, 'rows', start=start, end=end)
             self.write('request.json', req)
         if any('data' not in got.get(s['seq'], {}) for s in req['scripts']):
             self.show(req, got)
             return False
-        chunks = []
-        for s, (start, end, want) in zip(req['scripts'][1:], head['chunks']):
+        chunks, shaky = [], []
+        for s, (start, end, want, loose) in zip(req['scripts'][1:], head['chunks']):
             d = got[s['seq']]['data']
-            if d['start'] != start or len(d['items']) != end - start or d['total'] != head['total'] or h64(dumps([d['pool'], d['items']])) != want:
+            if d['start'] != start or len(d['items']) != end - start or d['total'] != head['total']:
+                raise NotSure(f'{s["file"]}: 読んでいる途中で Figma が動いたか、戻りが欠けています。{phase} からやり直してください')
+            # 束の中身は1回の計算でそろう。高さだけが束の切れ目を決めたときと違うなら、止めずに、揺れとして残す
+            if h64(dumps([d['pool'], d['items']])) == want:
+                pass
+            elif loose_hash(d['pool'], d['items']) == loose:
+                shaky.append(f'{d["items"][0][2]}（{d["items"][0][0]}）から {end - start} 個の中')
+            else:
                 raise NotSure(f'{s["file"]}: 読んでいる途中で Figma が動いたか、戻りが欠けています。{phase} からやり直してください')
             chunks.append({'pool': d['pool'], 'items': d['items']})
         times = [g['at'] for g in got.values()]
@@ -330,7 +338,7 @@ class Work:
                           f'写しに書き換えが混ざった疑いがあるので、{phase} からやり直してください')
         self.write(f'{phase}.json', {'fileKey': self.conf.file_key, 'file': head['file'], 'plan': req['plan'], 'first': min(times).isoformat(),
                                      'last': max(times).isoformat(), 'total': head['total'], 'missing': head['missing'],
-                                     'outside': head['outside'], 'hash': h64(dumps(chunks)), 'chunks': chunks})
+                                     'outside': head['outside'], 'hash': h64(dumps(chunks)), 'chunks': chunks, 'shaky': shaky})
         print(f'{LABEL[phase]}を保存しました: {head["total"]} 個（fileKey {self.conf.file_key}・{local(min(times))}〜{local(max(times))}）')
         if phase == 'before':
             self.earlier(min(times))
@@ -347,6 +355,36 @@ def phase_mode(phase, mode):
 
 
 # ── 比べる ────────────────────────────────────────────────
+
+#: インスタンスの中の欄のうち、器が自分で付けた名前
+INSIDE = {'node': '名前か種類', 'box': '横の位置か幅', 'tall': '高さか縦の位置'}
+
+
+def loose_hash(pool, items):
+    """高さと縦の位置を外したハッシュ（guard_read.js の looseOf と同じ）。高さだけの違いを、ほかの変更と分けるためだけに使う。"""
+    out = []
+    for i, parent, name, kind, x, _, w, _, f in items:
+        fields = dict(pool[f])
+        if isinstance(fields.get('inside'), dict) and 'tall' in fields['inside']:
+            fields['inside'] = {k: v for k, v in fields['inside'].items() if k != 'tall'}
+        out.append([i, parent, name, kind, x, w, fields])
+    return h64(dumps(out))
+
+
+#: 高さが変わると一緒に変わる欄（tall は、インスタンスの中の子の高さと縦の位置）
+TALL = {'height', 'y', 'tall'}
+
+
+def only_height(old, new, changes):
+    """ID ごとの違いのうち、**高さの揺れかもしれない物**。Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある（2026-12-25）。
+
+    縦の位置だけの違いは、同じ親の中のどれか（親も入れる）の高さが変わっているときだけ。何の高さも変わらずに動いた物は、動かされた物。
+    """
+    tall = {i for i, c in changes.items() if {f for f, _ in c} & {'height', 'tall'}}
+    near = {old[i]['parent'] for i in tall} | tall
+    return {i for i, c in changes.items() if c and {f for f, _ in c} <= TALL
+            and (i in tall or old[i]['parent'] in near) and old[i]['parent'] == new[i]['parent']}
+
 
 def tree(doc):
     """{ID: 節点}。並びは、写したときの順。"""
@@ -417,7 +455,7 @@ def field_changes(old, new):
             out += listed or [(k, '上書きの一覧が変わった（長いのでハッシュで比べました）')]
         elif k == 'inside' and all(isinstance(x.get(k) or {}, dict) and '#' not in (x.get(k) or {}) for x in (a, b)):
             p, q = a.get(k) or {}, b.get(k) or {}
-            out += [(g, f'インスタンスの中の {g} が変わった') for g in sorted(set(p) | set(q)) if p.get(g) != q.get(g)]
+            out += [(g, f'インスタンスの中の {INSIDE.get(g, g)} が変わった') for g in sorted(set(p) | set(q)) if p.get(g) != q.get(g)]
         elif k == 'up':
             out.append((k, f'外側の枠（置き場所・表示・透け）: {short(a.get(k))} → {short(b.get(k))}'))
         else:
@@ -426,17 +464,19 @@ def field_changes(old, new):
 
 
 def compare(before, after, keep):
-    """(違反, 範囲の中の変化, 見ていない物)。keep は {ID: {name, allow}}。"""
+    """(違反, 範囲の中の変化, 見ていない物, 高さだけが違う守る物)。keep は {ID: {name, allow}}。"""
     old, new = tree(before), tree(after)
     pa, pb = under(old, keep), under(new, keep)
-    red, plain, unsure = [], [], []
+    red, plain, unsure, maybe = [], [], [], []
+    changes = {i: field_changes(n, new[i]) for i, n in old.items() if i in new}
+    shaky = only_height(old, new, changes)
     fresh = [i for i in new if i not in old]
 
     def label(n):
         return f'{n["name"]}（{n["type"]} {n["id"]}）'
 
     def put(owner, ident, kind, text, fields=()):
-        (red if owner else plain).append({'id': ident, 'owner': owner, 'kind': kind, 'text': text, 'fields': list(fields)})
+        ((maybe if ident in shaky else red) if owner else plain).append({'id': ident, 'owner': owner, 'kind': kind, 'text': text, 'fields': list(fields)})
 
     for i, n in old.items():
         owner = pa[i] or pb.get(i)      # 守る物の中へ、外から移した物も
@@ -455,13 +495,13 @@ def compare(before, after, keep):
             else:
                 put(owner, i, '削除', f'{label(n)} が消えました（削除か、範囲の外への移動）{inside}')
             continue
-        changed = field_changes(n, new[i])
+        changed = changes[i]
         allow = set(keep[owner]['allow']) if owner else set()
         for ok in (False, True):
             part = [c for c in changed if (c[0] in allow) == ok]
             if part:
                 put(None if ok else owner, i, '変更' if not (owner and not ok) else '上書き',
-                    f'{label(new[i])}{"（一覧の allow で許した欄）" if ok else ""}: ' + '／'.join(t for _, t in part), [f for f, _ in part])
+                    f'{label(new[i])}{"（一覧の allow で許した欄）" if ok else ""}{"（高さか縦の位置だけ。**揺れの可能性**）" if i in shaky else ""}: ' + '／'.join(t for _, t in part), [f for f, _ in part])
     for i in fresh:
         n = new[i]
         if n['parent'] in new and n['parent'] not in old:
@@ -475,7 +515,7 @@ def compare(before, after, keep):
                 unsure.append((own[i], side, label(n), bad))
             if m and m['unknown']:
                 unsure.append((None, side, label(n), [f'元の部品と比べられない上書き {m["unknown"]} 件']))
-    return red, plain, unsure
+    return red, plain, unsure, maybe
 
 
 def _inside(nodes, i, top):
@@ -511,17 +551,23 @@ def report(work):
         raise NotSure('後の写しが、前の写しより古い時刻です')
     plan = before['plan']
     keep = plan['keep']
-    red, plain, unsure = compare(before, after, keep)
+    red, plain, unsure, maybe = compare(before, after, keep)
     old, new = tree(before), tree(after)
-    work.write('diff.json', {'keep': red, 'scope': plain, 'unread': unsure})
+    work.write('diff.json', {'keep': red, 'maybe': maybe, 'scope': plain, 'unread': unsure})
     print(f'「{work.name}」（fileKey {after["fileKey"]}）: 前 {before["total"]} 個（{local(when(before["first"]))}）→ 後 {after["total"]} 個（{local(when(after["first"]))}）')
     between = work.others(when(before['last']), when(after['first']))
     print(f'  前と後の間に、この機体の会話から Figma を書き換えたかもしれない呼び出し: {len(between)} 回')
     work.earlier(when(before['first']))
     stop = []
-    if not between and not red and not plain and [x[2:] for x in before['outside']] == [x[2:] for x in after['outside']]:
+    if not between and not red and not plain and not maybe and [x[2:] for x in before['outside']] == [x[2:] for x in after['outside']]:
         stop.append('**比べる書き換えがありません。**前の写しと後の写しの間に、書き換えの跡も、変わった所も1つもありません。'
                     '前の写しを、書き換えたあとに取った疑いがあります。前の状態とは比べられていません')
+    if maybe:
+        stop.append(f'守る物の高さか縦の位置だけが違います（{len(maybe)} 件・**揺れの可能性**）。Figma は同じ画面の高さを読むたびに少し違う値で返すことがあり、'
+                    '書き換えたのとは区別できません。after --redo で取り直してください。前の写しと同じ値が出れば揺れ、何度取り直しても同じ違いなら書き換えです')
+    for side, doc in (('前', before), ('後', after)):
+        if doc.get('shaky'):
+            print(f'  {side}の写しを取る間に、高さが読むたびに違う値で返りました（**揺れの可能性**）: ' + '・'.join(doc['shaky'][:5]) + (f' ほか {len(doc["shaky"]) - 5} 件' if len(doc['shaky']) > 5 else ''))
     # 守る物
     if not keep:
         stop.append('守る物の指定がありません（--keep か、設定の figmaProtected の一覧）。「守る範囲は不変か」は言えません')
@@ -561,18 +607,18 @@ def report(work):
     # 範囲の外
     if not plan['outside']:
         print('  範囲の外は見ていません（--skip-outside）')
-    for (pid, name, n, h), (_, _, n2, h2) in zip(before['outside'], [*after['outside'], *[(0, 0, None, None)] * len(before['outside'])]):
+    for (pid, name, n, h, *loose), (_, _, n2, h2, *loose2) in zip(before['outside'], [*after['outside'], *[(0, 0, None, None)] * len(before['outside'])]):
         if n2 is None:
             print(f'  範囲の外（ページ「{name}」）: 後の写しにありません')
         else:
-            print(f'  範囲の外（ページ「{name}」・名前と位置と大きさだけ）: ' + ('変わっていません' if (n, h) == (n2, h2) else f'**変わっています**（{n} 個 → {n2} 個。どれかは分かりません）'))
+            print(f'  範囲の外（ページ「{name}」・名前と位置と大きさだけ）: ' + ('変わっていません' if (n, h) == (n2, h2) else f'{"高さか縦の位置だけが違います（**揺れの可能性**。" if loose and loose == loose2 else "**変わっています**（"}{n} 個 → {n2} 個。どれかは分かりません）'))
     print('  見ていない所: 変数とスタイルの中身・プラグインが保存した値・別のページ・インスタンスの中のどの節点か')
     # 結論
     print(f'守る物: {len(keep)} 件（中まで入れて 前 {len(owned[0][1])} 個 → 後 {len(owned[1][1])} 個）')
     for i, k in keep.items():
-        mine = [r for r in red if r['owner'] == i]
-        print(f'  - {k["name"]}（{i}）: ' + (f'**変わっています（{len(mine)} 件）**' if mine else '違いは見つかりません'))
-        lines(mine, '    ')
+        mine, tall = ([r for r in x if r['owner'] == i] for x in (red, maybe))
+        print(f'  - {k["name"]}（{i}）: ' + (f'**変わっています（{len(mine)} 件）**' if mine else f'高さか縦の位置だけが違います（{len(tall)} 件・**揺れの可能性**）' if tall else '違いは見つかりません'))
+        lines([*mine, *tall], '    ')
     for s in stop:
         print(f'**確かめられていない**: {s}', file=sys.stderr)
     if red:
@@ -747,7 +793,7 @@ class FakeFigma:
             return {**base, 'start': req['start'], 'pool': pool, 'items': items}
         cuts = [(a, min(a + self.size, len(order))) for a in range(0, len(order), self.size)]
         return {**base, 'missing': [i for i in req['ids'] if i not in self.nodes], 'outside': self.outside if req['outside'] else [],
-                'chunks': [[a, b, h64(dumps(list(pack(a, b))))] for a, b in cuts]}
+                'chunks': [[a, b, h64(dumps(list(pack(a, b)))), loose_hash(*pack(a, b))] for a, b in cuts]}
 
 
 READING = [

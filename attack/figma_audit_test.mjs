@@ -88,7 +88,7 @@ function pluginOf(rest) {
   };
   const doc = { name: 'Document', type: 'DOCUMENT' };   // use_figma では、どのファイルでもこの名前で返る
   doc.children = rest.document.children.map(p => make(p, doc));
-  return { root: doc, nodes, seen, kidsOf, getNodeByIdAsync: async id => nodes.get(id) || null, getStyleByIdAsync: async id => rest.styles[id] || null,
+  return { root: doc, nodes, seen, kidsOf, turn: 0, getNodeByIdAsync: async id => nodes.get(id) || null, getStyleByIdAsync: async id => rest.styles[id] || null,
     variables: { getVariableByIdAsync: async id => ({ name: id, remote: id === LIB }) } };
 }
 function bench(conf = {}) {
@@ -110,6 +110,7 @@ function bench(conf = {}) {
       played.add(code);
       assert.ok(code.length < 50000, `use_figma の上限を超えた: ${code.length}`);
       figma.seen.ids.clear();
+      figma.turn++;      // 高さの揺れの見本: 1本のスクリプトの中では同じ値、次の1本では別の値
       const back = await new AsyncFunction('figma', code)(figma), at = new Date().toISOString(), id = 'toolu_' + played.size;
       figma.seen.max = Math.max(figma.seen.max, figma.seen.ids.size);
       assert.ok(Buffer.byteLength(back) <= 18000, `戻りが大きすぎる: ${Buffer.byteLength(back)}`);
@@ -120,9 +121,9 @@ function bench(conf = {}) {
     }
   };
   const full = async (...more) => {
-    let r = cli('start', ...more);
-    for (let i = 0; i < 60 && r.out.includes('渡し終わったら'); i++) { await play(); r = cli('next'); }
-    return r;
+    let r = cli('start', ...more), all = r.out;
+    for (let i = 0; i < 60 && r.out.includes('渡し終わったら'); i++) { await play(); r = cli('next'); all += r.out; }
+    return { ...r, all };
   };
   return { dir, figma, cli, play, full, put, played, result: () => JSON.parse(readFileSync(join(dir, 'figma-audit-result.json'), 'utf8')), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -190,6 +191,9 @@ test('17万層を超えるページでも、1段目と表記の段が落ちず�
     b.figma.kidsOf(page, list);
     const r = await b.full(), d = b.result();
     assert.match(r.out, /対象: fileKey KEY/);
+    // 続きの分も、見込みの合計に入れて言う
+    const guess = r.all.match(/あと (\d+) 本です.*\*\*およそ (\d+) 本\*\*足されて、合計はおよそ (\d+) 本/);
+    assert.ok(guess && +guess[2] >= 30 && +guess[3] === +guess[1] + +guess[2], r.all);
     const nodes = d.targets[0].nodes;
     assert.ok(nodes > 180000, `層の数 ${nodes}`);
     assert.equal(d.counts['変数の無い色'][0], 1 + 40 + 160);
@@ -312,5 +316,88 @@ test('読み上げ名の重なりと揃い、外部の参照の出どころ、�
     assert.ok(!('変数の無い色' in d.counts) && !('変数の無い角丸' in d.counts) && d.unseen['意図した直値の印がある値'] === 2);
     assert.match(r.out, /部品: 4 種・5 か所。外部のライブラリ: 共通ライブラリ 1 種 1 か所/);
     assert.match(r.out, /状態の列（設定に stateColumns がありません）/);
+  } finally { b.done(); }
+});
+
+/** 大きい画面を足し、そのうち4枚の高さを、スクリプト1本ごとに行き来させる（本物の Figma で起きた形） */
+function shaky(b, units = 200, wobble = true) {
+  const { figma } = b, page = figma.root.children[0], pairs = [[4480, 4470], [4504, 4494], [7631, 7534], [4715, 4664]];
+  const node = (id, type, name, parent, box, more = {}) => {
+    const o = { id, name, type, parent, children: [], fills: [], strokes: [], layoutMode: 'NONE', boundVariables: {}, absoluteBoundingBox: box, getSharedPluginData: () => '', ...more };
+    figma.nodes.set(id, o);
+    return o;
+  };
+  const tall = (o, [a, c]) => { if (!wobble) return; const box = o.absoluteBoundingBox; Object.defineProperty(o, 'absoluteBoundingBox', { get: () => ({ ...box, height: figma.turn % 2 ? c : a }) }); };
+  // 揺れの大きいほうの値でだけ、8:7 と重なる画面
+  page.children.push(node('89:1', 'FRAME', '下の画面', page, { x: 20000 + 7 * 500, y: 9000 + 4475, width: 400, height: 10 }));
+  for (let i = 0; i < units; i++) {
+    const at = 20000 + i * 500, big = i % 50 === 7, h = big ? pairs[(i - 7) / 50 % 4][0] : 4000;
+    const u = node(`8:${i}`, 'FRAME', `長い名前の画面 ${i}`, page, { x: at, y: 9000, width: 400, height: h });
+    // 中の1枚は 4475 まで伸びる。揺れのどちらの値かで、はみ出しの数が変わる
+    u.children.push(node(`88:${i}`, 'RECTANGLE', '中身', u, { x: at, y: 9000, width: 400, height: big ? h - 5 : 100 }, { fills: [solid(`V:${i}:${'変数'.repeat(12)}`)] }));
+    if (big) tall(u, pairs[(i - 7) / 50 % 4]);
+    page.children.push(u);
+  }
+}
+test('高さが読むたびに行き来しても、大きいページを最後まで読み、揺れた画面を名指しする', async () => {
+  const b = bench(), calm = bench();
+  try {
+    shaky(b);
+    shaky(calm, 200, false);
+    const r = await b.full();
+    await calm.full();
+    assert.ok(!r.out.includes('Figma が動きました') && r.out.includes('止める物'), r.out);
+    const parts = JSON.parse(readFileSync(join(b.dir, 'state', 'request.json'), 'utf8')).scripts;
+    for (const mode of ['outline', 'units']) assert.ok(parts.filter(s => s.mode === mode && s.part).length, `${mode} の戻りが分かれていない（見本が弱い）`);
+    const d = b.result(), c = calm.result(), kind = '子が枠からはみ出している（縦）';
+    // 寸法に関わらない分は、揺れの無い Figma と同じ。中身が抜けない
+    const rest = x => { const { wobble, counts, where, how, readAt, ...o } = x; const { [kind]: a, ...cs } = counts, { [kind]: e, ...ws } = where; return { ...o, cs, ws }; };
+    assert.deepEqual(rest(d), rest(c));
+    assert.deepEqual(d.wobble.heights.map(x => [x[0], x[2]]), [['8:7', [4470, 4480]], ['8:57', [4494, 4504]], ['8:107', [7534, 7631]], ['8:157', [4664, 4715]]]);
+    assert.deepEqual(d.wobble.counts, [kind]);
+    assert.equal(d.counts['画面どうしの重なり'][0], 2);
+    assert.deepEqual(c.wobble, { heights: [], counts: [] });
+    // 1つの項目の数と場所は、同じ1回の計算の物
+    if (d.counts[kind]) assert.equal(d.counts[kind][0], d.where[kind].length);
+    assert.match(r.out, /高さが読むたびに違う画面: 4 件（\*\*揺れの可能性\*\*/);
+    assert.match(r.out, /長い名前の画面 7（8:7）: 4,?470 \/ 4,?480/);
+    assert.ok(!/揺れの可能性\*\*/.test(calm.cli('check').out));
+  } finally { b.done(); calm.done(); }
+});
+test('揺れていても、層・文字・変数が途中で変わったら止める', async () => {
+  const changes = {
+    層: f => { const u = f.nodes.get('8:3'); u.children.push({ ...f.nodes.get('88:3'), id: '88:3x', parent: u }); },
+    変数: f => { f.nodes.get('88:3').fills = [solid('V:別の変数')]; },
+    文字: f => { f.nodes.get('1:27').characters = 'Label'; },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const b = bench();
+    try {
+      shaky(b);
+      let r = b.cli('start'), hit = false;
+      for (let i = 0; i < 60 && r.out.includes('渡し終わったら'); i++) {
+        const now = JSON.parse(readFileSync(join(b.dir, 'state', 'request.json'), 'utf8')).scripts;
+        if (!hit && now.some(s => s.mode === "units" && s.part)) { change(b.figma); hit = true; }
+        await b.play();
+        r = b.cli('next');
+      }
+      assert.ok(hit && r.rc === 2 && /読んでいる途中で Figma が動きました/.test(r.out), `${name}\n${r.out}`);
+    } finally { b.done(); }
+  }
+});
+test('高さで決まる分が1回の戻りに入りきらなくても、項目ごとにそろえて全部届く', async () => {
+  const b = bench();
+  try {
+    shaky(b, 1300, false);
+    for (let i = 0; i < 1300; i++) {
+      const u = b.figma.nodes.get(`8:${i}`), k = b.figma.nodes.get(`88:${i}`);
+      u.absoluteBoundingBox = { ...u.absoluteBoundingBox, height: 4000 + i + 0.123456789 };
+      u.name = `${i} ` + '長い名前'.repeat(60);
+      k.absoluteBoundingBox = { ...k.absoluteBoundingBox, x: k.absoluteBoundingBox.x + 9, height: 9000 };      // 横と縦の両方にはみ出す
+    }
+    const r = await b.full(), d = b.result(), parts = JSON.parse(readFileSync(join(b.dir, 'state', 'request.json'), 'utf8')).scripts;
+    for (const mode of ['outline', 'units']) assert.ok(parts.some(s => s.mode === mode && s.part && s.part.keys), `${mode}: 項目ごとの続きが出ていない（見本が弱い）`);
+    for (const k of ['横', '縦']) assert.deepEqual([d.counts[`子が枠からはみ出している（${k}）`][0], d.where[`子が枠からはみ出している（${k}）`].length], [1300, 40], r.out);
+    assert.deepEqual(d.wobble, { heights: [], counts: [] });
   } finally { b.done(); }
 });

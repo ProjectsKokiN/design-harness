@@ -36,6 +36,12 @@ use_figma の呼び出しと戻りは、Claude Code が会話の記録（`~/.cla
 **見ていない所**: 器は、深すぎる子・引けない上書きを行にせず「読めなかったもの」に残します。インスタンスの中にも降りません。
 そこだけが変わっても一致と出るので、**件数を必ず結果に書きます**（あるだけでは落としません。どの案件にもあるため）。
 
+## 高さが読むたびに違うとき
+
+Figma は、同じ画面の高さを読むたびに少し違う値で返すことがあります（2026-12-25 に実測）。高さか縦の位置だけが写しと違う画面は、
+`next` が3回まで読み直します。**最後の読み取りが写しと同じになったら**「変わっていない」と見なし、揺れの可能性として名指しします。
+写しの値が出なければ、いままでどおり違い（1）です。高さのほかも違う画面は、読み直さずに違いと言います。
+
 ## 写しの中で回すとき（`verify.sh at`・`snapshot`）
 
 依頼は作業ツリーごとに .git の中に置くので、写しの中にはありません。写しを作った `verify_copy.py` が教える元の作業ツリーの
@@ -128,6 +134,13 @@ def read_json(path):
 
 # ── 案件の設定と、保存してある書き出し ─────────────────────────────
 
+def loosen(row):
+    """行から、高さと縦の位置を外した形（direct_read.js の loosen と同じ）。**高さだけの違いを、ほかの変更と分けて言うためだけに使う。**"""
+    row = re.sub(r'^([0-9]+\|[\s\S]*?\|[A-Z_]+\|[-0-9.a-z]+\|)[-0-9.a-z]+\|([-0-9.a-z]+)\|[-0-9.a-z]+(?=\||\Z)', r'\1~|\2|~', row, count=1)
+    row = re.sub(r'\|override=([0-9.]+)x[0-9.]+->([0-9.]+)x[0-9.]+(?=\||\Z)', lambda m: '' if m[1] == m[2] else f'|override={m[1]}->{m[2]}', row, count=1)
+    return re.sub(r'\|at=([-0-9., ]+)(?=\||\Z)', lambda m: '|at=' + re.sub(r',[-0-9.]+', ',~', m[1]), row, count=1)
+
+
 class Unit:
     """比べる1つ（画面か、部品の変異）。"""
 
@@ -138,6 +151,10 @@ class Unit:
     @functools.cached_property
     def hash(self):
         return h64('\n'.join([self.section, self.name, *self.rows]))
+
+    @functools.cached_property
+    def loose(self):
+        return h64('\n'.join([self.section, self.name, *map(loosen, self.rows)]))
 
     @functools.cached_property
     def ids_hash(self):
@@ -401,17 +418,17 @@ class Request:
     def of(self, mode):
         return [s for s in self.data['scripts'] if s['mode'] == mode]
 
-    def add_digests(self, case, ids):
+    def add_digests(self, case, ids, **more):
         batch, rows = [], 0
         for i in ids:
             n = len(case.units[i].rows) if i in case.units else 100
             if batch and (len(batch) >= UNITS_PER_CALL or rows + n > self.data['rowsPerCall']):
-                self.add(case, 'digest', ids=batch)
+                self.add(case, 'digest', ids=batch, **more)
                 batch, rows = [], 0
             batch.append(i)
             rows += n
         if batch:
-            self.add(case, 'digest', ids=batch)
+            self.add(case, 'digest', ids=batch, **more)
 
 
 def code_sha(code):
@@ -559,15 +576,20 @@ class Reading:
         return items, None
 
     def digests(self):
+        """画面ごとの [行の数, 行のハッシュ, ID のハッシュ, 読めなかった数, 高さを外したハッシュ]。読み直した物は、いちばん新しい値。"""
+        return {i: v[-1] for i, v in self.history().items()}
+
+    def history(self):
+        """{ID: 読んだ値の全部（古い順）}"""
         out = {}
         for s in self.req.of('digest'):
             units = {u[0]: u[1:] for u in self.data(s)['units']}
             if set(units) != set(s['args']['ids']):
                 raise NotSure(f'{s["file"]}: 頼んだ画面が全部は返っていません')
             for k, v in units.items():
-                if v[0] is not None and (len(v) != 4 or not v[0]):
+                if v[0] is not None and (len(v) != 5 or not v[0]):
                     raise NotSure(f'{s["file"]}: {k} の行が空です')
-                out[k] = v
+                out.setdefault(k, []).append(v)
         return out
 
     def ghosts(self):
@@ -593,6 +615,15 @@ class Reading:
         return first
 
 
+#: 高さだけが違う画面を、続けて読み直す回数。値が行き来しているなら、3回のうちに写しの値がほぼ必ず出る
+REREADS = 3
+
+
+def only_height(unit, v):
+    """写しとの違いが、高さと縦の位置だけか。"""
+    return v[0] is not None and v[1] != unit.hash and v[4] == unit.loose and unit.ids_hash in (None, v[2])
+
+
 def evaluate(case, req, roots=None):
     """(違い, 見ていない物, 報告に使う値)。足りなければ NotSure。"""
     r = Reading(case, req, roots)
@@ -600,7 +631,8 @@ def evaluate(case, req, roots=None):
     items, rest = r.inventory()
     if rest is not None:
         raise NotSure('一覧の続きがあります。figma_direct.py next で続きのスクリプトを出してください')
-    now_units = r.digests()
+    history = r.history()
+    now_units = {i: v[-1] for i, v in history.items()}
     lost = [i for i in case.units if i not in now_units]
     if lost:
         raise NotSure(f'依頼のあとに書き出しの画面が増えています（{len(lost)} 件）。start からやり直してください')
@@ -626,7 +658,7 @@ def evaluate(case, req, roots=None):
                 if len(x) > 4 and x[4] in case.duplicates:
                     continue      # 同名のうち、正でないと宣言した物
                 diff[cid] = f'Figma にしか無い部品: {x[2]}{"/" + x[3] if x[3] else ""}（{cid}）'
-    changed = []
+    changed, shaky = [], []
     for i, u in case.units.items():
         inside = i in (frames if u.kind == 'frame' else parts)
         what = '画面' if u.kind == 'frame' else '部品'
@@ -634,6 +666,14 @@ def evaluate(case, req, roots=None):
             diff[i] = f'{what}が Figma から消えています: {u.label}（{i}）。推測で直さず、置き換え先を確かめてください'
         elif not inside:
             diff[i] = f'{what}が、読んでよいページの画面の置き場から外れています: {u.label}（{i}）'
+        elif only_height(u, now_units[i]):
+            changed.append(i)
+            shaky.append(i)
+            values = len({v[1] for v in history[i]})
+            diff[i] = (f'**{what}の高さか縦の位置だけが違います: {u.label}（{i}）**。'
+                       + (f'{len(history[i])} 回読んで {values} 通りの値が返りました。**揺れの可能性**があります（写しと同じ値は、最後の読み取りでは出ていません）' if values > 1 else
+                          f'{len(history[i])} 回読んで、どれも同じ値でした。**変わった可能性が高い**です' if len(history[i]) > REREADS else
+                          'Figma は同じ画面の高さを読むたびに少し違う値で返すことがあり、**揺れの可能性**と、変わったのとを区別できません。figma_direct.py next で読み直してください'))
         elif now_units[i][1] != u.hash:
             changed.append(i)
             diff[i] = f'**{what}が変わっています: {u.label}（{i}）**（行の数 {len(u.rows)} → {now_units[i][0]}）'
@@ -653,7 +693,8 @@ def evaluate(case, req, roots=None):
     unseen = list(case.unseen)
     if not case.units:
         unseen.append('比べる画面も部品もありません（0 件）')
-    info = {'first': first, 'last': max(r.used), 'changed': changed, 'new': new, 'placed': placed, 'frames': frames,
+    info = {'first': first, 'last': max(r.used), 'changed': changed, 'shaky': shaky, 'new': new,
+            'shook': [i for i in case.units if i not in diff and len({v[1] for v in history[i]}) > 1], 'placed': placed, 'frames': frames,
             'unread': sum(v[3] for v in now_units.values() if v[0] is not None), 'inside': case.inside(), 'notes': r.notes, 'reading': r, 'no_ids': sum(u.ids is None for u in case.units.values()),
             'counts': {k: sum(u.kind == k for u in case.units.values()) for k in ('frame', 'component')},
             'excluded': [i for i in case.excluded if i in frames]}
@@ -681,6 +722,8 @@ def report(case, req, folder, roots=None):
             print(f'    {v["name"] or "（引けません）"}（{v["id"]}・例 {v["from"]}）')
     if info['no_ids']:
         print(f'  {info["no_ids"]} 件は、写しにノードの ID の一覧が無いので、行だけを比べました')
+    for i in info['shook']:
+        print(f'  **揺れの可能性**: {case.units[i].label}（{i}）は、読むたびに違う値が返りました。最後の読み取りが写しと同じなので、変わっていないと見なしました')
     if info['excluded']:
         print(f'  framesExcluded で外した枠: {len(info["excluded"])} 件')
     if case.styles is None:
@@ -777,7 +820,49 @@ def advance(case, req, roots):
             req.add(case, 'rows', ids=list(want), want=want, round=round_of(req))
         req.save()
         return bool(plans)
+    if req.data['fetch']:
+        again = wobbled(req, r)
+        for (of, fid), (s, _) in again.items():
+            if s['args'].get('tries', 0) >= RETRIES:
+                raise NotSure(wobble_text(again))
+            req.add(case, 'rows', ids=[fid], want={fid: s['args']['want'][fid]}, round=round_of(req), of=of, tries=s['args'].get('tries', 0) + 1)
+        req.save()
+        return bool(again)
+    # 高さだけが違う画面は、揺れかどうかを見るために読み直す（取り直したあとは、数え直す）
+    since, now_units = len(req.of('manifest')), r.digests()
+    shaky = [i for i, u in case.units.items() if i in now_units and only_height(u, now_units[i])]
+    done = max([s['args']['again'] for s in req.of('digest') if s['args'].get('since') == since], default=0)
+    if shaky and done < REREADS:
+        print(f'高さか縦の位置だけが違う画面が {len(shaky)} 件あります。読むたびに値が変わる**揺れの可能性**があるので、読み直します（{done + 1}／{REREADS} 回目）')
+        req.add_digests(case, shaky, again=done + 1, since=since)
+        req.save()
+        return True
     return False
+
+
+#: 取り直しの途中で高さが揺れたとき、同じ行を読み直す回数
+RETRIES = 6
+
+
+def newest(req, r):
+    """取り直した行の断片 {(初めのスクリプトの番号, 画面): (スクリプト, 中身)}。読み直した物は、新しいほう。"""
+    out = {}
+    for s in req.of('rows'):
+        if s['args'].get('round') == round_of(req):
+            for fid, d in r.data(s)['frames'].items():
+                out[(s['args'].get('of', s['seq']), fid)] = (s, d)
+    return out
+
+
+def wobbled(req, r):
+    """行のハッシュの一覧（manifest）と、高さだけが違うときに読んだ断片。**そのままつなぐと、別々の高さが混ざる。**"""
+    got = manifests(req, r)
+    return {k: x for k, x in newest(req, r).items() if x[1] and got[k[1]][1] and x[1]['frameHash'] != got[k[1]][1]['frameHash'] and x[1]['loose'] == got[k[1]][1]['loose']}
+
+
+def wobble_text(again):
+    return (f'{"、".join(sorted({fid for _, fid in again}))}: 高さが読むたびに違う値で返るので、1つの版にそろえられません（**揺れの可能性**）。'
+            'fetch からやり直してください')
 
 
 def round_of(req):
@@ -788,8 +873,10 @@ def rebuilt(case, req, r):
     """取り直した画面。行・ID・全体のハッシュを全部照合してから返す。"""
     out, again = {}, []
     now_units = r.digests()
-    scripts = [s for s in req.of('rows') if s['args'].get('round') == round_of(req)]
-    chunks = [r.data(s)['frames'] for s in scripts]
+    if wobbled(req, r):
+        raise NotSure(wobble_text(wobbled(req, r)) if any(s['args'].get('tries', 0) >= RETRIES for s, _ in wobbled(req, r).values()) else
+                      '高さが揺れた行の読み直しが残っています。next で続きを出してください')
+    chunks = [{fid: d} for (_, fid), (_, d) in newest(req, r).items()]
     got = manifests(req, r)
     if set(got) != set(req.data['fetch']):
         raise NotSure('取り直す画面の読み取りがそろっていません')
@@ -814,7 +901,7 @@ def rebuilt(case, req, r):
             continue
         f = doc['frames'][fid]
         u = Unit('frame', f['name'], f['section'], f['rows'], f['ids'])
-        if now_units[fid][1:3] != [u.hash, u.ids_hash]:
+        if now_units[fid][1:3] != [u.hash, u.ids_hash] and not only_height(u, now_units[fid]):      # 高さだけなら、揺れの別の値
             raise NotSure(f'{fid}: 読み取りの途中で Figma が動きました。start からやり直してください')
         out[fid] = (f, doc['$meta']['読めなかったもの'])
     return out, again
@@ -1026,17 +1113,18 @@ class FakeFigma:
         us = {i: live.get(i) for i in req['ids']}
         if req['mode'] == 'digest':
             return {**base, 'ghosts': {'total': len(self.ghosts), 'first': [{k: v for k, v in g.items() if k != 'values'} for g in self.ghosts[:10]]},
-                    'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4])), self.unread] if u else [i, None] for i, u in us.items()]}
+                    'units': [[i, len(u[3]), h64('\n'.join([u[2], u[1], *u[3]])), h64(dumps(u[4])), self.unread,
+                               h64('\n'.join([u[2], u[1], *map(loosen, u[3])]))] if u else [i, None] for i, u in us.items()]}
         frames = {}
         for i, u in us.items():
             fh, unread = frame_hash(dumps([u[2], u[1], u[3]])), [{'instance': i, 'why': '見本'}]
             if req['mode'] == 'manifest':
-                frames[i] = {'name': u[1], 'section': u[2], 'total': len(u[3]), 'hashes': [frame_hash(x) for x in u[3]], 'frameHash': fh,
+                frames[i] = {'name': u[1], 'section': u[2], 'total': len(u[3]), 'hashes': [frame_hash(x) for x in u[3]], 'frameHash': fh, 'loose': h64('\n'.join([u[2], u[1], *map(loosen, u[3])])),
                              'idsHash': frame_hash(dumps(u[4])), 'bytes': [len(dumps([a, b]).encode()) for a, b in zip(u[3], u[4])],
                              'unread': [40], 'unreadHash': frame_hash(dumps(unread))}
             else:
                 w = req['want'][i]
-                frames[i] = {'frameHash': fh, 'rows': {str(k): u[3][k] for k in w['rows']}, 'ids': {str(k): u[4][k] for k in w['rows']},
+                frames[i] = {'frameHash': fh, 'loose': h64('\n'.join([u[2], u[1], *map(loosen, u[3])])), 'rows': {str(k): u[3][k] for k in w['rows']}, 'ids': {str(k): u[4][k] for k in w['rows']},
                              'unreadStart': w['unread'][0], 'unread': unread[slice(*w['unread'])], 'unreadHash': frame_hash(dumps(unread))}
         return {**base, 'frames': frames, **({'ghosts': self.ghosts} if req['mode'] == 'manifest' else {})}
 
