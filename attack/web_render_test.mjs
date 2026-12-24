@@ -2,6 +2,7 @@
 // 壊し方ごとに、その種類の違反で落ちることを見る。
 // 正常なページには line-clamp で切った本文を置く（切られて描画されない行を「隠れている」と数えない・#189）。
 // 正常なページには、本文の上に重なる PREVIEW の帯（下書きだけに出る）を置き、ignore で外す（#192）。
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -208,6 +209,7 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
       for (const r of checked) assert.deepEqual(r.passed, {...(browser === 'chromium' ? {'行の高さによる縦のはみ出し': 1} : {}), '何も塗っていない物の下': 2, '押せない薄い飾りの下': 1, 'スクロール枠の外': 1, 'hover・focus で出る物': 3}, say);
       // 件数だけでなく、名前も出る
       for (const r of checked) for (const [k, n] of Object.entries(r.passed)) assert.ok(r.passedNames[k].length >= 1 && r.passedNames[k].length <= n, say);
+      for (const r of checked) assert.ok(r.passedNames['押せない薄い飾りの下'].join() === '#under-fade（i.cover 濃さ 20%）' && r.passedNames['hover・focus で出る物'].includes('#tip（hover）') && r.passedNames['hover・focus で出る物'].includes('#skip（focus）'), say);
     });
   });
 });
@@ -306,6 +308,132 @@ test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を
       for (const name of Object.keys(all)) assert.equal(rows.some(r => r.name === name && r.check === 'unseen'), name in lost, `${browser} ${name} ${JSON.stringify(rows.filter(r => r.name === name))}`);
     });
   });
+});
+
+// 許す型ごとの表（#233）。`stop` は main（許しを入れる前）で止まり、いまも止まる欠陥。`why` は main で止まり、いまは通る「意図した作り」の説明。
+// `more` は main では通っていて、いまは止まる物。**説明の無い差は1件も許さない**。
+// 前の版と比べるとき: HARNESS_BASE_RENDER=<前の版の engine/web_render_check.mjs> node --test --test-name-pattern "許す型" attack/web_render_test.mjs
+const ALLOWED = (() => {
+  const box = (more, text = '下になる文字の列です', css = '') => `<div class="box" style="width:300px;height:40px;${css}"><p id="t" style="white-space:nowrap;display:inline-block">${text}</p>${more}</div>`;
+  const link = (css, inside = '') => box(`<a class="cover" id="v" href="#x" style="${css}">${inside}</a>`), pseudo = css => `<style>#v::after{content:"";position:absolute;${css}}</style>` + link('');
+  const list = (css, inside = '<p id="t">一覧の一行目の文</p>' + '<p>続きの行の文</p>'.repeat(3)) => `<p>見出し</p><p>見出し</p><div style="overflow-y:auto;${css}">${inside}</div>`;
+  const veil = (n, a, css = 'pointer-events:none;') => box(`<i class="cover" style="${css}background:rgba(255,255,255,${a})"></i>`.repeat(n)), off = 'position:absolute;left:0;top:0;pointer-events:none;';
+  const x = '.x{opacity:0}', low = (css, text = '長い文章が三行に折り返して自分の行どうしが重なる文章です') => `<p id="t" style="width:160px;${css}">${text}</p>`;
+  return {
+    '何も塗っていない物の下': {
+      stop: {
+        '白い箱': link('background:#fff'), 'グラデーション': link('background:linear-gradient(#fff,#eee)'), '後ろをぼかす箱': link('backdrop-filter:blur(8px)'), '画像': box('<img class="cover" alt="" style="width:300px;height:40px" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22/%3E">'),
+        '端だけを塗る疑似要素': pseudo('left:0;top:0;width:50px;height:40px;background:#fff'), '右の端だけの疑似要素': pseudo('left:110px;top:0;width:50px;height:40px;background:#fff'), '疑似要素の5pxの線': pseudo('left:0;top:10px;width:200px;border-top:5px solid #000'),
+        '端だけを塗る中の要素': link('', '<b style="position:absolute;left:0;top:0;width:50px;height:40px;background:#fff"></b>'), '左の太い枠線': link('border-left:40px solid #333'), '右の太い枠線': box('<a class="cover" href="#x" style="width:120px;border-right:30px solid #333"></a>'),
+        '左の6pxの枠線': link('border-left:6px solid #333'), '右の6pxの枠線': box('<a class="cover" href="#x" style="width:120px;box-sizing:border-box;border-right:6px solid #333"></a>'),
+        '箱の外に引いた線': box('<a class="cover" href="#x" style="left:50px;top:0;width:60px;right:auto;outline:40px solid #000"></a>'), '箇条書きの印': box('<ul style="position:absolute;left:60px;top:0;margin:0;padding:0;width:200px;height:40px"><li style="height:24px"></li></ul>'),
+        '字の入った欄': box('<input class="cover" value="入力済みの長い文字です" style="background:none;border:0;padding:0;font:inherit;height:24px;width:300px">'), '薄い押せる幕': link('background:rgba(255,255,255,.3)'),
+      },
+      why: {
+        '透明なリンク': [link(''), 'カードの全体を押せるようにした透明なリンク。字はそのまま読める'], '透明な入力欄': [box('<input class="cover" style="opacity:0;width:300px">'), '見た目を自作した欄に重ねた、透明な本物の欄'],
+        '細い枠のあるリンク': [link('border:2px solid #333'), '枠線は字にかからない。中は透明'], '字の外の印': [pseudo('left:260px;top:8px;width:16px;height:16px;background:#000'), '印は字の右の空いた所にある'],
+        '選んだ印の線': [link('outline:2px solid #000;outline-offset:2px'), '選んだ物を囲む細い線。字にかからない'],
+      },
+    },
+    '押せない札と飾り': {
+      stop: {
+        '薄い字がほかの字に重なる': box(`<p style="${off}color:rgba(0,0,0,.49)">上に乗る文字の列です</p>`),
+        '押せない札が白い箱の下': box('<div class="cover" style="background:#fff"></div>').replace('id="t" style="', 'id="t" style="pointer-events:none;'), '押せない札に字が重なる': box('<p style="position:absolute;left:0;top:0">上に乗る文字の列です</p>').replace('id="t" style="', 'id="t" style="pointer-events:none;'),
+      },
+      why: {'箱の上の押せない札': [box('<div class="cover" style="background:#eee"></div>').replace('id="t" style="', 'id="t" style="pointer-events:none;position:relative;z-index:2;'), '札は箱の上に描かれている。当たり判定だけが下の箱に当たる']},
+      more: {'押せない濃い幕': veil(1, .5), '薄い幕が4枚': veil(4, .49), '薄い幕が2枚': veil(2, .3), '薄い幕の端だけが濃い': `<style>#v::after{content:"";position:absolute;left:0;top:0;width:50px;height:40px;background:#fff}</style>` + box('<i id="v" class="cover" style="pointer-events:none;background:rgba(255,255,255,.2)"></i>'), '薄い疑似要素の字': `<style>#v::after{content:"売り切れました売り切れ";opacity:.4}</style>` + box('<b id="v" class="cover" style="pointer-events:none"></b>')},
+      fine: {'薄い幕が1枚': veil(1, .49), 'ごく薄い幕が3枚': veil(3, .1)},
+    },
+    'スクロール枠の外': {
+      stop: {
+        '高さ0の枠': `<div style="display:flex;flex-direction:column;height:120px">${list('flex:1 1 0;min-height:0')}<p style="flex:none;height:72px;position:relative">合計の表示</p></div>`, '高さ6pxの枠': list('height:6px') + '<p>下の文</p>',
+        '枠より上へ出た字': list('height:48px', '<p id="t" style="margin-top:-24px">一覧の一行目の文</p>' + '<p>続き</p>'.repeat(4)), '中央そろえの高い窓': `<p>見出し</p>` + list('height:60px;display:flex;align-items:center', `<div style="flex:none"><p id="t">窓の題</p>${'<p>本文</p>'.repeat(5)}</div>`),
+        '左へ出た列': '<div style="padding-left:200px;position:relative"><div style="position:absolute;left:0;width:200px;height:24px;background:#eee">左の列</div><div style="width:200px;overflow-x:auto;white-space:nowrap"><p id="t" style="margin-left:-120px;width:max-content">表の文字の列です</p></div></div>',
+      },
+      why: {'隣の列に重なる位置の項目': ['<div style="position:relative;height:40px"><div style="width:200px;overflow-x:auto;white-space:nowrap"><span style="display:inline-block;width:260px">最初の項目</span><span id="t">枠の外の項目</span></div><div style="position:absolute;left:210px;top:0;width:300px;height:40px;background:#eee"></div></div>', '横に動かせば枠に入って読める'],
+        '動かせる一覧の続き': ['<div style="height:48px;overflow-y:auto"><p>一</p><p>二</p><p id="t">三</p><p>四</p></div><p>すぐ下の文</p>', '縦に動かせば枠に入って読める'],
+        '小さな字が1行入る低い枠': [`<div style="height:10px;overflow-y:auto;font-size:7px;line-height:9px"><p>一</p><p id="t">二の行</p><p>三</p></div><p>すぐ下の文</p>`, '枠は低いが、動かせば字の1行が丸ごと入る']},
+      more: {'幅0の枠': '<div style="display:flex;width:300px"><div style="flex:1 1 0;min-width:0;overflow:auto;white-space:nowrap"><p id="t">表の文字の列です</p></div><div style="flex:none;width:300px">右の列の文字</div></div>'},
+    },
+    '行の高さによる縦のはみ出し': {
+      stop: {'行どうしが重なる': low('line-height:8px;height:12px'), '単位の書き間違い': low('line-height:1.6px;margin:20px 0;height:3px'), '枠より行が多い': low('line-height:16px;height:16px;font-size:20px'), '横にもはみ出す': '<p id="t" style="font-size:40px;line-height:30px;width:100px;white-space:nowrap">見出しの大きな字</p>'},
+      why: {'詰めた見出し': ['<p id="t" style="width:300px;font-size:40px;line-height:30px;margin:20px 0">行の高さ</p>', '字の箱だけが行より高い。描かれた字は重ならない']},
+    },
+    'hover・focus で出る物': {
+      stop: {
+        '自分の hover だけのボタン': `<style>${x}.x:hover{opacity:1}</style><button class="x" id="t">送信する</button>`, '自分の focus だけのボタン': `<style>${x}.x:focus{opacity:1}</style><button class="x" id="t">送信する</button>`, 'hover は半分・focus は全部のボタン': `<style>${x}.x:hover{opacity:.5}.x:focus{opacity:1}</style><button class="x" id="t">送信する</button>`,
+        'tabindex の付いた本文': `<style>${x}.x:focus{opacity:1}</style><p class="x" id="t" tabindex="0">本文の文章です</p>`, '別の画面へのリンク': `<style>${x}.x:focus{opacity:1}</style><a class="x" id="t" href="/other#x">次へ進む</a>`, '見えない枠の中のボタン': `<style>${x}.x:focus-within{opacity:1}</style><div class="x"><button id="t">送信する</button></div>`,
+        '半分しか出ない説明': `<style>${x}.h:hover .x{opacity:.5}</style><div class="h">札<p class="x" id="t">説明</p></div>`, '画面全体の hover': `<style>${x}body:hover .x{opacity:1}</style><p class="x" id="t">本文</p>`, '動きが止まって隠れた文': '<p id="t" style="opacity:0">本文</p>',
+      },
+      why: {'札に重ねると出る説明': [`<style>${x}.h:hover .x{opacity:1}</style><div class="h">札<p class="x" id="t">説明</p></div>`, '見えている札に重ねると、全部見える'], '本文へ飛ぶリンク': [`<style>${x}.x:focus{opacity:1}</style><a class="x" id="t" href="#main">本文へ</a><p id="main">本文</p>`, 'キーボードで入ると出る、画面の中へのリンク'],
+        '見えている欄に入ると出る注意': [`<style>${x}.h:focus-within .x{opacity:1}</style><div class="h"><input><p class="x" id="t">8文字以上</p></div>`, '見えている欄に入ると、全部見える']},
+    },
+    '描かれていない字': {
+      stop: {'開いた折りたたみの中の字': '<details open><summary>開く</summary><div class="box"><p id="t">中の文章の列です</p><div class="cover" style="background:#fff"></div></div></details>'},
+      why: {'閉じた折りたたみの中の字': ['<details><summary>開く</summary><p id="t">中の文</p></details><p>すぐ下の文</p>', '閉じている間は描かれていない']},
+    },
+  };
+})();
+
+test('許す型ごとに、main で止まる欠陥はいまも止まる。通るのは説明のある作りだけ（#233）', {timeout: 400000}, async () => {
+  const rows = Object.entries(ALLOWED).flatMap(([type, t]) => ['stop', 'why', 'more', 'fine'].flatMap(kind => Object.entries(t[kind] ?? {}).map(([name, v]) => ({kind, name: `${type}・${name}`, html: Array.isArray(v) ? v[0] : v, why: v[1]}))));
+  assert.equal(new Set(rows.map(r => r.name)).size, rows.length);
+  const pages = Object.fromEntries(rows.map((r, i) => ['/' + i, r.html]));
+  await serve(pages, async url => {
+    const run = async fn => { const r = await fn({...common, jobs: 4, pages: rows.map(({name}, i) => ({name, url: `${url}/${i}`, viewports: two}))}), out = {};
+      each(r, (list, browser) => { for (const [i, {name}] of rows.entries()) { const mine = list.filter(x => x.url === `${url}/${i}`); out[`${browser} ${name}`] = {bad: mine.filter(x => x.status === 'failed' && ['#t', 'p'].includes(x.target)).map(x => x.check), sure: mine.some(x => x.status !== 'unverified'), mine}; } });
+      return out; };
+    const now = await run(check), wrong = [];
+    for (const browser of ['chromium', 'webkit']) for (const {kind, name} of rows) {
+      const r = now[`${browser} ${name}`], stop = ['stop', 'more'].includes(kind);
+      if (!r.sure || r.bad.length > 0 !== stop) wrong.push(`${browser} ${name}: ${stop ? '止まらない' : '止まった'} ${JSON.stringify(r.mine.map(x => [x.status, x.check, x.target, x.detail, x.passed]))}`);
+    }
+    assert.deepEqual(wrong, []);
+    if (!process.env.HARNESS_BASE_RENDER) return;
+    const base = await run((await import(pathToFileURL(process.env.HARNESS_BASE_RENDER).href)).check), diff = [], table = [];
+    for (const browser of ['chromium', 'webkit']) for (const {kind, name, why} of rows) {
+      const was = base[`${browser} ${name}`].bad.length > 0, is = now[`${browser} ${name}`].bad.length > 0;
+      if (was && !is) { table.push(`前だけ止まる  ${browser} ${name} — ${why ?? '**説明なし**'}`); if (!why) diff.push(`${browser} ${name}`); }
+      if (!was && is) table.push(`いまだけ止まる ${browser} ${name}`);
+      if (kind === 'stop' && !was) diff.push(`${browser} ${name}（stop の行なのに、前は止まらない）`);
+    }
+    process.stdout.write(table.map(l => `# ${l}\n`).join('') + `# 比べた数 ${rows.length * 2}・差 ${table.length}・合わない行 ${diff.length}\n`);
+    assert.deepEqual(diff, []);
+  });
+});
+
+test('読めなければならない要素の中の読み上げ専用の字は、ignore に書いたときだけ外れる（#218）', {timeout: 60000}, async () => {
+  const sr = '<span class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap">新しいタブで開きます</span>';
+  const pages = {ふつう: `<p id="s">出典の名前${sr}</p>`, 隠れた字もある: `<p id="s" style="width:200px;overflow:hidden;white-space:nowrap">出典の名前${sr}がとても長くて右で切れています</p>`, 専用の字だけ: `<p id="s">${sr}</p><p>本文</p>`}, plain = '<p id="s">全部読める</p>', names = Object.keys(pages);
+  await serve({...Object.fromEntries(names.map((n, i) => ['/' + i, pages[n]])), '/plain': plain}, async url => {
+    const run = ignore => check({...common, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two, visible: [{selector: '#s', at: 'load'}], ignore}))});
+    const lost = rows => names.filter(n => rows.some(r => r.name === n && r.check === 'unseen'));
+    each(await run([]), rows => assert.deepEqual(lost(rows), names));
+    each(await run([{selector: '.sr', why: '読み上げ専用'}]), rows => assert.deepEqual(lost(rows), names.slice(1), JSON.stringify(rows)));
+    each(await run([{selector: '#s', why: '要素そのもの'}]), rows => assert.deepEqual(lost(rows), names));
+    // 要素そのものを ignore に書いても、読める物を「読めない」とはしない
+    const same = await check({...common, pages: [{url: url + '/plain', viewports: two, visible: [{selector: '#s', at: 'load'}], ignore: [{selector: '#s', why: '要素そのもの'}]}]});
+    assert.ok(!same.results.some(r => r.check === 'unseen'), JSON.stringify(same.results));
+  });
+});
+
+test('書体が届くまで待ってから測り、届かなければ確かめられなかったにする（#233）', {timeout: 60000}, async () => {
+  const page = n => `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:X;src:url(/${n}.woff2)}</style><p>本文</p><script>addEventListener('load', () => setTimeout(() => { document.querySelector('p').style.fontFamily = 'X, sans-serif'; }, 50))</script>`;
+  const asked = {}, server = createServer((req, res) => {
+    if (req.url === '/late.woff2') { setTimeout(() => { asked.late = true; res.statusCode = 404; res.end(); }, 1500); return; }
+    if (req.url === '/never.woff2') return;
+    res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(page(req.url.slice(1)));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}`, report = await check({...common, settleMs: 3000, pages: ['late', 'never'].map(name => ({name, url: `${url}/${name}`, viewports: two}))});
+    assert.ok(asked.late);
+    each(report, (rows, browser) => {
+      const say = `${browser} ${JSON.stringify(rows)}`;
+      assert.ok(rows.filter(r => r.name === 'late').every(r => r.status === 'checked'), say);
+      assert.ok(rows.filter(r => r.name === 'never').every(r => r.status === 'unverified' && /書体/.test(r.why)), say);
+    });
+  } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); }
 });
 
 test('真っ白な画面は合格にせず、見ていない字を名前で出す', {timeout: 60000}, async () => {
