@@ -13,6 +13,18 @@ function progress(kind, id) {
   if (process.env.HARNESS_STAGE_PROGRESS) appendFileSync(process.env.HARNESS_STAGE_PROGRESS, `${kind}\t${id}\n`);
 }
 
+// マウスを画面の外に出す。**Linux の Chromium は、動かさなくてもマウスが左上（0, 0）に載っているとして :hover を当てる。**
+// 左上にある物の「重ねると出る」が出たまま測られ、隠れた字を見逃した（2026-12-25 に GitHub の検査で見つかった。Mac では載らない）
+export const mouseAway = page => page.mouse.move(-1, -1);
+
+// 画面を開く。中身が届いたらすぐマウスを外に出し、それから読み込みの終わりを待つ
+export async function visit(page, url, until = 'load') {
+  const response = await page.goto(url, {waitUntil: 'commit'});
+  await mouseAway(page);
+  await page.waitForLoadState(until);
+  return response;
+}
+
 export function pickBrowsers(config, fallback) {
   const wanted = config.browsers ?? fallback;
   const browsers = Object.keys(TYPES).filter(n => Array.isArray(wanted) && wanted.includes(n));

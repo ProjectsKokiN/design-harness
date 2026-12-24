@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { check, INIT } from '../engine/web_render_check.mjs';
+import { atCorner } from './mouse_corner.mjs';
 
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#888"/></svg>');
 
@@ -159,6 +160,13 @@ test('正常なページは違反0、壊し方ごとにその種類で落ちる'
 });
 
 // ── #233・#218・#232・#217 ──
+// 見本を全件見てから、違った物をまとめて出す。最初の1件で止めると、後ろの見本の違いが、そこを直すまで分からない
+function every(list, look) {
+  const wrong = [];
+  for (const x of list) try { look(x); } catch (e) { wrong.push(e.message); }
+  assert.deepEqual(wrong, []);
+}
+
 async function serve(pages, run) {
   const server = createServer((req, res) => {
     const hit = pages[req.url];
@@ -172,7 +180,7 @@ async function serve(pages, run) {
 }
 const two = [{width: 800, height: 600}, {width: 800, height: 500}];
 const common = {chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, settleMs: 4000};
-const each = (report, fn) => { for (const browser of ['chromium', 'webkit']) fn(report.results.filter(r => r.browser === browser), browser); };
+const each = (report, fn) => every(['chromium', 'webkit'], browser => fn(report.results.filter(r => r.browser === browser), browser));
 
 test('意図した作りは数えず、型ごとの件数を出す。本物は残る（#233）', {timeout: 120000}, async () => {
   const page = `<style>
@@ -183,7 +191,7 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
 .dim{opacity:0} .host:hover .dim{opacity:.5}
 </style>
 <h2 id="tight" style="margin:0 0 20px;font-size:40px;line-height:30px;width:300px">行の高さ</h2>
-<h2 id="tall" style="margin:0 0 60px;font-size:40px;line-height:30px;width:300px;height:30px">高さを決めた枠に<br>二行目が入る</h2>
+<h2 id="tall" style="margin:0 0 90px;font-size:40px;line-height:30px;width:300px;height:30px">高さを決めた枠に<br>二行目が入る</h2>
 <div class="box"><p id="label" style="pointer-events:none;position:absolute;z-index:2">押せない札</p><div class="cover" style="background:#fff"></div></div>
 <div class="box"><p id="under-input">透明な入力欄</p><input class="cover" style="opacity:0"></div>
 <div class="box"><p id="under-link">カード全体のリンク</p><a class="cover" href="#x"></a></div>
@@ -216,7 +224,7 @@ test('字の重なり・枠線・影・疑似要素の字は、塗っている�
   const box = (more, text = '下になる文字の列です') => `<div class="box" style="width:300px;height:80px"><p id="t">${text}</p>${more}</div>`;
   const bad = {
     '短い字': box(over('', '値段'), 'とても長い見出しの文字がここに入ります'),
-    '半行ずれた字': box('<div class="cover" style="padding-top:12px">ずれて重なる説明の文</div>'),
+    '半行ずれた字': box('<div class="cover" style="padding-top:10px">ずれて重なる説明の文</div>'),
     '2行目に短い字': box(over('top:30px;width:200px', '980円'), '長い商品名が二行に折り返した場合の題名の表示').replace('id="t"', 'id="t" style="width:200px"'),
     '太い枠線': box(over('width:300px;height:0;border-top:24px solid #000', '', 'div')),
     '上下の枠線': box(over('width:300px;height:24px;box-sizing:border-box;border:10px solid #333', '', 'div')),
@@ -239,13 +247,13 @@ test('字の重なり・枠線・影・疑似要素の字は、塗っている�
   const all = {...bad, ...good}, names = Object.keys(all);
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, all[n]])), async url => {
     each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
-      for (const name of names) {
+      every(names, name => {
         const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
         // クリップの試験だけは、切られた字そのものが clipped になる（重なりには数えない）
         if (name in bad) assert.equal(hits.filter(r => r.check === 'occluded' && r.target === '#t').length, 2, say);
         else assert.ok(!hits.some(r => r.check === 'occluded') && (name === '枠に切られた字' || !hits.some(r => r.check !== 'spill')), say);
-      }
+      });
     });
   });
 });
@@ -288,12 +296,12 @@ test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を
   const names = [...Object.keys(bad), ...Object.keys(good)], html = n => bad[n]?.[1] ?? good[n];
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, html(n)])), async url => {
     each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
-      for (const name of names) {
+      every(names, name => {
         const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
         if (bad[name]) assert.equal(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, true, say);
         else assert.deepEqual(hits, [], say);
-      }
+      });
     });
   });
   // 読めなければならない要素: 行の一部を覆う帯・ぼかし・薄い字
@@ -302,8 +310,56 @@ test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を
   const all = {...lost, ...fine};
   await serve(Object.fromEntries(Object.keys(all).map((n, i) => ['/' + i, all[n]])), async url => {
     each(await check({...common, jobs: 4, pages: Object.keys(all).map((name, i) => ({name, url: `${url}/${i}`, viewports: two, visible: [{selector: '#s', at: 'load'}]}))}), (rows, browser) => {
-      for (const name of Object.keys(all)) assert.equal(rows.some(r => r.name === name && r.check === 'unseen'), name in lost, `${browser} ${name} ${JSON.stringify(rows.filter(r => r.name === name))}`);
+      every(Object.keys(all), name => assert.equal(rows.some(r => r.name === name && r.check === 'unseen'), name in lost, `${browser} ${name} ${JSON.stringify(rows.filter(r => r.name === name))}`));
     });
+  });
+});
+
+// 字の上下の寸法だけが違う、四角い字の小さな書体（自作）。GitHub の Linux と Mac では書体が違い、行の中の字の位置も箱の大きさも変わる。
+// 手元の書体だけで確かめると、別の環境で判定が変わることに気づけない（2026-12-25 に GitHub の検査だけが落ちた）
+const FONTS = {
+  'Mac に近い': 'AAEAAAAMAIAAAwBAT1MvMnUj450AAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm60frRQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEHWgOuAAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AInAAADPAAAACR2bXR4BCQAPAAAA2AAAAAGAAEAAAABAAAwujhKXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/ugOsAzQAAAADAAIAAAAAAAAAAQAAA3D/iAAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3A3D/iAAAA3AAeAAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+6A6wDNAADAAAXESERPANwRgN6/IYAAQA8/7oDrAM0AAMAABcRIRE8A3BGA3r8hgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoADwAMgO2AAAAAAAAAAAAAAAAAAAAAAABA+gAPAA8AAA=',
+  'Linux に近い': 'AAEAAAAMAIAAAwBAT1MvMnXH41kAAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm62/rbQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEHigM6AAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AH/AAADPAAAACR2bXR4A/wAFAAAA2AAAAAGAAEAAAABAAAvEjoKXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/kgOsA1wAAAADAAIAAAAAAAAAAQAAA6D/FAAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3A6D/FAAAA6AA7AAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+SA6wDXAADAAAXESERPANwbgPK/DYAAQA8/5IDrANcAAMAABcRIRE8A3BuA8r8NgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoABQACgPeAAAAAAAAAAAAAAAAAAAAAAABA+gAFAAUAAA=',
+  '上下が 1.2': 'AAEAAAAMAIAAAwBAT1MvMnXr42EAAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm62/rbQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEHoAMsAAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AH/AAADPAAAACR2bXR4A/wAFAAAA2AAAAAGAAEAAAABAAAunjoWXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/kgOsA1wAAAADAAIAAAAAAAAAAQAAA7b/BgAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3A7b/BgAAA7YA+gAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+SA6wDXAADAAAXESERPANwbgPK/DYAAQA8/5IDrANcAAMAABcRIRE8A3BuA8r8NgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoABQACgPeAAAAAAAAAAAAAAAAAAAAAAABA+gAFAAUAAA=',
+  '上下が広い': 'AAEAAAAMAIAAAwBAT1MvMnbj5A0AAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm62/rbQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEIcgMGAAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AH/AAADPAAAACR2bXR4A/wAFAAAA2AAAAAGAAEAAAABAAArCjkKXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/kgOsA1wAAAADAAIAAAAAAAAAAQAABIj+4AAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3BIj+4AAABIgBIAAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+SA6wDXAADAAAXESERPANwbgPK/DYAAQA8/5IDrANcAAMAABcRIRE8A3BuA8r8NgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoABQACgPeAAAAAAAAAAAAAAAAAAAAAAABA+gAFAAUAAA=',
+};
+test('書体の寸法が違っても、マウスが始めから左上に載っていても、同じ判定になる（GitHub の Linux で落ちた件）', {timeout: 240000}, async () => {
+  const v = (css, text = '縦に書いた長い文字の列', more = '') => `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap;${css}">${text}</p>${more}</div>`;
+  const bar = (left, w = 2) => `<i id="v" style="position:absolute;left:${left}px;top:0;width:${w}px;height:180px;background:#d00"></i>`;
+  const good = {
+    '縦書き・行の高さ1': v('line-height:1'), '縦書き・行の高さ1.5・17px': v('line-height:1.5;font-size:17px', '縦に書いた文字'), '縦書きの傍線': v('line-height:1', undefined, bar(14)),
+    '縮小した縦書き': `<div style="transform:scale(.5);transform-origin:0 0">${v('line-height:1')}</div>`,
+    '詰めた見出し': '<p id="t" style="margin:20px 0;font-size:40px;line-height:30px;width:300px">詰めた見出し</p>',
+    '枠の下の端で半分切れた行': '<div style="height:60px;overflow:auto"><p>上</p><p>上</p><p id="t">上</p><p>上</p></div><p>下</p>',
+  };
+  const bad = {
+    '縦書きの真ん中の線': ['occluded', v('line-height:1', undefined, bar(7))], '縦書きの右の3分の1を覆う帯': ['occluded', v('line-height:1', undefined, bar(10, 6))],
+    '見えている所が覆われた、半分切れた行': ['occluded', '<div class="box"><div style="height:60px;overflow:auto"><p>上</p><p>上</p><p id="t">上</p><p>上</p></div><i style="position:absolute;left:0;top:46px;width:40px;height:14px;background:#fff"></i></div>'],
+    '見出しの下が切れている': ['unseen', '<p id="t" style="font-size:40px;line-height:30px;width:300px;clip-path:inset(0 0 40% 0)">詰めた見出し</p>'],
+    '左上の、画面全体の hover': ['hidden', '<style>#t{opacity:0} body:hover #t{opacity:1}</style><p id="t">上</p>'],
+  };
+  const names = [...Object.keys(good), ...Object.keys(bad)], kinds = Object.keys(FONTS), pages = {}, list = [];
+  for (const [f, font] of kinds.entries()) for (const [i, name] of names.entries()) {
+    pages[`/${f}-${i}`] = `<style>@font-face{font-family:Box;src:url(data:font/ttf;base64,${FONTS[kinds[f]]})} body{font-family:Box,sans-serif}</style>` + (good[name] ?? bad[name][1]);
+    list.push({f, i, name});
+  }
+  await atCorner(async () => {
+    await serve(pages, async url => {
+      const at = x => `${url}/${x.f}-${x.i}`;
+      each(await check({...common, jobs: 4, pages: list.map(x => ({name: `${kinds[x.f]}・${x.name}`, url: at(x), viewports: two, visible: x.name.includes('hover') || x.name.includes('半分切れた') ? [] : [{selector: '#t', at: 'load'}]}))}), (rows, browser) => {
+        every(list, x => {
+          const mine = rows.filter(r => r.url === at(x)), hits = mine.filter(r => r.status === 'failed' && r.check !== 'spill'), say = `${browser} ${kinds[x.f]}・${x.name} ${JSON.stringify(mine)}`;
+          assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
+          if (good[x.name]) assert.deepEqual(hits, [], say); else assert.equal(hits.filter(r => r.check === bad[x.name][0] && r.target === '#t').length, 2, say);
+        });
+      });
+    });
+  });
+  // マウスを外へ出せない画面は、重ねていないときの見え方を測れないので、合格にしない
+  await serve({'/': bad['左上の、画面全体の hover'][1]}, async url => {
+    const {results} = await atCorner(() => check({...common, pages: [{url: url + '/', viewports: two}]}), {stuck: true});
+    const mine = results.filter(r => r.browser === 'chromium');
+    assert.ok(mine.length === 2 && mine.every(r => r.status === 'unverified' && r.why.includes('マウスが画面の上に載ったまま')), JSON.stringify(mine));
   });
 });
 
@@ -489,15 +545,19 @@ test('閉じた shadow DOM が字の上にあれば、中を見られない物�
 });
 
 test('同じ線は、::before・::after で引いても別の要素で引いても同じ結果になる（#233 の5回目の監査。両方のブラウザ）', {timeout: 400000}, async () => {
-  const pages = [], line = (how, wrap, css, text) => {
-    const l = `position:absolute;background:#06c;${css}`;
-    return how === 'i' ? `<div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span><i style="${l}"></i></div>`
-      : `<style>#b::${how}{content:"";z-index:1;${l}}</style><div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span></div>`;
+  // 行の高さ1の箱の下の端に引くと、字の並びの線（ベースライン）の位置が書体で違い、同じ見本でも線が字にかかったり離れたりする
+  // （20px の字と4pxの線は、Mac では字の下、Linux では字の下の端に 1px かかる）。線の上の端を、字の並びの線より下に置いてから、上げる
+  const place = h => `<script>{const b = document.getElementById('b'), m = document.createElement('i'); m.style.cssText = 'display:inline-block;width:0;height:0';
+    void b.offsetHeight; document.fonts.ready.then(() => { b.append(m); const foot = m.offsetTop; m.remove(); b.style.setProperty('--down', Math.max(0, foot - (b.offsetHeight - ${h})) + 'px'); });}</script>`;
+  const pages = [], line = (how, wrap, h, css, text) => {
+    const l = `position:absolute;background:#06c;height:${h}px;${css}`;
+    return (how === 'i' ? `<div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span><i style="${l}"></i></div>`
+      : `<style>#b::${how}{content:"";z-index:1;${l}}</style><div id="b" style="position:relative;display:inline-block;margin:20px;${wrap}"><span id="t">${text}</span></div>`) + place(h);
   };
   // 通るはずの線（ナビの下線・見出しの短い線など）と、字の下の端から字の真ん中まで少しずつ上げた線
   for (const [size, lh, h, extra] of [[14, 1, 2, 'right:0'], [28, 1, 4, 'right:0'], [28, 1, 4, 'width:40px'], [20, 1, 4, 'right:0'], [14, 1.2, 3, 'right:0'], [13, 1, 1, 'right:0']])
     for (const up of [0, 1, 3, 6]) for (const text of up ? ['Settings page'] : ['Settings page', '12,800']) for (const zoom of up ? [''] : ['', ';transform:scale(1.5);transform-origin:0 0'])
-      pages.push({name: `${text} ${size}px 行${lh} 線${h}px ${extra} 上へ${up}${zoom}`, up, zoom, make: how => line(how, `font-size:${size}px;line-height:${lh}${zoom}`, `left:0;bottom:${up}px;height:${h}px;${extra}`, text)});
+      pages.push({name: `${text} ${size}px 行${lh} 線${h}px ${extra} 上へ${up}${zoom}`, up, zoom, make: how => line(how, `font-size:${size}px;line-height:${lh}${zoom}`, h, `left:0;bottom:calc(${up}px - var(--down, 0px));${extra}`, text)});
   const hows = ['i', 'before', 'after'], html = Object.fromEntries(pages.flatMap((p, i) => hows.map(how => [`/${how}${i}`, p.make(how)])));
   await serve(html, async url => {
     const all = await check({...common, jobs: 4, pages: pages.flatMap((p, i) => hows.map(how => ({name: p.name + how, url: `${url}/${how}${i}`, viewports: two})))}), wrong = [], count = {};
@@ -643,11 +703,11 @@ test('hover・focus で出る物は、規則の有無ではなく、本当に見
   const all = {...bad, ...good}, names = Object.keys(all);
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, all[n]])), async url => {
     each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
-      for (const name of names) {
+      every(names, name => {
         const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.check === 'hidden' && r.target.startsWith('#t')), say = `${browser} ${name} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
         if (name in bad) assert.ok(hits.length >= 2, say); else assert.equal(hits.length, 0, say);
-      }
+      });
     });
   });
 });
@@ -731,11 +791,11 @@ test('読めなければならない要素は、自分の枠・字の大きさ�
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, cases[n][0]])), async url => {
     const list = names.flatMap((name, i) => ['load', 'scroll'].map(at => ({name: `${name} ${at}`, url: `${url}/${i}`, viewports: two, visible: [{selector: '#s', at}]})));
     each(await check({...common, jobs: 4, pages: list}), (rows, browser) => {
-      for (const name of names) for (const [at, want] of [['load', cases[name][1]], ['scroll', cases[name][2]]]) {
+      every(names.flatMap(name => [[name, 'load', cases[name][1]], [name, 'scroll', cases[name][2]]]), ([name, at, want]) => {
         const mine = rows.filter(r => r.name === `${name} ${at}`), say = `${browser} ${name} ${at} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.check === 'unseen').length, want === false ? 2 : 0, say);
         assert.equal(mine.filter(r => r.status === 'unverified' && r.why.includes('mask')).length, want === null ? 2 : 0, say);
-      }
+      });
     });
   });
 });

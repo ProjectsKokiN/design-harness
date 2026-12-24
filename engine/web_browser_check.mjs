@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
-import { exitCode } from './web_run.mjs';
+import { exitCode, visit } from './web_run.mjs';
 import { INIT } from './web_render_check.mjs';
 
 // 見えている文字だけを集める。集めた文字が本当に読める所にあるか（透明・画面の外・幕の下・枠の中で切れている）は、
@@ -68,7 +68,7 @@ async function respond(browser,name,entry,script,viewport) {
   const mode=script?'JavaScript有効':'JavaScript無効',row={browser:name,url:entry.url,kind:'response',mode};
   try {
     const page=await context.newPage();
-    const response=await page.goto(entry.url,{waitUntil:script?'networkidle':'load'});
+    const response=await visit(page,entry.url,script?'networkidle':'load');
     const why=[],unsure=[],code=response?response.status():null;
     if(code!==entry.status) why.push(`HTTP ${code} が返りました（宣言は ${entry.status}）`);
     const body=page.locator('body'),visible=squeeze(await body.innerText());
@@ -111,7 +111,7 @@ export async function check(config) {
       for(const entry of pages) {
         const page=await browser.newPage({viewport:config.viewport??{width:1280,height:900}});
         try {
-          const response=await page.goto(entry.url,{waitUntil:'networkidle'});
+          const response=await visit(page,entry.url,'networkidle');
           if(response&&response.status()>=400) throw new Error(`HTTP ${response.status()} が返りました（この画面は測れません）`);
           if(!Array.isArray(entry.scroll)||!entry.scroll.length||!Array.isArray(entry.vectors)||!entry.vectors.length)
             throw new Error('scrollとvectorsの対象が必要です（宣言が空なら未検証）');

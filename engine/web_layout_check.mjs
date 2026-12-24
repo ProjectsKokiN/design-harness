@@ -16,7 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
+import { exitCode, named, pickBrowsers, runPlan, visit } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -193,7 +193,7 @@ async function open(browser, s) {
 }
 
 async function arrive(page, s) {
-  const response = await page.goto(s.url, {waitUntil: 'load'});
+  const response = await visit(page, s.url);
   const code = response && /^https?:/.test(s.url) ? response.status() : null;
   if (code !== null && (s.status !== undefined ? code !== s.status : code >= 400)) return `HTTP ${code} が返りました`;
   for (const st of s.steps ?? []) {
