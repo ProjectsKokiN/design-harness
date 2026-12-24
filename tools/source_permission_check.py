@@ -18,7 +18,7 @@ AI の巡回を禁じ、規約で AI 目的の収集を禁じていると分か�
     {"sources": [{
        "id": "example",
        "host": "www.example.com",           1つの情報源に1つ（robots.txt はホストごとにある）
-       "paths": ["/docs/"],                 取りに行く場所の先頭
+       "paths": ["/docs/"],                 取りに行く場所の先頭。**道具がこの外へ行くと落とす**
        "userAgent": "ClaudeBot",            取りに行くときに名乗る名前
        "robots": {"checkedAt": "2026-12-24", "status": 200, "file": "design/sources/example.robots.txt"},
        "terms":  {"checkedAt": "2026-12-24", "url": "https://www.example.com/terms",
@@ -38,11 +38,21 @@ AI の巡回を禁じ、規約で AI 目的の収集を禁じていると分か�
 - **禁じられているときは、そのつど本人に聞く**（2026-12-23 ユーザー確定「そのつど本人に聞く」）。
   本人が行くと答えたら `answers` に日付と原文を書く。**効くのはその日だけ**
 
+## 行き先の照らし方
+
+道具のコードと、その道具が読み込む・呼ぶ案件の中の道具に書かれた `https://…` を、**点検でも `--run` でも**台帳と照らします。
+
+- 書いてある情報源（`sources`）に無いサイトなら、点検は 1、`--run` は回さずに 2
+- 台帳の `paths` の外なら、同じ。`/robots.txt` と、台帳に書いた規約の頁だけは別
+- **場所までは読めないとき**（`BASE + path`・引数や設定から受け取る）は、「照らしていない」と道具の名前で出します。
+  終了コードは変えないので、出ている名前は人が読んでください
+- `--run` は、`--` の後のコマンドに書かれたアドレスも照らします
+
 ## 終了コード
 
 - 0: 全部の取得の道具が台帳に載り、確認も済んでいる（禁じられている情報源は名前を出す）。
   取得の道具が1本も無いときも 0（見た本数を出す）
-- 1: 台帳と道具が食い違う（台帳に無いサイト・無い道具・`--run` を通らない呼び出し）
+- 1: 台帳と道具が食い違う（台帳に無いサイト・`paths` の外・無い道具・`--run` を通らない呼び出し）
 - 2: 確かめられなかった（台帳が無い・確認が無い・行き先の読めない道具がある）。
   `--run` では、**確認が無いか、禁じられていて今日の答えが無いので、回さなかった**
 - `--run` で回したときは、そのコマンドの終了コードをそのまま返す
@@ -51,7 +61,10 @@ AI の巡回を禁じ、規約で AI 目的の収集を禁じていると分か�
 
 - **道具を使わない読み方**（ブラウザで開いて読む・検索の結果を読む）と、`--run` を通さず手で回した分。
   決まりの本体は DESIGN.md の「外のサイトから取る前に」です
-- 文字をつないで作った行き先・設定から読む行き先（行き先の読めない道具として名前を出します）
+- 文字をつないで作った行き先・設定や引数から受け取る行き先（照らしていない道具として名前を出します）
+- `https://` の無い行き先・取りに行った先からの転送・ページの中のリンクをたどる分
+- 全部の部品の名前を変数で組んだ呼び出し（`"$TOOL"` だけ）。ファイル名が書いてあれば、`cd` の後や Python からでも見ます
+- 知らない名前の AI だけを禁じるサイト（禁止に数えず、「ほかの名前に禁じている」と名前を出します）
 - 規約の読み違い・台帳の答えが本当に本人のものか（`quote` を人が読みます）
 - アプリの中の通信（Dart・Swift・Kotlin など）
 """
@@ -59,9 +72,11 @@ import argparse
 import datetime
 import fnmatch
 import json
+import posixpath
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,17 +89,32 @@ SCRIPTS = {".py", ".sh", ".mjs", ".cjs", ".js", ".ts", ".tsx", ".jsx", ".rb"}
 FETCH = re.compile(
     r"urllib\.request|urlopen\(|http\.client|\brequests\.(?:get|post|head|Session|request)|\bhttpx\b"
     r"|\baiohttp\b|\.goto\(|\bfetch\(|\baxios\b|\bgot\(|https?\.(?:get|request)\(|Net::HTTP|open-uri"
+    r"|^\s*(?:from|import)\s+(?:requests|httpx|aiohttp|urllib3)\b|from\s+urllib\s+import\s.*\brequest\b"
     r"|(?:^|[\s'\"(;|&])(?:curl|wget)(?=[\s'\"])", re.M)
 HOST = re.compile(r"https?://([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+ADDRESS = re.compile(r"https?://([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?::\d+)?([^\s\"'`<>\\]*)", re.I)
+#: アドレスの中の、回すときに決まる部分
+FILLED_LATER = re.compile(r"[{$*]|%[sd(]")
+#: 行き先を外から受け取る書き方
+GIVEN = re.compile(r"\bsys\.argv\b|\bargparse\b|\bprocess\.(?:argv|env)\b|\bos\.(?:environ|getenv)\b|\$[1@*{]")
+CALLS = re.compile(r"\bsubprocess\b|\bos\.(?:system|exec|spawn|popen)|\bspawn(?:Sync)?\(|\bexec\w*\(|\bfork\(|\brunpy\b")
+OLD_DAYS = 180
 HERE = re.compile(r"\blocalhost\b|\b127\.0\.0\.1\b|\[::1\]")
 LOCAL = re.compile(r"(?:^|\.)(?:localhost|local|test|invalid|example)$")
 NAMESPACES = re.compile(r"https?://www\.w3\.org/(?:19|20)\d\d/[A-Za-z0-9/#._-]*")
 # 名乗る名前のほかに必ず見る名前。**どれかが禁じられていれば「AI の収集を禁じている」と読む**
 AI_AGENTS = ("ClaudeBot", "Claude-User", "Claude-SearchBot", "Claude-Web", "anthropic-ai",
-             "GPTBot", "ChatGPT-User", "Google-Extended", "CCBot", "PerplexityBot")
+             "GPTBot", "ChatGPT-User", "OAI-SearchBot", "Google-Extended", "Google-CloudVertexBot", "CCBot",
+             "PerplexityBot", "Perplexity-User", "Applebot-Extended", "Bytespider", "meta-externalagent",
+             "meta-externalfetcher", "Amazonbot", "cohere-ai", "MistralAI-User", "DuckAssistBot", "Diffbot", "AI2Bot")
 
 
 # ---- robots.txt（RFC 9309。標準の robotparser は * と $ と「長いほうが勝つ」を読まない）----
+
+def plain(name):
+    """名乗りから版などを落とした名前。`ClaudeBot/1.0` と書いて禁じるサイトも、ClaudeBot への禁止と読む。"""
+    return re.split(r"[/\s;(]", name.strip().lower())[0]
+
 
 def parse_robots(text):
     """{名前の小文字: [(許すか, 規則)]} を返す。"""
@@ -98,8 +128,9 @@ def parse_robots(text):
         if key == "user-agent":
             if in_rules:
                 names, in_rules = [], False
-            names.append(value.lower())
-            groups.setdefault(value.lower(), [])
+            for n in filter(None, map(plain, value.split(","))):
+                names.append(n)
+                groups.setdefault(n, [])
         elif key in ("allow", "disallow"):
             in_rules = True
             if value:
@@ -110,7 +141,7 @@ def parse_robots(text):
 
 def rules_for(groups, agent):
     """その名前に当たる規則。名前の組が無ければ `*` の組。"""
-    a = agent.lower().split("/")[0].strip()
+    a = plain(agent)
     return groups[a] if a in groups else groups.get("*", [])
 
 
@@ -152,6 +183,8 @@ def judge(src, root, today):
         d = day(rec.get("checkedAt")) if isinstance(rec, dict) else None
         if d is None or d > today:
             unsure.append(f"{label} を確かめた記録（checkedAt）がありません")
+        elif (today - d).days > OLD_DAYS:
+            notes.append(f"{label} を確かめたのは {(today - d).days} 日前です（{d}）。変わっていないかを見てください")
     robots = src.get("robots") if isinstance(src.get("robots"), dict) else {}
     if robots.get("status") == 200:
         f = root / str(robots.get("file") or "")
@@ -162,15 +195,28 @@ def judge(src, root, today):
         elif not groups:
             unsure.append(f"robots.txt の写しに規則が1つもありません（別の頁を保存した形）: {robots['file']}")
         else:
-            for who in dict.fromkeys([str(agent or "*"), "*", *AI_AGENTS]):
+            # 自分の組が無い名前は `*` と同じ答えなので、`*` で1回だけ言う。同じ答えの名前は1行にまとめる
+            me = str(agent or "*")
+            ours = [w for w in dict.fromkeys([me, "*", *AI_AGENTS]) if w == me or plain(w) in groups]
+            if plain(me) not in groups and "*" in ours and me != "*":
+                ours.remove("*")
+            others = [g for g in groups if g != "*" and g not in {plain(w) for w in ours}]
+            stops, parts, rest = {}, {}, []
+            for who in [*ours, *others]:
                 rules = rules_for(groups, who)
-                stop = [str(p) for p in paths if not allowed(rules, str(p))]
-                if stop:
-                    forbidden.append(f"robots.txt が {who} に禁じています: {', '.join(stop)}")
-                part = sorted({b for p in paths for b in blocks_below(rules, str(p))})
-                if part and not stop and who == str(agent or "*"):
-                    notes.append(f"取りに行く場所の下に、{who} に禁じている所があります: {', '.join(part[:5])}"
-                                 + (f" ほか {len(part) - 5}" if len(part) > 5 else ""))
+                stop = tuple(str(p) for p in paths if not allowed(rules, str(p)))
+                part = tuple(sorted({b for p in paths for b in blocks_below(rules, str(p))}))
+                if who in others:
+                    rest += [who] if stop else []
+                elif stop:
+                    stops.setdefault(stop, []).append(who)
+                elif part:
+                    parts.setdefault(part, []).append(who)
+            forbidden += [f"robots.txt が {'・'.join(w)} に禁じています: {', '.join(s)}" for s, w in stops.items()]
+            notes += [f"取りに行く場所の下に、{'・'.join(w)} に禁じている所があります: {', '.join(p[:5])}"
+                      + (f" ほか {len(p) - 5}" if len(p) > 5 else "") for p, w in parts.items()]
+            if rest:
+                notes.append(f"robots.txt は、ほかの名前にも禁じています（AI の名前かどうかは見分けていません）: {', '.join(rest)}")
             signal = [x for x in text.lower().splitlines() if x.strip().startswith("content-signal")]
             if any(re.search(r"ai-input\s*=\s*no", x) for x in signal):
                 forbidden.append("robots.txt の Content-Signal が、AI への入力を禁じています")
@@ -221,40 +267,136 @@ def hosts_in(text):
     return {h for h in found if not LOCAL.search(h)}
 
 
-def find_fetchers(root, files):
-    """{道具: 行き先のホスト}・手元のサーバーだけへ行く道具・見た本数を返す。"""
-    out, near, seen = {}, [], 0
-    for f in files:
-        if Path(f).suffix.lower() not in SCRIPTS:
-            continue
-        seen += 1
-        text = (root / f).read_text(encoding="utf-8", errors="replace")
-        if FETCH.search(code_only(text)):
-            hosts = hosts_in(text)
-            if not hosts and HERE.search(code_only(text)):
-                near.append(f)
+def is_script(root, f):
+    """道具か。拡張子が無くても、1行目に回し方（#!）があれば道具。"""
+    if Path(f).suffix:
+        return Path(f).suffix.lower() in SCRIPTS
+    with open(root / f, "rb") as h:
+        return h.read(2) == b"#!"
+
+
+class Code:
+    """案件の中の道具と、その道具が読み込む・呼ぶ道具。"""
+
+    def __init__(self, root, files):
+        self.root = root
+        self.text = {f: (root / f).read_text(encoding="utf-8", errors="replace") for f in files if is_script(root, f)}
+        self.code = {f: code_only(t) for f, t in self.text.items()}
+        self.hosts = {f: hosts_in(t) for f, t in self.text.items()}
+        self._uses, self.by_name = {}, {}
+        for f in self.text:
+            self.by_name.setdefault(Path(f).name, []).append(f)
+
+    def uses(self, f):
+        """f に名前が書いてある、ほかの道具。"""
+        if f in self._uses:
+            return self._uses[f]
+        code, here = self.code.get(f) or code_only(self.text[f]), Path(f).parent
+        out = {g for w in set(re.findall(r"[\w.-]+\.\w+", code)) & self.by_name.keys() for g in self.by_name[w] if same_file(code, w, g)}
+        if f.endswith(".py"):
+            mods = [m for a, b in re.findall(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w., ]+))", code, re.M)
+                    for m in re.split(r"[,\s]+", a or b) if m]
+            out |= {g for m in mods for g in ((here / (m.strip(".").replace(".", "/") + ".py")).as_posix(),) if g in self.text}
+        else:                                    # 拡張子を書かない読み込み
+            for w in re.findall(r"(?:from|import|require)\s*\(?\s*[\"'](\.[^\"']+)[\"']", code):
+                stem = posixpath.normpath((here / w).as_posix())
+                out |= {stem + x for x in SCRIPTS if stem + x in self.text}
+        self._uses[f] = out - {f}
+        return self._uses[f]
+
+    def reach(self, f):
+        """f と、f から届く道具。"""
+        seen, todo = [], [f]
+        while todo:
+            g = todo.pop()
+            if g in seen or g not in self.text or Path(g).name == Path(__file__).name:
+                continue
+            seen.append(g)
+            todo += sorted(self.uses(g))
+        return seen
+
+
+def same_file(text, name, path):
+    """text に書いてある name が、path を指しうるか。フォルダまで書いてあって違えば、別の同じ名前の物。"""
+    for m in re.finditer(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", text):
+        token = re.search(r"[^\s\"'`(),;=]*$", text[max(0, m.start() - 300):m.start()])[0] + name
+        t = re.sub(r"^(?:\.{1,2}/)+", "", token)
+        if "$" in t or "{" in t or path == t or path.endswith("/" + t) or t.endswith("/" + path):
+            return True
+    return False
+
+
+def find_fetchers(code):
+    """{道具: 行き先のホスト}・手元のサーバーだけへ行く道具を返す。"""
+    out, near = {}, []
+    for f in code.text:
+        text = code.code[f]
+        if FETCH.search(text):
+            hosts = {h for g in code.reach(f) for h in code.hosts[g]}
+            if not hosts and HERE.search(text):
+                near.append(f + ("（行き先を外からも受け取る）" if GIVEN.search(text) else ""))
             else:
                 out[f] = hosts
-    return out, near, seen
+    return out, near
 
 
-def direct_calls(root, files, scripts):
-    """検査の入口・CI・package.json で、`--run` を通さずに取得の道具を呼ぶ行。"""
+def astray(texts, sources, skip):
+    """（台帳から外れた行き先, 照らせなかった行き先）。texts は {名前: 中身}、sources はその道具の情報源。"""
+    bad, dim, read = [], [], False
+    for name, text in texts.items():
+        code = NAMESPACES.sub("", code_only(text))
+        for host, rest in dict.fromkeys(ADDRESS.findall(code)):
+            host = host.lower()
+            if LOCAL.search(host) or host in skip:
+                continue
+            read = True
+            mine = [s for s in sources if s["host"].lower() == host]
+            if not mine:
+                bad.append(f"{name} が、書いてある情報源に無いサイトへ行きます: {host}")
+                continue
+            cut = FILLED_LATER.search(rest)
+            path = urllib.parse.unquote(re.split(r"[?#]", rest[:cut.start()] if cut else rest)[0].rstrip(").,;]"))
+            if "/.." in path:
+                path = posixpath.normpath(path)
+            allow = [str(p) for s in mine for p in (s.get("paths") if isinstance(s.get("paths"), list) else [])]
+            terms = {urllib.parse.urlsplit(str((s.get("terms") or {}).get("url") or "")).path for s in mine
+                     if isinstance(s.get("terms"), dict)}
+            if not allow or path == "/robots.txt" or (path and path in terms) or any(path.startswith(p) for p in allow):
+                continue
+            if any(p.startswith(path) for p in allow):   # `BASE = "https://…"` の後に足す形。どこへ行くかは読めない
+                away = [w for w in dict.fromkeys(re.findall(r"[\"'`](/[^\s\"'`]*)", code))
+                        if not any(w.startswith(p) or p.startswith(w) for p in allow)]
+                dim.append(f"{name} の https://{host}{path} の先（paths は {', '.join(allow)}）"
+                           + (f"。コードに paths の外の字があります: {', '.join(away[:5])}" if away else ""))
+            else:
+                bad.append(f"{name} が、{host} の paths（{', '.join(allow)}）の外へ行きます: {path}")
+    if not read:
+        dim.append(f"{next(iter(texts))} の行き先（アドレスがコードに書いてありません）")
+    return list(dict.fromkeys(bad)), list(dict.fromkeys(dim))
+
+
+def direct_calls(root, files, scripts, code):
+    """検査の入口・CI・package.json・ほかの道具で、`--run` を通さずに取得の道具を呼ぶ行。"""
     out = []
     for f in files:
         p = Path(f)
-        if not (p.suffix == ".sh" or p.name in ("package.json", "Makefile")
-                or f.startswith(".github/workflows/") or f.startswith(".githooks/")):
+        entry = (p.suffix == ".sh" or p.name in ("package.json", "Makefile")
+                 or f.startswith(".github/workflows/") or f.startswith(".githooks/"))
+        if not entry and not (f in code.text and CALLS.search(code.code[f])):
             continue
-        text = (root / f).read_text(encoding="utf-8", errors="replace").replace("\\\n", " ")
-        for n, line in enumerate(text.splitlines(), 1):
-            if line.lstrip().startswith("#"):
-                continue
-            for s in scripts:
-                if f != s and s in line and not re.search(
-                        r"source_permission_check\.py.*--run\b", line.split(s)[0]):
-                    out.append(f"{f}:{n} が {s} を --run を通さずに呼んでいます")
-    return out
+        text = (root / f).read_text(encoding="utf-8", errors="replace")
+        for s in scripts:
+            for m in re.finditer(r"(?<![\w-])" + re.escape(Path(s).name) + r"(?![\w-])", text) if f != s else ():
+                start = text.rfind("\n", 0, m.start()) + 1
+                end = text.find("\n", m.end())
+                line = text[start:end if end >= 0 else len(text)]
+                # 呼び出しが何行かに分かれていても、手前に --run があれば通している
+                before = re.split(r"[;&|](?!\s*\\?\n)|\n\s*\n|(?<!\\)\n(?=\S)", text[max(0, m.start() - 400):m.start()])[-1]
+                if line.lstrip().startswith(("#", "//", "*")) or not same_file(line, Path(s).name, s) \
+                        or re.search(r"source_permission_check\.py[\s\S]*--run\b", before):
+                    continue
+                out.append(f"{f}:{text.count(chr(10), 0, m.start()) + 1} が {s} を --run を通さずに呼んでいます")
+    return list(dict.fromkeys(out))
 
 
 # ---- 動き ----
@@ -299,7 +441,8 @@ def check(root, today):
         for w in wrong:
             print(f"確かめていません: {w}")
         return 2
-    found, near, seen = find_fetchers(root, files)
+    code = Code(root, files)
+    (found, near), seen = find_fetchers(code), len(code.text)
     if near:
         print(f"手元のサーバーだけを開く道具 {len(near)} 本: {', '.join(near[:10])}"
               + (f" ほか {len(near) - 10} 本" if len(near) > 10 else ""))
@@ -324,22 +467,30 @@ def check(root, today):
         lost = [s for s in f["sources"] if s not in sources]
         if lost:
             bad.append(f"{f['name']} の情報源が台帳にありません: {', '.join(lost)}")
-        declared.setdefault(f["script"], set()).update(
-            sources[s]["host"].lower() for s in f["sources"] if s in sources)
+        declared.setdefault(f["script"], {}).update({s: sources[s] for s in f["sources"] if s in sources})
+    dim = []
+    for f, mine in declared.items():
+        if f in code.text:
+            wrong, dark = astray({g: code.text[g] for g in code.reach(f)}, list(mine.values()), skip)
+            bad += [w for w in wrong if "paths" in w or f not in found]    # 残りのサイトの違いは、下で言う
+            dim += dark
+        elif (root / f).is_file():
+            dim.append(f"{f}（道具として読めないファイルです。git に無いか、拡張子を知りません）")
     for f, hosts in found.items():
-        out = hosts - skip - declared.get(f, set())
+        out = hosts - skip - {s["host"].lower() for s in declared.get(f, {}).values()}
         new = sorted(out - known)
         if new:
             bad.append(f"{f} が、台帳に無いサイトへ行きます: {', '.join(new)}")
         old = sorted(out & known)
         if old:
-            bad.append(f"{f} が {', '.join(old)} へ行きますが、fetchers に載っていません")
+            bad.append(f"{f} が {', '.join(old)} へ行きますが、fetchers に載っていません" if f not in declared
+                       else f"{f} が {', '.join(old)} へ行きますが、fetchers の sources に書いてありません")
         hit = [g for g in globs if fnmatch.fnmatch(f, g)] if not hosts else []
         for g in hit:
             globs[g] += 1
         if not hosts and not hit and f not in declared:
             unsure.append(f"{f} は通信しますが、行き先が読めません。fetchers に載せて sources を書いてください")
-    bad += direct_calls(root, files, sorted(declared))
+    bad += direct_calls(root, files, sorted(declared), code)
     for s in led["sources"]:
         u, no, notes = judge(s, root, today)
         unsure += [f"{s['id']}（{s['host']}）: {x}" for x in u]
@@ -354,6 +505,8 @@ def check(root, today):
             print(f"行き先を読まない: {n['script']}（{globs[n['script']]} 本・{n['why']}）")
         else:
             bad.append(f"notSources の {n['script']} が、行き先の読めない道具のどれにも当たりません")
+    for x in dim:
+        print(f"**照らしていません**: {x}")
     print(f"スクリプト {seen} 本・通信する道具 {len(found)} 本・台帳の道具 {len(led['fetchers'])} 本・"
           f"情報源 {len(led['sources'])} 件")
     for b in bad:
@@ -382,6 +535,21 @@ def guarded_run(root, name, command, today):
             if not any((root / c).resolve() == here for c in command):
                 why.append(f"コマンドが、台帳の道具（{f['script']}）を呼んでいません")
             sources = {s["id"]: s for s in led["sources"]}
+            mine = [sources[s] for s in f["sources"] if s in sources]
+            skip = {n["host"].lower() for n in led["notSources"] if n.get("host")}
+            files = tracked(root)
+            if files is None:
+                why.append("git の一覧を読めないので、道具の行き先を照らせません")
+            else:
+                # まだ git が見ていない道具（無視する設定の物）でも、いま回す物は必ず読む
+                code = Code(root, files)
+                if here.is_file() and f["script"] not in code.text:
+                    code.text[f["script"]] = here.read_text(encoding="utf-8", errors="replace")
+                wrong, dark = astray({g: code.text[g] for g in code.reach(f["script"])} or {f["script"]: ""}, mine, skip)
+                more, _ = astray({"コマンド": " ".join(command)}, mine, skip)
+                why += wrong + more
+                for x in dark:
+                    print(f"**照らしていません**: {x}")
             for sid in f["sources"]:
                 if sid not in sources:
                     why.append(f"情報源が台帳にありません: {sid}")
@@ -500,7 +668,7 @@ def self_test():
     quiet = {"get.py": "import sys\nsys.exit(7)\n"}
     ai = "User-agent: *\nAllow: /\n\nUser-agent: ClaudeBot\nUser-agent: GPTBot\nDisallow: /\n"
     case("回して、番号をそのまま返す", 7, [], run=go, files=quiet)
-    case("AI だけ禁じるサイト（点検）", 0, ["禁止: ex", "ClaudeBot に禁じています", "本人に聞きます"], robots=ai)
+    case("AI だけ禁じるサイト（点検）", 0, ["禁止: ex", "ClaudeBot・GPTBot に禁じています", "本人に聞きます"], robots=ai)
     case("AI だけ禁じるサイト（回さない）", 2, ["回していません", "ありません。行くかどうかを本人に"],
          run=go, files=quiet, robots=ai)
     yes = {"answers": [{"date": "2026-12-24", "go": True, "quote": "行ってください"}]}
@@ -523,6 +691,51 @@ def self_test():
          robots="User-agent: *\n" + "".join(f"Disallow: /docs/{i}\n" for i in range(6)))
     case("回すときも、下の禁止を知らせる", 7, ["注意: ex"], run=go, files=quiet,
          robots="User-agent: *\nDisallow: /docs/x\n")
+    # 行き先を、回す前にも照らす
+    def goes(url, more=""):
+        return {"get.py": f"import urllib.request, sys\nU = '{url}'\n{more}\nsys.exit(7)\n"}
+    docs, other = "https://www.site-a.jp/docs/1", "https://www.site-b.jp/x"
+    two = {**led, "sources": [good, {**good, "id": "b", "host": "www.site-b.jp", "paths": ["/x"]}]}
+    for label, body, words in (
+            ("台帳に無いサイトへも行く", goes(docs, f"V = '{other}'"), ["回していません", "情報源に無いサイトへ行きます: www.site-b.jp"]),
+            ("paths の外へ行く", goes("https://www.site-a.jp/private/1"), ["回していません", "の外へ行きます: /private/1"]),
+            ("上のフォルダへ戻って外へ行く", goes("https://www.site-a.jp/docs/../private/1"), ["の外へ行きます: /private/1"]),
+            ("決まらない部分の手前で、もう外", goes("https://www.site-a.jp/private/{n}"), ["の外へ行きます: /private/"]),
+            ("呼んだ先の道具が、台帳に無いサイトへ行く", {**goes(docs, "R = 'lib/real.py'"), "lib/real.py": f"U = '{other}'\n"}, ["lib/real.py が、書いてある"]),
+            ("読み込んだ部品が、paths の外へ行く", {**goes(docs, "import part"), "part.py": "U = 'https://www.site-a.jp/private/'\n"}, ["part.py が、www.site-a.jp の paths"])):
+        case(label + "（回さない）", 2, words, run=go, files=body)
+        case(label + "（点検）", 1, words[-1:] if "paths" in label or "外" in label else ["www.site-b.jp"], files=body)
+    case("台帳の別の情報源なのに、この道具に書いていない（回さない）", 2, ["無いサイトへ行きます: www.site-b.jp"], run=go, ledger=two, files=goes(docs, f"V = '{other}'"))
+    case("台帳の別の情報源なのに、この道具に書いていない（点検）", 1, ["fetchers の sources に書いてありません"], ledger=two, files=goes(docs, f"V = '{other}'"))
+    case("コマンドに書いた行き先", 2, ["コマンド が、書いてある"], run=[*go, other], files=goes(docs))
+    case("コマンドに書いた場所", 2, ["の外へ行きます: /private/"], run=[*go, "https://www.site-a.jp/private/"], files=goes(docs))
+    for more in ("robots.txt", "u"):                      # robots.txt と規約の頁は、paths の外でもよい
+        case("確認の頁: " + more, 7, [], run=go, files=goes(docs, f"V = 'https://www.site-a.jp/{more}'"),
+             src={"terms": {**good["terms"], "url": "https://www.site-a.jp/u"}})
+    case("数えないサイトへも行く", 7, [], run=go, files=goes(docs, f"V = '{other}'"),
+         ledger={**led, "notSources": [{"host": "www.site-b.jp", "why": "契約した API"}]})
+    case("git が見ない道具も、回すなら読む", 2, ["の外へ行きます"], run=go, files={**goes("https://www.site-a.jp/private/"), ".gitignore": "get.py\n"})
+    # 場所までは読めないとき。**名前を出す**
+    base = goes("https://www.site-a.jp", "P = U + '/private/'")
+    for kw, want in (({}, 0), ({"run": go}, 7)):
+        case("場所を後から足す", want, ["**照らしていません**: get.py の https://www.site-a.jp の先", "外の字があります: /private/"], files=base, **kw)
+        case("行き先を外から受け取る", want, ["**照らしていません**: get.py の行き先"], files={"get.py": "import requests, sys\nU = sys.argv[1:]\nsys.exit(7)\n"}, **kw)
+    # 道具の見つけ方・呼び方
+    for label, f, body in (("別の名前で読み込む", "b.py", f"import requests as rq\nrq.get('{other}')\n"), ("関数だけ読み込む", "b.py", f"from requests import get\nget('{other}')\n"),
+                           ("拡張子の無い道具", "bin/b", f"#!/bin/sh\ncurl {other}\n")):
+        case(label, 1, ["台帳に無いサイトへ行きます: www.site-b.jp"], files={f: body})
+    case("手元の字があっても、外から受け取る", 0, ["m.mjs（行き先を外からも受け取る）"], files={"m.mjs": "const u = process.argv[2] ?? 'http://localhost:1'\nawait page.goto(u)\n"})
+    deep = {**led, "fetchers": [{"name": "docs", "script": "t/get.py", "sources": ["ex"]}]}
+    for label, f, body in (("Python から", "all.py", "import subprocess\nsubprocess.run(['python3', 't/get.py'])\n"), ("cd してから", "v.sh", "cd t && python3 get.py\n"), ("変数のフォルダで", "v.sh", 'python3 "$T/get.py"\n')):
+        case(label + "直接呼ぶ", 1, [f"{f}:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, f: body})
+    case("別のフォルダの同じ名前", 0, [], ledger=deep, files={"get.py": None, "t/get.py": get, "u/get.py": "print(1)\n", "v.sh": "python3 u/get.py\n"})
+    case("何行かに分けて --run を通す", 0, [], files={"all.py": "import subprocess\nsubprocess.run(['python3', 'source_permission_check.py',\n    '--run', 'docs', '--',\n    'python3', 'get.py'])\n"})
+    # 禁止の読み方
+    case("版まで書いた禁止", 2, ["ClaudeBot に禁じています"], run=go, files=quiet, robots="User-agent: ClaudeBot/1.0\nDisallow: /\n\nUser-agent: *\nAllow: /\n")
+    case("ほかの AI の名前だけの禁止", 2, ["OAI-SearchBot・Bytespider に禁じています"], run=go, files=quiet, robots="User-agent: Bytespider\nUser-agent: OAI-SearchBot\nDisallow: /\n")
+    case("AI かどうか分からない名前の禁止", 0, ["ほかの名前にも禁じています", "somebot"], robots="User-agent: SomeBot\nDisallow: /\n")
+    case("AI の名前にだけ、下の一部を禁じる", 0, ["GPTBot に禁じている所があります: /docs/a/"], robots="User-agent: GPTBot\nDisallow: /docs/a/\n\nUser-agent: *\nAllow: /\n")
+    case("古い確認", 0, ["robots.txt を確かめたのは 722 日前"], src={"robots": {**good["robots"], "checkedAt": "2025-01-01"}})
     case("台帳が無ければ回さない", 2, [f"{LEDGER} がありません"], run=go, files=quiet, ledger=None)
     case("壊れた台帳なら回さない", 2, ["読めません"], run=go, files=quiet, ledger="{")
     case("名前が無い", 2, ["fetchers にありません"], run=go, files=quiet, name="zz")

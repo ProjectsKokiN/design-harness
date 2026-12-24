@@ -8,21 +8,30 @@ Web の画面の側は `engine/web_declared.mjs` が同じ決まりで見る（`
 - `decision` は、決定の記録に**その番号（か見出し）があり、引用した文がそこにある**ことまで確かめる。取り消された決定も落とす
 - `undecided` は通すが、毎回「本人の判断待ち」として出す
 - **限界**: 引用した文が、その例外を本当に認めているかは分からない（監査が読む）
+- **取り消しと読む書き方**: `supersedes: 見出し`・`supersedes: 決定137、決定138`・`決定137 を（は・の）取り消し・取り消す・廃止・撤回・無効・破棄`
+  ・`取り消し: 決定137`・その決定の `状態: 取り消し`。番号は「と」「、」「・」で並べてよい
+- **読めない書き方**（引用しても落ちません）: `137 を取り消す`（「決定」が無い）・`決定137 をやめる`・`決定137 を置き換える`・`決定137〜140 を取り消す`（あいだの番号）。
+  `supersedes:` で書き直してください。`supersedes: 114（…の部分だけ）` と `supersedes: [log:297,298]` も、丸ごとの取り消しとは読みません（一部だけなら `supersedes-part:`）。逆に「決定137 は、廃止した帯の代わりに置く」は、取り消しと読みます（止まる側の間違い）
 """
 import re
 import unicodedata
 from pathlib import Path
 
-CITES = re.compile(r"(?:決定\s*(?:No\.?\s*|#)?|log:\s*)([0-9]+)", re.I)
-NOT = r"(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな)"
-DROPPED = re.compile(r"状態\**\s*[:：]\s*\**\s*(?:取り?消|廃止|撤回)" + NOT)
-DROPS = re.compile(r"(?:決定\s*|log:\s*)([0-9]+)\s*(?:は|を)[、\s]*(?:取り?消し?|廃止|撤回)" + NOT, re.I)
+REF = r"(?:決定\s*(?:No\.?\s*|#)?|log:\s*)"
+CITES = re.compile(REF + r"([0-9]+)", re.I)
+#: 並べた番号。「決定137 と決定138」「決定137・138」
+REFS = rf"({REF}[0-9]+(?:\s*(?:と|や|、|,|・|および|及び)\s*(?:{REF})?[0-9]+(?![0-9]*[-.年月]))*)"
+NOT = r"(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな|(?:に|と)(?:は?しな|は?しませ)|では?(?:な|あ)|し?(?:は|を|も)\s*(?:しな|しませ|見送|やめ))"
+GONE = r"(?:取り?消し?|廃止|撤回|無効|破棄)"
+DROPPED = re.compile(r"状態\**\s*[:：]\s*\**\s*" + GONE + NOT)
+DROPS = (re.compile(REFS + r"\s*(?:は|を|の)[、\s]*" + GONE + NOT, re.I), re.compile(GONE + r"\**\s*:\s*\**\s*" + REFS, re.I))
+LISTED = re.compile(rf"\s*(?:{REFS}|([0-9]+(?:\s*[、,・]\s*[0-9]+)+|[0-9]+(?=\s*\((?![^)]*(?:だけ|部分)))))", re.I)
 DATES = re.compile(r"[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?")
 HEAD = re.compile(r"^##\s+(?!#)(.+?)\s*$")
 NUM = re.compile(r"^([0-9]+)[.)]\s+([0-9]{4}-[0-9]{2}-[0-9]{2})?")
 #: 一部だけの置き換え（書き方は decisions_check.py）。置き換えられた文は、もう引用できない
-PART = re.compile(r"supersedes-part:\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$", re.M | re.I)
-SUPERSEDES = re.compile(r"supersedes:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+PART = re.compile(r"supersedes-part[:：]\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$", re.M | re.I)
+SUPERSEDES = re.compile(r"supersedes[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 
 
 class CannotTell(Exception):
@@ -41,6 +50,19 @@ def cited(s):
     return CITES.findall(unicodedata.normalize("NFKC", s))
 
 
+def dropped(s):
+    """文の中で取り消された決定の番号。"""
+    return [n for rx in DROPS for refs in rx.findall(unicodedata.normalize("NFKC", s)) for n in re.findall("[0-9]+", refs)]
+
+
+def targets(s, known):
+    """`supersedes:` の後ろが指す物。**見出しそのものなら、その見出しだけ**。番号の並びなら、全部の番号。"""
+    if s in known:
+        return [s]
+    m = LISTED.match(unicodedata.normalize("NFKC", s))
+    return re.findall("[0-9]+", m[1] or m[2]) if m else [s]
+
+
 def entries_of(text):
     out, fence, open_, titled = [], False, False, False
     for line in text.splitlines():
@@ -52,7 +74,9 @@ def entries_of(text):
             continue
         # 見出しの中の番号つきの箇条書きは、その決定の文。日付で始まる番号だけを別の決定と読む
         if head:
-            out.append({"ids": [head[1], *(i for n in cited(head[1]) for i in (n, f"log:{n}"))], "body": ""})
+            # 「決定137 の取り消し」という見出しは、決定137 そのものではない
+            gone = dropped(head[1])
+            out.append({"ids": [head[1], *(i for n in cited(head[1]) if n not in gone for i in (n, f"log:{n}"))], "body": ""})
             open_ = titled = True
         elif num and (not titled or num[2]):
             out.append({"ids": [num[1], f"log:{num[1]}"], "body": ""})
@@ -60,8 +84,9 @@ def entries_of(text):
         if open_:
             out[-1]["body"] += line + "\n"
     parts = [(t.strip("*").strip(), flat(q)) for e in out for t, q in PART.findall(e["body"])]
-    dead = {s.strip("*").strip() for e in out for s in SUPERSEDES.findall(e["body"])}
-    dead |= {n for e in out for n in DROPS.findall(unicodedata.normalize("NFKC", e["body"])) if n not in e["ids"]}
+    known = {i for e in out for i in e["ids"]}
+    dead = {n for e in out for s in SUPERSEDES.findall(e["body"]) for n in targets(s.strip("*").strip(), known)}
+    dead |= {n for e in out for n in dropped(e["body"]) if n not in e["ids"]}
     for e in out:
         e["dead"] = any(i in dead for i in e["ids"]) or bool(DROPPED.search(e["body"]))
         e["gone"] = [q for t, q in parts if t in e["ids"]]
@@ -70,7 +95,7 @@ def entries_of(text):
 
 def living(e):
     """引用してよい文。取り消しの行（前の決定の写し）と、一部だけ置き換えられた文を抜く。"""
-    body = flat(re.sub(r"^.*supersedes(?:-part)?:.*$", "\0", e["body"], flags=re.M | re.I))
+    body = flat(re.sub(r"^.*supersedes(?:-part)?[:：].*$", "\0", e["body"], flags=re.M | re.I))
     for q in e["gone"]:
         body = body.replace(q, "\0")
     return body

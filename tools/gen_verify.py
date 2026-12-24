@@ -61,8 +61,9 @@
 ## この検査が捕まえないもの
 
 - 台帳に載っていない、`gen_*` ではない道具（別の置き場の物は、台帳に書いた分だけ見る）
-- 環境変数や引数で渡された一時フォルダ（コードにパスが書いていない）
-
+- 環境変数や引数で渡された一時フォルダ（コードにパスが書いていない。`Path.home()`・`expanduser`・`$HOME`・シェルの `~/`・
+  `tempfile.gettempdir()`・`os.tmpdir()` は見ます。その場で作って消す `mkdtemp`・`TemporaryDirectory` は落としません）
+- 前の自分の出力を読んで、足さずに書き直すだけの生成器（原本が無くても「変化なし」になる。要る原本を `needs` に書くと「未実施」になります）
 - 生成器のロジックの誤り（べき等でも間違った値を作れる）。それは
   `token_coverage_check` と照合テストの領域
 - 生成器の入力が書き出しかどうか（`gen_input_check.py` の担当）
@@ -88,6 +89,12 @@ from stage_run import check_needs, parse_need
 
 #: 一時フォルダと、個人のフォルダ。**ほかの回・ほかの機体には無い**
 SCRATCH = re.compile(r"(?<![\w.])(?:/private)?/tmp/|/var/folders/|scratchpad|(?<![\w.])/(?:Users|home)/[^/\s\"']+/|[A-Za-z]:[\\\\/]+Users[\\\\/]", re.I)
+#: パスの字を書かずに、個人のフォルダ・一時フォルダを指す書き方
+HOMES = re.compile(r"\bPath\.home\(|\bexpanduser\(|\$\{?(?:HOME|TMPDIR|USERPROFILE)\b|\b(?:HOME|USERPROFILE|TMPDIR)[\"']\s*[\])]|\benv\.(?:HOME|USERPROFILE|TMPDIR)\b"
+                   r"|\bgettempdir\w*\(|\bos\.(?:homedir|tmpdir)\(|(?<![\w.])(?:homedir|tmpdir)\(\)|\bsystemTemp\b|\bNS(?:TemporaryDirectory|HomeDirectory)\b|\btemporaryDirectory\b|\bhomeDirectoryForCurrentUser\b")
+#: その回だけの置き場を作る書き方。前の回の物を読まない
+TILDE = re.compile(r"(?:^|[\s=\"'(:])~/")      # シェルだけ。ほかの言語の `~/` は、案内の文に書いてあるだけで開かれない
+FRESH = re.compile(r"mkdtemp|mkstemp|TemporaryDirectory\(|TemporaryFile\(|createTemp")
 MARK_NS = 1_000_000_000            # 書いたかを見る印（1970年の時刻）。生成器が書けば、必ず変わる
 
 
@@ -160,7 +167,8 @@ def source_errors(root, path, g):
         parts += [(q, q.read_text(encoding="utf-8", errors="replace")) for q in sorted(path.parent.glob("*" + path.suffix))
                   if q != path and re.search(rf"(?<![\w-]){re.escape(q.stem)}(?![\w-])", code)]
     hits = [f"{q.name}:{i} {line.strip()[:70]}" for q, text in parts for i, line in enumerate(text.splitlines(), 1)
-            if SCRATCH.search(line) and not line.strip().startswith(("#", "//", "*", "/*"))]
+            if (SCRATCH.search(line) or HOMES.search(line) and not FRESH.search(line)
+                or q.suffix == ".sh" and TILDE.search(line)) and not line.strip().startswith(("#", "//", "*", "/*"))]
     if hits and "scratch" not in g:
         errs.append("一時フォルダか個人のフォルダのパスを書いています（ほかの回・ほかの機体では回せません）: " + " / ".join(hits))
     elif hits:
@@ -547,6 +555,17 @@ def self_test():
         tmp_ = "/" + "tmp/"
         for line in (f"Path('{tmp_}x').exists()\n", "Path('" + "/Users" + "/who/x').exists()\n", "Path('C:" + chr(92) * 2 + "Users" + chr(92) * 2 + "who')\n", "x = '前の回の scratch" + "pad/a.json'\n"):
             want(1, f"一時フォルダ・個人のフォルダを読む生成器を通した: {line}", go(line + GOOD), "一時フォルダか個人")
+        for line in ("p = Path.home() / 'x.json'\n", "import os\np = os.path.expanduser('~/x.json')\n", "import os\np = os.environ['HOME'] + '/x'\n",
+                     "import tempfile\np = Path(tempfile.gettempdir()) / 'x.json'\n"):
+            want(1, f"個人のフォルダか一時フォルダを指す書き方を通した: {line}", go(line + GOOD), "一時フォルダか個人のフォルダ")
+        for line in ("process.env.HOME", "os.homedir()", "join(tmpdir(), 'x')", "cat $HOME/x", "cat ${TMPDIR}x", "Directory.systemTemp.path"):
+            check(HOMES.search(line) and not FRESH.search(line), f"個人のフォルダか一時フォルダを指す書き方を読まない: {line}")
+        want(0, "その場で作って消す置き場で落とした", go("import tempfile\nd = tempfile.mkdtemp(dir=tempfile.gettempdir())\nPath(d).rmdir()\n" + GOOD))
+        want(0, "似た名前か、案内の文で落とした", go("home = 'a/home.json'\nx = '取り直し方: ~/dev/x を見る'\n" + GOOD))
+        (root / "sh").mkdir(exist_ok=True)
+        for text, bad in (("cp ~/x y\n", 1), ("cp a~/x y\n", 0)):
+            (root / "sh" / "g.sh").write_text(text, encoding="utf-8")
+            check(len([e for e in source_errors(root, root / "sh" / "g.sh", {"out": "o"})[0] if "個人のフォルダ" in e]) == bad, f"シェルの ~/ を見分けない: {text}")
         want(0, "理由つきの一時フォルダで落とした", go(f"Path('{tmp_}x').exists()\n" + GOOD, scratch="書いて消すだけ"), "1 件を認めました", "書いて消すだけ")
         want(1, "当たらなくなった理由を残したまま通した", go(GOOD, scratch="書いて消すだけ"), "もうありません")
         want(0, "コメントと、よく似たパスで落とした", go(f"# {tmp_}x に置いていた\nx = 'design{tmp_}x'\n" + GOOD))

@@ -37,6 +37,8 @@
 
 無ければ `DECISIONS.md`・`design/DECISIONS.md`・`design/decisions/DECISIONS.md`・`docs/DECISIONS.md` を探し、
 2つ以上あれば、どれが正かを決められないので 2 で止まります。
+**記録ごとに、読めた決定の件数を出します。**1件も読めない記録が1つでもあれば 2 で止まります
+（この道具が読む決定は `## ` の見出しだけです。`137. …` のように番号で並べた記録は読めません）。
 
 ## 記録を移したとき（#222。移した回に、手で1回だけ回す）
 
@@ -56,11 +58,14 @@
 | 自分自身を取り消している | 落とす |
 | `supersedes-part` の引用が無い・短い・前の決定にその文が無い | 落とす |
 | **置き換えられた文を、実装が引用している** | 落とす |
+| 決定を1件も読めない記録がある | 確かめられなかった（2） |
 | 取り消しがあるのに、見る実装のファイルが1つも無い | 確かめられなかった（2） |
 
 ## 捕まえないもの
 
 - 決定の**中身が正しいか**
+- 依存と組み立ての出力（`node_modules`・`.next` など）の中の引用。**飛ばした数と場所は毎回出します。**
+  `build`・`out` という名前のフォルダは、git が無視している物だけを飛ばします
 - 取り消しを**書き忘れた**こと。書いていない取り消しは機械には見えません
   （**だから「決定が変わったら supersedes を書く」を手順に置きます**）
 - 確かめた方法: --self-test（4つそれぞれが仕込みで落ちること）
@@ -79,16 +84,18 @@ import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf
 #: 決定の見出しは `## ` だけ。`### ` は節の中の小見出し（「決めたこと」など）で、
 #: 同じ言葉が何度も出るのが普通（aub の実測: 53件の中に2つあった）
 HEAD_RX = re.compile(r"^##\s+(?!#)(.+?)\s*$", re.M)
-SUPERSEDES_RX = re.compile(r"supersedes:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+SUPERSEDES_RX = re.compile(r"supersedes[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 
 #: 一部だけの置き換え。前の決定の見出しと、置き換えた文の引用
-PART_RX = re.compile(r"supersedes-part:\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
+PART_RX = re.compile(r"supersedes-part[:：]\s*(.+?)\s*(?:\*\*)?\s*$", re.M | re.I)
 PART_BODY_RX = re.compile(r"(.+)\s*[/／]\s*「(.+)」$")
 
 CONFIG = "design/decisions.json"
 PLACES = ("DECISIONS.md", "design/DECISIONS.md", "design/decisions/DECISIONS.md", "docs/DECISIONS.md")
 #: 依存と組み立ての出力。人が書いた実装ではない
-SKIP = {"node_modules", ".next", "out", "build", ".git", ".dart_tool", "__pycache__"}
+SKIP = {"node_modules", ".next", ".git", ".dart_tool", "__pycache__"}
+#: 組み立ての出力にも、人が書いた実装のフォルダにも使う名前。**git が無視している物だけ**を飛ばす
+MAYBE = {"out", "build"}
 #: 移した行のうち、落ちていたら困る印
 MARKS = (("解釈", re.compile("解釈|受け取り方")), ("未決", re.compile("未決|未確定|判断待ち|確認待ち|undecided")),
          ("決定", re.compile("ユーザー確定|本人確定|決定|supersedes|取り消")))
@@ -109,13 +116,54 @@ def parse(text):
     return out
 
 
+def pointed(raw, names):
+    """`supersedes:` の後ろが指す見出し。「決定137」とだけ書いてあれば、その番号を持つ見出し。"""
+    from _declared import cited, dropped, targets
+    out = []
+    for t in targets(raw, set(names)):
+        hit = [n for n in names if t in cited(n) and t not in dropped(n)] if t not in names else []
+        out += hit if len(hit) == 1 else [t]
+    return out
+
+
 def flat(text):
     return re.sub(r"[\s*`]+", "", text)
 
 
-def impl_files(impl_dirs, suffixes):
-    return [f for d in impl_dirs if d.exists() for f in sorted(d.rglob("*"))
-            if f.suffix in suffixes and not SKIP & set(f.relative_to(d).parts) and f.is_file()]
+def ignored(root, files):
+    """files のうち、git が無視している物。git の外なら空（＝飛ばさずに読む）。"""
+    r = subprocess.run(["git", "-C", str(root), "check-ignore", "-z", "--stdin"], capture_output=True,
+                       input="\0".join(map(str, files)).encode())
+    return {Path(x) for x in r.stdout.decode("utf-8", "replace").split("\0") if x} if r.returncode == 0 else set()
+
+
+def impl_files(root, impl_dirs, suffixes):
+    """（見る実装, 飛ばした物 {場所: 数}）。"""
+    seen, maybe, skipped = [], [], {}
+
+    def skip(f, d, names):
+        parts = f.relative_to(d).parts
+        at = next(i for i, x in enumerate(parts) if x in names)
+        place = d.joinpath(*parts[:at + 1]).relative_to(root).as_posix()
+        skipped[place] = skipped.get(place, 0) + 1
+
+    for d in impl_dirs:
+        for f in sorted(d.rglob("*")) if d.exists() else ():
+            if f.suffix not in suffixes or not f.is_file():
+                continue
+            parts = set(f.relative_to(d).parts[:-1])
+            if parts & SKIP:
+                skip(f, d, SKIP)
+            else:
+                seen.append(f)
+                if parts & MAYBE:
+                    maybe.append((f, d))
+    drop = ignored(root, [f for f, _ in maybe]) if maybe else set()
+    for f, d in maybe:
+        if f in drop:
+            seen.remove(f)
+            skip(f, d, MAYBE)
+    return seen, skipped
 
 
 def quoted_in(files, phrase):
@@ -241,8 +289,10 @@ def main(argv=None):
     except (CannotTell, OSError, UnicodeDecodeError) as e:
         print(f"{e}\n  **確かめていません**（決定が無い、という意味ではありません）。", file=sys.stderr)
         return 2
-    items = [i for t in texts for i in parse(t)]
-    named = "・".join(str(f) for f in files)
+    each = [parse(t) for t in texts]
+    items = [i for x in each for i in x]
+    named = "・".join(f"{f}（{len(x)} 件）" for f, x in zip(files, each))
+    blank = [str(f) for f, x in zip(files, each) if not x]
     if olds:
         return report_moved(args.moved_from, olds, "\n".join(texts), named)
     if not items:
@@ -260,7 +310,7 @@ def main(argv=None):
 
     dead, parts = set(), []
     for it in items:
-        for s in it["supersedes"]:
+        for s in (n for raw in it["supersedes"] for n in pointed(raw, names)):
             if s == it["name"]:
                 errs.append(f"  「{it['name']}」が**自分自身を取り消しています**。")
                 continue
@@ -291,7 +341,7 @@ def main(argv=None):
     base = args.root.resolve()
     impl = [base / p for p in places]
     absent = [p for p, d in zip(places, impl) if not d.exists()]
-    seen = impl_files(impl, tuple(args.suffixes))
+    seen, skipped = impl_files(base, impl, tuple(args.suffixes))
     for s, phrase in [(s, s) for s in sorted(dead)] + parts:
         for f, line, snippet, exact in quoted_in(seen, phrase):
             how = ("**取り消された決定を実装が引用しています**" if exact
@@ -304,10 +354,19 @@ def main(argv=None):
 
     count = f"決定 {len(items)} 件 / 取り消し済み {len(dead)} 件 / 一部の置き換え {len(parts)} 件"
     looked = f"実装 {len(seen)} ファイル（{'・'.join(places)}）" + (f"。**無い置き場: {'・'.join(absent)}**" if absent else "")
+    if skipped:
+        looked += "\n  見ていない（依存か、組み立ての出力）: " + "・".join(f"{p} の {n} ファイル" for p, n in sorted(skipped.items()))
     if errs:
         print(f"決定の記録に問題があります（{count}・{named}）:", file=sys.stderr)
         print("\n".join(errs), file=sys.stderr)
+        if blank:
+            print(f"  **決定を1件も読めない記録もあります**: {'・'.join(blank)}", file=sys.stderr)
         return 1
+    if blank:
+        print(f"決定を1件も読めない記録があります: {'・'.join(blank)}（{count}・{named}）\n"
+              f"  決定の見出しは `## ` で書いてください。番号（`137. …`）で並べた記録は、この道具では読めません。\n"
+              f"  **その記録の取り消しと、実装の引用を確かめていません。**", file=sys.stderr)
+        return 2
     if (dead or parts) and not seen:
         print(f"取り消された文を、実装が引用していないかを**確かめていません**: 見る{looked}\n"
               f"  実装の置き場を、{CONFIG} の impl に書いてください（{count}）。", file=sys.stderr)
@@ -412,6 +471,16 @@ def self_test():
         if rc != 2:
             print(f"self-test NG: 決定0件で通した（{rc}）"); ok = False
 
+        # コロンが全角でも、番号だけで指しても、取り消しと読む
+        for ref in ("supersedes：決定137", "**supersedes: 決定137、決定138**", "supersedes: 決定137 帯の色を赤にする"):
+            rc, out = run(f"## 決定137 帯の色を赤にする\n\n本文\n\n## 決定138 字の色を黒にする\n\n本文\n\n## 決定139 青にする\n\n{ref}\n",
+                          "// 決定137 帯の色を赤にする\n")
+            if rc != 1 or "実装が引用しています" not in out:
+                print(f"self-test NG: 取り消しと読まない: {ref}（{rc}）\n{out}"); ok = False
+        rc, out = run("## 決定137 帯\n\n本文\n\n## 決定139 青にする\n\nsupersedes: 決定140\n")
+        if rc != 1 or "「140」" not in out:
+            print(f"self-test NG: 無い番号の取り消しを通した（{rc}）\n{out}"); ok = False
+
         # ─── 一部だけの置き換え（#222）
         def check(cond, msg):
             nonlocal ok
@@ -466,6 +535,32 @@ def self_test():
         (root / "web" / "a.css").write_text("/* ふつう */\n", encoding="utf-8")
         rc, out = bare()
         check(rc == 0 and "log-1.md" in out and "実装 1 ファイル" in out, f"宣言した場所を読まない: {out}")
+        # 決定を1件も読めない記録が混ざっている（番号で並べた記録）
+        (deep / "log-2.md").write_text("137. 2026-12-18 空の状態は出さない\n", encoding="utf-8")
+        rc, out = bare()
+        check(rc == 2 and "読めない記録があります" in out and "log-2.md（0 件）" in out and "log-1.md（1 件）" in out, f"読めない記録があるのに通した: {rc} {out}")
+        (root / "web" / "a.css").write_text("/* 次の決定ではなく、前の決定についての話 */\n", encoding="utf-8")
+        (deep / "log-1.md").write_text("## 前の決定についての話\n\n本文\n", encoding="utf-8")
+        (deep / "DECISIONS.md").write_text("## 次の決定\n\n**supersedes: 前の決定についての話**\n", encoding="utf-8")
+        rc, out = bare()
+        check(rc == 1 and "読めない記録もあります" in out, f"違反があるとき、読めない記録を言わない: {out}")
+        (deep / "log-2.md").unlink()
+        # `build`・`out` という名前のフォルダの実装。git が無視している物だけを飛ばす
+        (root / "web" / "a.css").write_text("/* ふつう */\n", encoding="utf-8")
+        for name in ("build", "x/out"):
+            made = root / "web" / name / "b.ts"
+            made.parent.mkdir(parents=True)
+            made.write_text("// 前の決定についての話\n", encoding="utf-8")
+            check(bare()[0] == 1, f"git の外で、{name} の実装を飛ばした")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            check(bare()[0] == 1, f"git がまだ見ていない {name} の実装を飛ばした")
+            (root / ".gitignore").write_text(f"/web/{name}/\n", encoding="utf-8")
+            rc, out = bare()
+            check(rc == 0 and f"web/{name} の 1 ファイル" in out and "web/node_modules の 1 ファイル" in out, f"飛ばした場所を言わない: {rc} {out}")
+            subprocess.run(["git", "add", "-f", str(made)], cwd=root, check=True)
+            check(bare()[0] == 1, f"git にある {name} の実装を飛ばした")
+            made.unlink()
+            (root / ".gitignore").unlink()
         for text in ("{}", '{"files": []}', '{"files": "DECISIONS.md"}', "こわれた", '{"files": ["無い.md"]}', '{"files": ["無い-*.md"]}'):
             conf.write_text(text, encoding="utf-8")
             check(bare()[0] == 2, f"読めない宣言・無い記録を通した: {text}")

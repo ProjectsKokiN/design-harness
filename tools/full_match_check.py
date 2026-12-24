@@ -211,6 +211,9 @@ def check_pair(pair, base):
     info.append(f"{name}: 原本 {len(src['pages'])} 頁・{len(src['items'])} 件（{src['readBy']}）／"
                 f"取り込み {len(taken['items'])} 件（{taken['readBy']}）／"
                 f"除外 原本 {s_out} 件・取り込み {t_out} 件／文が無いと宣言した頁 {len(declared)} 頁")
+    # 抜けた文を除外に書いても一致になる。**何をなぜ外したかを、毎回出す**
+    info += [f"{name}: 除外「{short(e['text'])}」" + (f"（{e['page']} 頁）" if e.get("page") is not None else "") + f" — {e['why']}"
+             for e in excludes]
     rows = []
     s_n, t_n = Counter(p for p, _ in s_items), Counter(p for p, _ in t_items)
     m_n, x_n, d_n = (Counter(p for p, _ in r) for r in (missing, extra, doubled))
@@ -319,7 +322,7 @@ def self_test():
     def less(base, i):
         return {**base, "items": [x for n, x in enumerate(base["items"]) if n != i]}
 
-    case("空白だけの違いは一致", 0, ["完全に一致", "除外 原本 1 件", "| 国語 | 2 | 2 | 2 | 2 | 0 |"])
+    case("空白だけの違いは一致", 0, ["完全に一致", "除外 原本 1 件", "国語: 除外「第1章」（1 頁） — 見出し", "| 国語 | 2 | 2 | 2 | 2 | 0 |"])
     case("表をファイルへ", 0, ["| **合計** | 2 頁 | 3 | 3 | 3 | 0 |"], table_to="o.md")
     case("途中で切れた文は一致にしない", 1, ["抜け 1 件", "余り 1 件", "一部だけが入っています"],
          t=swap(good_t, 0, text="言葉による見方・考え方を働かせ、"))

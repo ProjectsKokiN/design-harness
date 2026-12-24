@@ -68,6 +68,28 @@ const CITES = [
   [D({id: '136', says: '空の状態の画面'}), '記録にありません'], [D({id: '138', says: '空の状態の画面'}), '引用した文'], [D({id: '帯の色は青にする', says: '青にする。取り消し前の文'}), '取り消されて'], [D({id: '139', says: '囲みの中の番号'}), '記録にありません'],
 ];
 
+// 取り消しの書き方。[138 の文, 取り消された番号]
+const GONE = [['決定137 を取り消す', '137'], ['決定137は取り消し', '137'], ['決定137 の取り消し', '137'], ['決定137 と決定136 を取り消す', '136 137'], ['決定137・136 を取り消す', '136 137'], ['決定１３７、１３６ は廃止', '136 137'],
+  ['取り消し: 決定137', '137'], ['**取り消し**：決定137・決定136', '136 137'], ['決定137 は無効にする', '137'], ['決定137 を破棄する', '137'], ['決定 No.137 を撤回した', '137'], ['supersedes: 決定137', '137'], ['**supersedes: 決定137**', '137'], ['**supersedes：決定137、決定136**', '136 137'], ['supersedes: 137', '137'], ['supersedes: 137、136', '136 137'], ['supersedes: 125, 137', '137'], ['supersedes: 137（空の状態を作る）', '137'], ['supersedes: 137（字の部分だけ）', ''],
+  ['supersedes: 決定137（空の状態）', '137'], ['決定137 は取り消さない', ''], ['決定137 を無効にしない', ''], ['決定137 は無効ではない', ''], ['決定137 の取り消しはしない', ''], ['決定137 のとおり、決定136 を取り消す', '136'], ['決定137 に足す', '']];
+const HEADS = [['決定137 の取り消し', '137'], ['決定137 と決定136 を取り消す（決定139）', '136 137'], ['決定139 帯の余白', '']];
+const NOTE = '決定137 を補う帯の色（決定150）';        // 見出しそのものを指したら、中の番号は取り消さない
+const LOGS = [...GONE.map(([t]) => `136. 2026-12-17 前の決定\n137. 2026-12-18 空の状態は出さない\n138. 2026-12-19 ${t}\n`), ...HEADS.map(([t]) => `## 決定136 前の決定\n\n本文\n## 決定137 空の状態\n\n出さない\n## ${t}\n\n本文\n`),
+  `137. 2026-12-18 空の状態は出さない\n## ${NOTE}\n\n赤にする\n## 帯の色を変える\n\nsupersedes: ${NOTE}\n`];
+
+test('取り消しの書き方を読む。画面の側と Figma の側で同じ（#236）', () => {
+  const js = LOGS.map(t => entriesOf(t).filter(e => e.dead).map(e => e.ids[0]));
+  const code = `import json,sys
+sys.path.insert(0, sys.argv[1])
+import _utf8, _declared as d
+print(json.dumps([[e["ids"][0] for e in d.entries_of(t) if e["dead"]] for t in json.load(sys.stdin)]))`;
+  const run = spawnSync(process.env.PYTHON ?? 'python3', ['-c', code, fileURLToPath(new URL('../tools', import.meta.url))], {input: JSON.stringify(LOGS), encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), js);
+  const said = [...GONE, ...HEADS, [NOTE, NOTE]].map(([t, want], i) => [t, js[i].map(n => /^決定(\d+) [前空]/.exec(n)?.[1] ?? n).join(' '), want]);
+  assert.deepEqual(said.filter(([, got, want]) => got !== want), []);
+});
+
 test('例外の書き方と、決定の引用先を確かめる。画面の側と Figma の側で答えが同じ（#236）', async () => {
   const entries = entriesOf(LOG);
   const js = [...SHAPES.map(([d]) => shapeError(d)), shapeError({why: '理由'}, {needsDecision: false}), ...CITES.map(([d]) => citationError(d, entries)), citationError(CITES[1][0], null), ...CITES.slice(0, 2).map(([d]) => sayWhy(d)), waiting([]), waiting(SHAPES.map(s => s[0]))];

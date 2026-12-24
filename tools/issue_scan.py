@@ -543,6 +543,8 @@ def do_collect(root, st, a):
     if not fresh:
         print("新しい発言はありません（" + "、".join(since) + "）。入れなかった物: "
               + ("、".join(f"{k} {n}" for k, n in notes.most_common()) or "なし"))
+        if bad:
+            return stop("**読めなかった記録に、新しい発言があるかどうかは分かりません。**")
         return 0
     parts = split(fresh, a.max_chars or MAX_CHARS)
     now = parts[0]
@@ -800,6 +802,8 @@ def self_test():
         check(run(root, "--mark", load_state(root)["pending"]["until"]["ts"])[0] == 2, "**選んだ記録だけを読んで、全部を読んだことにした**")
         rc, said = run(root, "--collect", "--transcript", str(far / "s.jsonl"), str(tmp / "無い.jsonl"), "--out", str(out))
         check("読めなかった記録が 1 本" in said and "無い.jsonl" in out.read_text(encoding="utf-8"), "読めなかった記録を言わない")
+        late = ("--collect", "--since", "2030-01-01", "--transcript", str(far / "s.jsonl"))
+        check(run(root, *late)[0] == 0 and run(root, *late, str(tmp / "無い.jsonl"))[0] == 2, "読めない記録があるのに、新しい発言は無いとだけ言って通した")
 
         # ─── 初回の始まり
         root, d = case("start")

@@ -15,15 +15,21 @@ export const filled = v => typeof v === 'string' && v.trim() !== '';
 export const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const flat = s => s.replace(/[\s*`]+/g, '');
 // 決定の番号。「決定137」「log:137」。全角の数字・No. も同じ物と見る
-const CITES = /(?:決定\s*(?:No\.?\s*|#)?|log:\s*)(\d+)/gi;
+const REF = '(?:決定\\s*(?:No\\.?\\s*|#)?|log:\\s*)', CITES = new RegExp(`${REF}(\\d+)`, 'gi');
+// 並べた番号。「決定137 と決定138」「決定137・138」
+const REFS = `(${REF}\\d+(?:\\s*(?:と|や|、|,|・|および|及び)\\s*(?:${REF})?\\d+(?!\\d*[-.年月]))*)`;
 const cited = s => [...s.normalize('NFKC').matchAll(CITES)].map(m => m[1]);
-const NOT = '(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな)';
-// 取り消し。supersedes の行のほか、その決定の「状態: 取り消し」と、ほかの決定の「決定137 を取り消す」も読む
-const DROPPED = new RegExp(`状態\\**\\s*[:：]\\s*\\**\\s*(?:取り?消|廃止|撤回)${NOT}`), DROPS = new RegExp(`(?:決定\\s*|log:\\s*)(\\d+)\\s*(?:は|を)[、\\s]*(?:取り?消し?|廃止|撤回)${NOT}`, 'gi');
+const NOT = '(?!さな|しな|しませ|されな|されて(?:いな|いませ)|していな|(?:に|と)(?:は?しな|は?しませ)|では?(?:な|あ)|し?(?:は|を|も)\\s*(?:しな|しませ|見送|やめ))', GONE = '(?:取り?消し?|廃止|撤回|無効|破棄)';
+// 取り消し。supersedes の行のほか、その決定の「状態: 取り消し」と、ほかの決定の「決定137 を取り消す」「取り消し: 決定137」も読む。**読めない書き方は tools/_declared.py の冒頭**
+const DROPPED = new RegExp(`状態\\**\\s*[:：]\\s*\\**\\s*${GONE}${NOT}`), DROPS = [new RegExp(`${REFS}\\s*(?:は|を|の)[、\\s]*${GONE}${NOT}`, 'gi'), new RegExp(`${GONE}\\**\\s*:\\s*\\**\\s*${REFS}`, 'gi')];
+const LISTED = new RegExp(`^\\s*(?:${REFS}|(\\d+(?:\\s*[、,・]\\s*\\d+)+|\\d+(?=\\s*\\((?![^)]*(?:だけ|部分)))))`, 'i');
+const dropped = s => DROPS.flatMap(rx => [...s.normalize('NFKC').matchAll(rx)].flatMap(m => m[1].match(/\d+/g)));
+// supersedes の後ろが指す物。見出しそのものなら、その見出しだけ。番号の並びなら、全部の番号
+const targets = (s, known) => { const m = known.has(s) ? null : LISTED.exec(s.normalize('NFKC')); return m ? (m[1] ?? m[2]).match(/\d+/g) : [s]; };
 // 一部だけの置き換え（書き方は tools/decisions_check.py）。置き換えられた文は、もう引用できない
-const PART = /supersedes-part:\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$/gim;
+const PART = /supersedes-part[:：]\s*(.+?)\s*[/／]\s*「(.+)」\s*(?:\*\*)?\s*$/gim;
 // 引用してよい文。取り消しの行（前の決定の写し）と、一部だけ置き換えられた文を抜く
-const living = e => e.gone.reduce((b, q) => b.replaceAll(q, '\0'), flat(e.body.replace(/^.*supersedes(?:-part)?:.*$/gim, '\0')));
+const living = e => e.gone.reduce((b, q) => b.replaceAll(q, '\0'), flat(e.body.replace(/^.*supersedes(?:-part)?[:：].*$/gim, '\0')));
 const DATES = /\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g;
 
 // 決定の記録を、1件ずつに分ける。見出し（## …）か、行の頭の番号（137. …）で始まる
@@ -34,14 +40,15 @@ export function entriesOf(text) {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
     const head = fence ? null : /^##\s+(?!#)(.+?)\s*$/.exec(line), num = fence ? null : /^(\d+)[.)]\s+(\d{4}-\d{2}-\d{2})?/.exec(line);
     if (!fence && /^#\s/.test(line)) { open = titled = false; continue; }          // 別の章。前の決定の文に入れない
-    // 見出しの中の「決定137」も番号と見る
+    // 見出しの中の「決定137」も番号と見る。「決定137 の取り消し」という見出しは、決定137 そのものではない
     // 見出しの中の番号つきの箇条書きは、その決定の文。**日付で始まる番号だけ**を別の決定と読む
-    if (head) { out.push({name: head[1], ids: [head[1], ...cited(head[1]).flatMap(n => [n, `log:${n}`])], body: ''}); open = titled = true; }
+    if (head) { out.push({name: head[1], ids: [head[1], ...cited(head[1]).filter(n => !dropped(head[1]).includes(n)).flatMap(n => [n, `log:${n}`])], body: ''}); open = titled = true; }
     else if (num && (!titled || num[2])) { out.push({name: num[1], ids: [num[1], `log:${num[1]}`], body: ''}); open = true; }
     if (open) out.at(-1).body += line + '\n';
   }
-  const dead = new Set(out.flatMap(e => [...e.body.matchAll(/supersedes:\s*(.+?)\s*(?:\*\*)?\s*$/gim)].map(m => m[1].replace(/^\*+|\*+$/g, '').trim())));
-  for (const e of out) for (const m of e.body.normalize('NFKC').matchAll(DROPS)) if (!e.ids.includes(m[1])) dead.add(m[1]);
+  const known = new Set(out.flatMap(e => e.ids));
+  const dead = new Set(out.flatMap(e => [...e.body.matchAll(/supersedes[:：]\s*(.+?)\s*(?:\*\*)?\s*$/gim)].flatMap(m => targets(m[1].replace(/^\*+|\*+$/g, '').trim(), known))));
+  for (const e of out) for (const n of dropped(e.body)) if (!e.ids.includes(n)) dead.add(n);
   const parts = out.flatMap(e => [...e.body.matchAll(PART)].map(m => [m[1].replace(/^\*+|\*+$/g, '').trim(), flat(m[2])]));
   return out.map(e => ({...e, gone: parts.filter(([t]) => e.ids.includes(t)).map(([, q]) => q), dead: e.ids.some(i => dead.has(i)) || DROPPED.test(e.body)}));
 }
