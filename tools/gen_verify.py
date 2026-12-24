@@ -31,13 +31,37 @@
       ]
     }
 
+書ける物（#241）:
+
+| 欄 | 意味 |
+|---|---|
+| `file` | 台帳と同じフォルダの名前（`gen_*`）。**別の置き場の道具**（取得・変換など）は、案件の一番上からのパス（`scripts/gen-notes.py`） |
+| `out`・`outs` | 出す物。いくつあっても、全部を見る |
+| `args` | 渡す引数（文字列の配列） |
+| `needs` | 要る原本（`path:原本/本文.pdf::直し方`・`envpath:PDF_DIR` など。段の `needs` と同じ書き方） |
+| `idempotent` | false なら、出力の違いを見ない（**見ていない物として毎回出す**） |
+| `scratch` | 一時フォルダや個人のフォルダのパスを書いてよい理由 |
+
 **ここに手書きで並べない。** aub の 2026-08-29 の作り直し前、一覧が3か所にあって
 足し忘れが起きた。台帳とディスクの**両方向**を突き合わせる:
 
   - 台帳に載っていない生成器 → **載せないと誰も回さず、生成物だけが古くなる**
   - 台帳にあるのに実在しない生成器 → 綴りか削除
 
+## 落とすもの（#241）
+
+- 回しても、出す物を**書かない**（前からあるファイルのまま「変化なし」と言わない）
+- 出した物が、取り込み済みの物と違う・**2回目で変わる**（自分の出力を読んで足していく作り）
+- 台帳に書いていない、git にあるファイルを変える
+- 出した物は git にあるのに、生成器か、生成器が読む隣の部品が git に無い
+- 生成器が一時フォルダ・個人のフォルダのパスを読み書きする
+
+原本（`needs`）が無い機体では回さず、「一致を確かめていない」と名前を出して **2** で終わります。
+
 ## この検査が捕まえないもの
+
+- 台帳に載っていない、`gen_*` ではない道具（別の置き場の物は、台帳に書いた分だけ見る）
+- 環境変数や引数で渡された一時フォルダ（コードにパスが書いていない）
 
 - 生成器のロジックの誤り（べき等でも間違った値を作れる）。それは
   `token_coverage_check` と照合テストの領域
@@ -52,12 +76,19 @@
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+from stage_run import check_needs, parse_need
+
+#: 一時フォルダと、個人のフォルダ。**ほかの回・ほかの機体には無い**
+SCRATCH = re.compile(r"(?<![\w.])(?:/private)?/tmp/|/var/folders/|scratchpad|(?<![\w.])/(?:Users|home)/[^/\s\"']+/|[A-Za-z]:[\\\\/]+Users[\\\\/]", re.I)
+MARK_NS = 1_000_000_000            # 書いたかを見る印（1970年の時刻）。生成器が書けば、必ず変わる
 
 
 def _restore(path, before):
@@ -69,6 +100,74 @@ def _restore(path, before):
             path.write_bytes(before)
     except OSError:
         pass
+
+
+def outs_of(g):
+    """出す物を全部。`out`（1つ）と `outs`（配列）のどちらに書いてもよい。"""
+    return list(dict.fromkeys([*([g["out"]] if g.get("out") else []), *g.get("outs", [])]))
+
+
+def shape_error(g):
+    """台帳の1件の書き方の誤り。"""
+    def words(v):
+        return isinstance(v, list) and all(isinstance(x, str) and x for x in v)
+    if not isinstance(g, dict) or not isinstance(g.get("file"), str) or not g["file"]:
+        return "file（生成器）がありません"
+    if not isinstance(g.get("out", ""), str) or not words(g.get("outs", [])) or not outs_of(g):
+        return "out か outs（出す物のパス）がありません"
+    if not words(g.get("args", [])):
+        return "args は、文字列の配列で書きます"
+    if not words(g.get("needs", [])) or not all(parse_need(n) for n in g.get("needs", [])):
+        return "needs は、`path:原本/本文.pdf::直し方` の形の配列で書きます"
+    if "scratch" in g and not (isinstance(g["scratch"], str) and g["scratch"].strip()):
+        return "scratch には、理由を書きます"
+    return None
+
+
+def git(root, *args):
+    """git の答え（NUL 区切りの一覧）。git の作業ツリーでなければ None。"""
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    return [x for x in r.stdout.decode("utf-8", "replace").split("\0") if x] if r.returncode == 0 else None
+
+
+def tracked_state(root):
+    """git にある物のうち、いま変わっているファイルと、その中身。"""
+    names = git(root, "diff", "--name-only", "--relative", "-z")
+    return None if names is None else {n: _read(root / n) for n in names}
+
+
+def _read(path):
+    return path.read_bytes() if path.is_file() else None
+
+
+def source_errors(root, path, g):
+    """生成器そのものの問題（git に無い・一時フォルダを読む）。(違反, 注意)"""
+    errs, says = [], []
+    code = path.read_text(encoding="utf-8", errors="replace")
+    tracked, new = git(root, "ls-files", "-z"), git(root, "ls-files", "-o", "-z")
+    parts = [(path, code)]
+    if tracked is not None:
+        tracked, new = set(tracked), set(new or [])
+        rel = Path(os.path.relpath(path, root)).as_posix()
+        near = [n for n in new if (root / n).parent == path.parent and n != rel and Path(n).suffix == path.suffix
+                and re.search(rf"(?<![\w-]){re.escape(Path(n).stem)}(?![\w-])", code)]
+        absent = ([rel] if rel not in tracked else []) + sorted(near)
+        shown = [o for o in outs_of(g) if o in tracked]
+        if absent and shown:
+            errs.append(f"{'・'.join(shown)} は git にあるのに、作る側が git にありません: {'・'.join(absent)}")
+        elif absent:
+            says.append(f"まだ git にありません: {'・'.join(absent)}（出す物も、まだです）")
+        parts += [(q, q.read_text(encoding="utf-8", errors="replace")) for q in sorted(path.parent.glob("*" + path.suffix))
+                  if q != path and re.search(rf"(?<![\w-]){re.escape(q.stem)}(?![\w-])", code)]
+    hits = [f"{q.name}:{i} {line.strip()[:70]}" for q, text in parts for i, line in enumerate(text.splitlines(), 1)
+            if SCRATCH.search(line) and not line.strip().startswith(("#", "//", "*", "/*"))]
+    if hits and "scratch" not in g:
+        errs.append("一時フォルダか個人のフォルダのパスを書いています（ほかの回・ほかの機体では回せません）: " + " / ".join(hits))
+    elif hits:
+        says.append(f"一時フォルダか個人のフォルダのパス {len(hits)} 件を認めました — {g['scratch']}")
+    elif "scratch" in g:
+        errs.append("scratch の理由がありますが、当たるパスはもうありません。消してください")
+    return errs, says
 
 
 def main(argv=None):
@@ -104,11 +203,20 @@ def main(argv=None):
               f"  **『差分なし』は『何も生成していない』という意味になります。**",
               file=sys.stderr)
         return 1
+    odd = [f"{g.get('file') if isinstance(g, dict) else g}: {e}" for g in gens if (e := shape_error(g))]
+    if odd:
+        print(f"台帳の書き方が違います: {args.manifest}\n  " + "\n  ".join(odd), file=sys.stderr)
+        return 2
 
     on_disk = {p.name for p in here.glob("gen_*.py")} | {p.name for p in here.glob("gen_*.dart")} \
         | {p.name for p in here.glob("gen_*.mjs")} | {p.name for p in here.glob("gen_*.js")} \
         | {p.name for p in here.glob("gen_*.swift")}
-    listed = {g["file"] for g in gens}
+    far = [g["file"] for g in gens if "/" in g["file"]]      # 別の置き場の道具
+    gone = [f for f in far if not (root / f).is_file()]
+    if gone:
+        print(f"[NG] 台帳にあるのに実在しない道具: {gone}（{root} からのパスで書きます）", file=sys.stderr)
+        return 1
+    listed = {g["file"] for g in gens} - set(far)
     if on_disk - listed:
         print(f"[NG] 台帳に載っていない生成器があります: {sorted(on_disk - listed)}\n"
               f"  {args.manifest} に足してください。"
@@ -133,61 +241,116 @@ def main(argv=None):
               f" `gen_*.js`（{here} の中）{hint}", file=sys.stderr)
         return 1
 
-    failed, checked = [], 0
+    failed, checked, free, waiting = [], 0, [], []
+
+    def ng(name, msg):
+        print(f"[NG] {name}{msg}", file=sys.stderr)
+        failed.append(name)
+
     for g in gens:
-        out = root / g["out"]
+        name, outs = g["file"], [root / o for o in outs_of(g)]
+        path = root / name if "/" in name else here / name
+        errs, says = source_errors(root, path, g)
+        for e in errs:
+            ng(name, f" — {e}")
+        for w in says:
+            print(f"  注意: {name} — {w}")
+        lack = check_needs([_from(root, parse_need(n)) for n in g.get("needs", [])])
+        if lack:
+            waiting += outs_of(g)
+            print(f"  **未実施**: {name}（{'・'.join(outs_of(g))} が、生成し直した物と同じかを確かめていません）\n"
+                  + "\n".join(f"    {n['value']} が{n['why']}" + (f" → {n['how']}" if n["how"] else "") for n in lack))
+            continue
         # **バイトで読む**（2026-09-04・#2）。テキストで読んでいたので、PNG などの
         # binary を出す生成器は台帳に載せると UnicodeDecodeError で落ちた。
         # **載せられないものは、べき等の検査から漏れる。**
-        before = out.read_bytes() if out.exists() else None
-        cmd = _command(here / g["file"])
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=root)
-        if r.returncode != 0:
-            print(f'[NG] {g["file"]} が落ちました:\n{r.stdout}{r.stderr}', file=sys.stderr)
-            _restore(out, before)
-            failed.append(g["file"])
-            continue
-        after = out.read_bytes() if out.exists() else None
+        before = [_read(o) for o in outs]
+        around = tracked_state(root)
         # **実体を元に戻す**（2026-09-04・#5）。この道具は「生成し直すと変わるか」を
         # 見るだけで、**作業ツリーを変えてよいわけではない。**
-        # 実害（Windows・2026-09-02）: 機体をまたいで同じバイト列を出さない
-        # 生成器があり、`verify.sh` を回すだけで作業ツリーが汚れた。
-        # しかも NG の文言が「**生成器を通さず手で直しています**」と
-        # **原因を誤って断定する**（手では直していない）。
-        _restore(out, before)
-
-        # **生成器が何も書かなくても落とす**（2026-09-02 に塞いだ穴）。
-        # それまで `before is None` を「新規」として通していたため、
-        # 生成器が黙って何も書かなくても検査が通っていた
-        if after is None:
-            print(f'[NG] {g["file"]} を回しても {g["out"]} ができません。'
-                  f'**生成器が何も書いていません。**', file=sys.stderr)
-            failed.append(g["out"])
+        try:
+            bad = regenerate(_command(path) + g.get("args", []), root, outs, before, g.get("idempotent", True) is not False)
+        finally:
+            for o, b in zip(outs, before):
+                _restore(o, b)
+        after = tracked_state(root)
+        others = [n for n in (after or {}) if after[n] != (around or {}).get(n, _MISSING) and root / n not in outs]
+        if others:
+            ng(name, f" が、台帳に書いていないファイルを変えました: {'・'.join(others)}\n"
+                     f"  出す物なら outs に足してください。**変わったままにしてあります**（元の中身を持っていないため）。")
+        for o, msg in bad:
+            ng(name if o is None else os.path.relpath(o, root), msg)
+        if bad:
             continue
-        checked += 1
-        if g.get("idempotent", True) is False:
-            print(f'  変わってよい: {g["out"]}')
-        elif before is None:
-            print(f'  新規: {g["out"]}')
-        elif before != after:
-            print(f'[NG] {g["out"]} が生成し直しで変わりました。\n'
-                  f'  次のどちらかです。**原因はこの道具には分かりません。**\n'
-                  f'    - 生成器を通さず手で直した\n'
-                  f'    - 生成器が**機体をまたいで同じバイト列を出さない**'
-                  f'（改行・並び順・時刻・浮動小数）\n'
-                  f'  前者なら生成器を回して差分をコミットし、後者なら生成器を'
-                  f'直してください\n'
-                  f'  （出力が機体で変わってよいなら台帳に "idempotent": false）。',
-                  file=sys.stderr)
-            failed.append(g["out"])
-        else:
-            print(f'  変化なし: {g["out"]}')
+        checked += len(outs)
+        for o, b in zip(outs_of(g), before):
+            if g.get("idempotent", True) is False:
+                free.append(o)
+                print(f"  変わってよい: {o}")
+            else:
+                print(f"  {'新規' if b is None else '変化なし'}: {o}")
 
+    if free:
+        print(f"\n出力の違いを見ていない物が {len(free)} 件あります（idempotent: false）: {'・'.join(free)}")
+    if waiting:
+        print(f"\n**一致を確かめていない物が {len(waiting)} 件あります**（原本がありません）: {'・'.join(waiting)}", file=sys.stderr)
     if failed:
         print(f"\n検査: 落ちました（{len(failed)} 件）", file=sys.stderr)
         return 1
+    if waiting:
+        return 2
     print(f"\n検査: 通った（生成物 {checked} ファイルが変わらない）")
     return 0
+
+
+_MISSING = object()
+
+
+def _from(root, need):
+    """相対パスは、案件の一番上から見る。"""
+    kind, value, how = need
+    return (kind, str(root / value), how) if kind in ("path", "dir", "submodule") else need
+
+
+def regenerate(cmd, root, outs, before, same):
+    """2回続けて回して、書いたか・変わらないかを見る。返り値は（出す物, 何が悪いか）の並び。
+
+    **書いたかどうかは、ファイルの時刻に印を付けて見る。**中身だけを比べると、何も書かない生成器が
+    「変化なし」で通る。印のままの物は、消してからもう一度回す（同じ中身なら書かない作りを、落とさないため）。
+    """
+    def run():
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=root)
+        return None if r.returncode == 0 else [(None, f" が落ちました:\n{r.stdout}{r.stderr}")]
+
+    for o in outs:
+        if o.exists():
+            os.utime(o, ns=(MARK_NS, MARK_NS))
+    if err := run():
+        return err
+    first = [_read(o) for o in outs]
+    idle = [o for o in outs if o.exists() and o.stat().st_mtime_ns == MARK_NS]
+    if idle:
+        for o in idle:
+            o.unlink()
+        if err := run():
+            return err
+        first = [_read(o) for o in outs]
+    none = [(o, " ができません。**生成器が何も書いていません。**") for o, f in zip(outs, first) if f is None]
+    if none or not same:
+        return none
+    moved = [(o, " が生成し直しで変わりました。\n"
+                 "  次のどちらかです。**原因はこの道具には分かりません。**\n"
+                 "    - 生成器を通さず手で直した\n"
+                 "    - 生成器が**機体をまたいで同じバイト列を出さない**（改行・並び順・時刻・浮動小数）\n"
+                 "  前者なら生成器を回して差分をコミットし、後者なら生成器を直してください\n"
+                 '  （出力が機体で変わってよいなら台帳に "idempotent": false）。')
+             for o, b, f in zip(outs, before, first) if b is not None and b != f]
+    if moved:
+        return moved
+    if err := run():
+        return err
+    return [(o, " が、**2回目で変わりました**。\n  自分の出力を読んで足している・時刻や乱数が入っている、のどちらかです。生成器を直してください。")
+            for o, f in zip(outs, first) if _read(o) != f]
 
 
 def _command(path):
@@ -213,6 +376,8 @@ def self_test():
         if not cond:
             print(f"self-test NG: {msg}"); ok = False
 
+    from _gitenv import isolate
+    isolate()
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         gen = root / "design" / "gen"
@@ -281,7 +446,7 @@ def self_test():
         # **binary を出す生成器**（テキストで読むと UnicodeDecodeError）
         (gen / "gen_png.py").write_text(
             "import pathlib\n"
-            f"pathlib.Path({str(png)!r}).write_bytes({PNG!r})\n", encoding="utf-8")
+            f"pathlib.Path('assets/icon.png').write_bytes({PNG!r})\n", encoding="utf-8")
         man = gen / "generators.json"
         man.write_text(json.dumps({"generators": [
             {"file": "gen_png.py", "out": "assets/icon.png"}]}), encoding="utf-8")
@@ -299,7 +464,7 @@ def self_test():
         # **実体を戻す**（機体差で毎回変わる生成器）
         (gen / "gen_png.py").write_text(
             "import pathlib, random\n"
-            f"pathlib.Path({str(png)!r}).write_bytes(bytes([random.randrange(256)]*8))\n",
+            f"pathlib.Path('assets/icon.png').write_bytes(bytes([random.randrange(256)]*8))\n",
             encoding="utf-8")
         keep = png.read_bytes()
         rc, out = call()
@@ -312,7 +477,7 @@ def self_test():
         # **生成器が落ちても実体を戻す**
         (gen / "gen_png.py").write_text(
             "import pathlib, sys\n"
-            f"pathlib.Path({str(png)!r}).write_bytes(b'こわれた'.decode().encode())\n"
+            f"pathlib.Path('assets/icon.png').write_bytes(b'こわれた'.decode().encode())\n"
             "sys.exit(1)\n", encoding="utf-8")
         rc, out = call()
         check(rc == 1, "落ちる生成器で通った")
@@ -328,6 +493,83 @@ def self_test():
         check("アンダースコアで始まる名前" in out,
               f"名前の規則を書いていない: {out[:250]}")
         check("gen-tokens.py は実在します" in out, "実在することを言っていない")
+
+    # ─── 書かない・2回目・git・一時フォルダ・原本（#241）──────────────
+    with _tf.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        gen = root / "design" / "gen"
+        gen.mkdir(parents=True)
+        out_ = root / "out.txt"
+        W = "from pathlib import Path\n"
+
+        def go(code, name="gen_a.py", out=("X",), **extra):
+            (root / name if "/" in name else gen / name).write_text(W + code, encoding="utf-8")
+            if out is not None:
+                out_.write_text(out[0], encoding="utf-8")
+            (gen / "generators.json").write_text(json.dumps({"generators": [
+                {"file": name, **({} if "outs" in extra else {"out": "out.txt"}), **extra}]}), encoding="utf-8")
+            b = _io.StringIO()
+            with _ctx.redirect_stdout(b), _ctx.redirect_stderr(b):
+                rc = main(["--manifest", str(gen / "generators.json"), "--root", str(root)])
+            return rc, b.getvalue()
+
+        def want(code, msg, got, *words):
+            check(got[0] == code and all(w in got[1] for w in words), f"{msg}（{got[0]}）: {got[1][:400]}")
+
+        want(1, "**何も書かない生成器が「変化なし」で通った**", go("pass\n"), "何も書いていません")
+        check(out_.read_text(encoding="utf-8") == "X", "消した出力を戻していない")
+        want(0, "同じ中身なら書かない作りを落とした", go("p=Path('out.txt')\nif not p.exists(): p.write_text('X')\n"))
+        want(1, "同じ中身なら書かない作りの、手直しを通した", go("p=Path('out.txt')\nif not p.exists(): p.write_text('X')\n", out=("手直し",)), "生成し直しで変わりました")
+        want(0, "自分の出力を読むが、変わらない作りを落とした", go("p=Path('out.txt')\np.write_text(p.read_text().strip())\n"))
+        want(1, "2回目で切れ端が増える生成器を通した", go("p=Path('out.txt')\np.write_text((p.read_text() if p.exists() else '') + 'X')\n", out=None if out_.unlink() else None), "2回目で変わりました")
+        check(not out_.exists(), "無かった出力を残した")
+        want(0, "変わってよい物を落とした", go("import random\nPath('out.txt').write_text(str(random.random()))\n", idempotent=False), "見ていない物が 1 件", "out.txt")
+        want(1, "変わってよい物が、書かないのに通った", go("pass\n", idempotent=False), "何も書いていません")
+        two = "Path('out.txt').write_text('X')\nPath('b.txt').write_text('Y')\n"
+        (root / "b.txt").write_text("手直し", encoding="utf-8")
+        want(1, "2つ目の出す物を見ていない", go(two, outs=["out.txt", "b.txt"]), "b.txt が生成し直しで変わりました")
+        check((root / "b.txt").read_text(encoding="utf-8") == "手直し", "2つ目の出す物を戻していない")
+
+        for bad in ({"outs": []}, {"outs": "out.txt"}, {"args": "x"}, {"needs": ["原本.pdf"]}, {"scratch": " "}):
+            want(2, f"台帳の書き方の誤りを通した: {bad}", go("Path('out.txt').write_text('X')\n", **bad), "書き方が違います")
+        want(2, "**原本が無いのに、合っていると言った**", go("raise SystemExit(9)\n", needs=["path:原本.pdf::もらう"]),
+             "未実施", "確かめていない物が 1 件", "out.txt", "→ もらう")
+        (root / "原本.pdf").write_text("x", encoding="utf-8")
+        want(0, "原本があるのに回さない", go("import sys\nPath('out.txt').write_text(sys.argv[1])\n", needs=["path:原本.pdf"], args=["X"]))
+        (root / "scripts").mkdir()
+        want(1, "載せていない生成器を通した", go("Path('out.txt').write_text('X')\n", "scripts/gen-notes.py"), "台帳に載っていない")
+        (gen / "gen_a.py").unlink()
+        want(0, "別の置き場の道具を回せない", go("Path('out.txt').write_text('X')\n", "scripts/gen-notes.py"))
+        (gen / "generators.json").write_text('{"generators": [{"file": "scripts/none.py", "out": "out.txt"}]}', encoding="utf-8")
+        check(main(["--manifest", str(gen / "generators.json"), "--root", str(root)]) == 1, "実在しない道具を通した")
+
+        GOOD = "Path('out.txt').write_text('X')\n"
+        tmp_ = "/" + "tmp/"
+        for line in (f"Path('{tmp_}x').exists()\n", "Path('" + "/Users" + "/who/x').exists()\n", "Path('C:" + chr(92) * 2 + "Users" + chr(92) * 2 + "who')\n", "x = '前の回の scratch" + "pad/a.json'\n"):
+            want(1, f"一時フォルダ・個人のフォルダを読む生成器を通した: {line}", go(line + GOOD), "一時フォルダか個人")
+        want(0, "理由つきの一時フォルダで落とした", go(f"Path('{tmp_}x').exists()\n" + GOOD, scratch="書いて消すだけ"), "1 件を認めました", "書いて消すだけ")
+        want(1, "当たらなくなった理由を残したまま通した", go(GOOD, scratch="書いて消すだけ"), "もうありません")
+        want(0, "コメントと、よく似たパスで落とした", go(f"# {tmp_}x に置いていた\nx = 'design{tmp_}x'\n" + GOOD))
+
+        def g_(*a):
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        g_("init", "-q")
+        want(0, "どちらも git に無い、作りかけで落とした", go(GOOD), "まだ git にありません")
+        g_("add", "out.txt")
+        want(1, "**git に無い生成器を通した**", go(GOOD), "作る側が git にありません", "gen_a.py")
+        g_("add", "design/gen/gen_a.py")
+        want(0, "git にある生成器で落とした", go(GOOD))
+        (gen / "_part.py").write_text("V = 'X'\n", encoding="utf-8")
+        PART = "import sys\nsys.dont_write_bytecode = True\nimport _part\nPath('out.txt').write_text(_part.V)\n"
+        want(1, "git に無い部品を読む生成器を通した", go(PART), "作る側が git にありません", "_part.py")
+        g_("add", "design/gen/_part.py")
+        want(0, "部品も git にあるのに落とした", go(PART))
+        (gen / "_part.py").write_text(f"V = 'X'\nW = '{tmp_}x'\n", encoding="utf-8")
+        want(1, "部品が一時フォルダを読むのを見ていない", go(PART), "_part.py:2")
+        g_("add", "b.txt")
+        want(1, "**台帳に無いファイルを変えたのに通した**", go(two), "台帳に書いていないファイル", "b.txt")
+        (root / "b.txt").write_text("Y", encoding="utf-8")
+        want(0, "前から変わっていたファイルを、生成器のせいにした", go(two))
 
     print("self-test:", "OK" if ok else "NG")
     return 0 if ok else 1
