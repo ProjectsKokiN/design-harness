@@ -876,14 +876,14 @@ def self_test():
     # シェルの呼び方。知らない語（step・retry）の後ろの変数・道具だけの名前・`../`・かっこ
     py = 'PY="${PYTHON:-python3}"\n'
     for body in (py + 'step "取得" "$PY" t/get.py', py + 'step "取得" \\\n  "$PY" t/get.py --all', 'step "取得" "$PY" t/get.py', 'step "取得" "$PY" -u t/get.py', 'step "取得" t/get.py', 'step "取得" ./t/get.py',
-                 'step "取得" python3 t/get.py', '"$PY" t/get.py', 'step "a.py" ./t/get.py', 'step "a.py" "$PY" t/get.py', 'step x "$PY" "$ROOT/t/get.py"', 'retry 3 "$PY" t/get.py', py + 'T=t/get.py\nstep x "$PY" "$T"', 'T=t/get.py\nstep x "$T"',
-                 'python3 "$(dirname "$0")/../t/get.py"', 'python3 "$HERE/../t/get.py"', 'python3 "$(cd "$(dirname "$0")/.." && pwd)/t/get.py"', "(cd t; python3 get.py)", "(python3 t/get.py)", "X=`python3 t/get.py`", "echo $(python3 t/get.py; date)",
-                 'bash -lc "python3 t/get.py"', 'step x bash -lc "cd t && python3 get.py"', 'bash -euo pipefail -c "python3 t/get.py"', 'bash -euo pipefail -c "step x ./t/get.py"', "bash -e t/get.py", "bash -e -c 'python3 t/get.py'", py + './lock.sh "$PY" t/get.py', "CMD=(python3 t/get.py)", "./lock.sh python3 t/get.py", "ls | xargs ./t/get.py"):
+                 'step "取得" python3 t/get.py', '"$PY" t/get.py', 'step "a.py" ./t/get.py', 'step "a.py" "$PY" t/get.py', 'step x "$PY" "$ROOT/t/get.py"', 'retry 3 "$PY" t/get.py', py + 'T=t/get.py\nstep x "$PY" "$T"', 'T=t/get.py\nstep x "$T"',  # path-check-ignore（自己試験の見本）
+                 'python3 "$(dirname "$0")/../t/get.py"', 'python3 "$HERE/../t/get.py"', 'python3 "$(cd "$(dirname "$0")/.." && pwd)/t/get.py"', "(cd t; python3 get.py)", "(python3 t/get.py)", "X=`python3 t/get.py`", "echo $(python3 t/get.py; date)",  # path-check-ignore（自己試験の見本）
+                 'bash -lc "python3 t/get.py"', 'step x bash -lc "cd t && python3 get.py"', 'bash -euo pipefail -c "python3 t/get.py"', 'bash -euo pipefail -c "step x ./t/get.py"', "bash -e t/get.py", "bash -e -c 'python3 t/get.py'", py + './lock.sh "$PY" t/get.py', "CMD=(python3 t/get.py)", "./lock.sh python3 t/get.py", "ls | xargs ./t/get.py"):  # path-check-ignore（自己試験の見本）
         case(f"シェルの呼び方: {body[-50:]!r}", 1, ["v.sh:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, "v.sh": body + "\n"})
         case(f"シェルで別の道具を呼ぶ: {body[-50:]!r}", 2, ["www.site-b.jp"], ledger={**led, "fetchers": [{"name": "docs", "script": "x.sh", "sources": ["ex"]}]}, run=["sh", "x.sh"],
              files={"get.py": None, "t/get.py": f"import urllib.request\nV = '{other}'\n", "x.sh": f"curl -s {docs} >/dev/null\n{body}\n"})
-    for f, body in (("a.mjs", "spawnSync('python3', [`${__dirname}/../t/get.py`])"), ("a.mjs", "spawnSync('bash', ['-lc', 'python3 t/get.py'])"),
-                    ("a.py", "import subprocess, sys\nsubprocess.run([sys.executable, HERE / '..' / 't' / 'get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-e', 't/get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-lc', 'python3 t/get.py'])")):
+    for f, body in (("a.mjs", "spawnSync('python3', [`${__dirname}/../t/get.py`])"), ("a.mjs", "spawnSync('bash', ['-lc', 'python3 t/get.py'])"),  # path-check-ignore（自己試験の見本）
+                    ("a.py", "import subprocess, sys\nsubprocess.run([sys.executable, HERE / '..' / 't' / 'get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-e', 't/get.py'])"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-lc', 'python3 t/get.py'])")):  # path-check-ignore（自己試験の見本）
         case(f"別の書き方で呼ぶ: {body[-50:]!r}", 1, [f"{f}:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, f: body + "\n"})
     # 圧縮した JS（1文字の変数の使い回し）。同じ変数を何度もたどると終わらない
     short = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
