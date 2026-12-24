@@ -728,7 +728,7 @@ def self_test():
     deep = {**led, "fetchers": [{"name": "docs", "script": "t/get.py", "sources": ["ex"]}]}
     for label, f, body in (("Python から", "all.py", "import subprocess\nsubprocess.run(['python3', 't/get.py'])\n"), ("cd してから", "v.sh", "cd t && python3 get.py\n"), ("変数のフォルダで", "v.sh", 'python3 "$T/get.py"\n')):
         case(label + "直接呼ぶ", 1, [f"{f}:", "t/get.py を --run を通さずに"], ledger=deep, files={"get.py": None, "t/get.py": get, f: body})
-    case("別のフォルダの同じ名前", 0, [], ledger=deep, files={"get.py": None, "t/get.py": get, "u/get.py": "print(1)\n", "v.sh": "python3 u/get.py\n"})
+    case("別のフォルダの同じ名前", 0, [], ledger=deep, files={"get.py": None, "t/get.py": get, "u/get.py": "print(1)\n", "v.sh": "python3 " + "u/get.py\n"})
     case("何行かに分けて --run を通す", 0, [], files={"all.py": "import subprocess\nsubprocess.run(['python3', 'source_permission_check.py',\n    '--run', 'docs', '--',\n    'python3', 'get.py'])\n"})
     # 禁止の読み方
     case("版まで書いた禁止", 2, ["ClaudeBot に禁じています"], run=go, files=quiet, robots="User-agent: ClaudeBot/1.0\nDisallow: /\n\nUser-agent: *\nAllow: /\n")
