@@ -41,6 +41,14 @@ export const INIT = () => {
   const S = window.__hr = {cancels: [], frames: 0, flashes: [], sampling: true, lastMut: performance.now()};
   // **ページの書き換えが止まったか**も見る。タイマーで1字ずつ出す作り（portfolio の reveal.js）は
   // CSS のアニメーションに出てこないので、それだけを待つと出し終わる前に数えてしまう（2026-11-03 実測）
+  // 静かになったかは、読み込みが終わってから数える。画像や書体を待つ間は、書き換えが無くても、まだ始まっていない
+  addEventListener('load', () => { S.lastMut = performance.now(); }, true);
+  // 有限の動きが走り終わり、ページの書き換えが 0.3 秒止まっているか（繰り返し続ける飾りの動きは待たない）
+  S.still = () => document.getAnimations().every(a => {
+    if (a.playState !== 'running') return true;
+    const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+    return t && t.endTime === Infinity;
+  }) && performance.now() - S.lastMut > 300;
   new MutationObserver(() => { S.lastMut = performance.now(); })
     .observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
   const desc = el => el.getAttribute && (el.getAttribute('data-layout-id') ? '[data-layout-id="'+el.getAttribute('data-layout-id')+'"]'
@@ -991,7 +999,8 @@ export const INIT = () => {
 };
 
 // 画面の中で集める。allow は {check, selector, by} の配列、ignore は selector の配列（#192）
-function collect({allow, ignore}) {
+function collect({allow, ignore, still}) {
+  if (still && !window.__hr.still()) return null;
   const S = window.__hr, desc = S.desc, out = [];
   const ignored = el => ignore.some(sel => el.closest(sel));
   // by は「切った要素」「上に重なった要素」。書いてあれば、その相手による指摘だけを許す（#233）
@@ -1120,12 +1129,17 @@ function collect({allow, ignore}) {
     for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
       ancestors.push({el: p, style: getComputedStyle(p), rect: p === el ? r : p.getBoundingClientRect()});
     }
+    // 省略記号（text-overflow）で切った行は、切る前の長さの四角で返る。隣の物と比べるのは、枠の中の見えている所だけ
+    let holder = el, hs = cs;
+    while (hs.display === 'inline' && holder.parentElement) { holder = holder.parentElement; hs = getComputedStyle(holder); }
+    const dotted = hs.textOverflow !== 'clip' && hardClip(hs.overflowX) && !/^(vertical|sideways)/.test(hs.writingMode) ? S.clip({l: -Infinity, t: -Infinity, r: Infinity, b: Infinity}, holder) : null;
+    const seenPart = k => { const l = Math.max(k.l, dotted.l), r = Math.min(k.r, dotted.r); return r > l ? {...k, l, r} : k; };
     const range = document.createRange();
     const linesByText = [];
     for (const n of el.childNodes) {
       if (n.nodeType !== 3 || !n.textContent.trim()) continue;
       range.selectNodeContents(n);
-      linesByText.push([...range.getClientRects()].map(q => Object.assign(q, {ink: S.ink(n, cs, q)})));
+      linesByText.push([...range.getClientRects()].map(q => { const ink = S.ink(n, cs, q); return Object.assign(q, {ink: dotted ? seenPart(ink) : ink}); }));
     }
     const lines = linesByText.flat();
     const canReadLines = axis => lines.length > 0 && lines.every(line => reachable(ancestors, line, axis));
@@ -1159,7 +1173,7 @@ function collect({allow, ignore}) {
     }
     for (const textLines of linesByText) {
       for (const line of textLines) {
-        const x = line.left + line.width / 2, y = line.top + line.height / 2;
+        const x = dotted ? (line.ink.l + line.ink.r) / 2 : line.left + line.width / 2, y = line.top + line.height / 2;
         const stuck = x < cl || x > cr || y < ct || y > cb ? null : S.stuck(el, line.ink);
         if (stuck && !allowed('occluded', el, stuck)) { push('occluded', el, `${desc(stuck)} をスクロールしても読めない（枠の見える大きさ ${stuck.clientWidth}×${stuck.clientHeight}）`, stuck); break; }
         if (x < 0 || y < 0 || x >= vw || y >= vh) continue;
@@ -1274,11 +1288,7 @@ function seen({selector, at, ignore}) {
 async function settle(page, ms) {
   // 有限の動きが走り終わり、**ページの書き換えが 0.3 秒止まる**まで待つ（繰り返し続ける飾りの動きは待たない）
   try {
-    await page.waitForFunction(() => document.getAnimations().every(a => {
-      if (a.playState !== 'running') return true;
-      const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
-      return t && t.endTime === Infinity;
-    }) && performance.now() - window.__hr.lastMut > 300, null, {timeout: ms, polling: 50});
+    await page.waitForFunction(() => window.__hr.still(), null, {timeout: ms, polling: 50});
     await page.waitForTimeout(100);
   } catch { return '動きが落ち着きません'; }
   // 書体が届く前に測ると、代わりの書体の大きさで字の高さを決めてしまう。字を一度測ると、そこで使う書体の
@@ -1356,7 +1366,15 @@ export async function check(config, base = '.') {
       const look = (fn, arg) => read(page, fn, arg, () => settle(page, settleMs));   // 重ねていないときだけ読む
       const findings = [];
       const add = (phase, list) => findings.push(...list.map(f => ({...f, phase})));
-      add('読み込み直後', await look(collect, scope));
+      // 落ち着いたのを見てから読むまでに、次の動きが始まることがある（遅い機械で、出てくる途中の画像を「見えない」と数えた）。
+      // **読むのと同じ1回の実行の中で**確かめ、始まっていれば読まずに、落ち着くのを待ち直す
+      const until = performance.now() + settleMs;
+      let first = await look(collect, {...scope, still: true});
+      while (first === null) {
+        if (await settle(page, settleMs) || performance.now() > until) { results.push({...where, status: 'unverified', why: `${settleMs}ms たっても動きが落ち着きません（測れません）`}); return; }
+        first = await look(collect, {...scope, still: true});
+      }
+      add('読み込み直後', first);
       for (const v of p.visible ?? [])
         for (const {sure = true, ...f} of await look(seen, {...v, ignore})) {
           if (sure) add(v.at === 'load' ? '最初の表示' : 'スクロールして届くか', [{check: 'unseen', ...f}]);

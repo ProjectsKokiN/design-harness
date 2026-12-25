@@ -179,7 +179,8 @@ test('画面の書き換えが遅くても、一瞬消えた物を見逃した�
   const late = css => after(`document.getElementById('img').style.animation = '${css}';`);
   // 書き換えの控えには触らず、ページの処理だけを詰まらせる（`w` ms の処理のあとに `js`、続けて 400ms）。いつも隠れていて、一度も消えない
   const busy = ms => `{const e = performance.now() + ${ms}; while (performance.now() < e);}`;
-  const jam = js => `<script>addEventListener('load', () => setTimeout(() => requestAnimationFrame(() => {setTimeout(() => {}, 0); ${busy(30)} ${js}; setTimeout(() => ${busy(400)}, 0);}), 300));</script>`;
+  // 詰まり始めるまでは書き換えを続ける。遅い機械で描く番が遅れても、始まる前を「落ち着いた」と読ませない
+  const jam = js => `<script>addEventListener('load', () => {const live = setInterval(() => document.body.toggleAttribute('data-live'), 40); setTimeout(() => requestAnimationFrame(() => {clearInterval(live); setTimeout(() => {}, 0); ${busy(30)} ${js}; setTimeout(() => ${busy(400)}, 0);}), 300);});</script>`;
   const fade = '@keyframes f{from{opacity:0}to{opacity:1}}', enter = "document.getElementById('img').classList.add('in')";
   const pages = {
     '詰まる間に始まる transition': ['ok', img('#img{opacity:0;transition:opacity .4s}#img.in{opacity:1}', `<script>addEventListener('load', () => {setTimeout(() => ${enter}, 250); let i = 0; const go = () => {${busy(150)} if (++i < 8) setTimeout(go, 0);}; setTimeout(go, 200);});</script>`)],
@@ -187,6 +188,10 @@ test('画面の書き換えが遅くても、一瞬消えた物を見逃した�
     '詰まる間に始まる淡い出（forwards）': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease forwards}`, jam(enter))],
     '詰まる間に始まる淡い出（both）': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease both}`, jam(enter))],
     '詰まる間に足した画像の淡い出': ['ok', img(`${fade} .n{animation:f .3s ease}`, jam("const c = document.getElementById('img').cloneNode(); c.id = 'n'; c.className = 'n'; document.getElementById('wrap').append(c)"))],
+    // 読み込みが遅い画面（絵が 600ms 遅れて届く）。静かになったかを、読み込みの前から数えると、出てくる前を読む（GitHub の Mac で落ちた件）
+    '遅い読み込みのあとの淡い出': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease both}`, `<img src="/slow" alt="" width="1" height="1"><script>addEventListener('load', () => setTimeout(() => ${enter}, 250));</script>`)],
+    // 落ち着いたと見たあと、読む前に始まる淡い出。書体の状態を聞かれた時（読む直前）に始める
+    '読む直前に始まる淡い出': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease .2s both}`, `<script>{const get = Object.getOwnPropertyDescriptor(FontFaceSet.prototype, 'status').get; Object.defineProperty(FontFaceSet.prototype, "status", {configurable: true, get() { if (!window.done) { window.done = true; ${enter}; } return get.call(this); }});}</script>`)],
     '控えの間に始まる淡い出（fill なし）': ['ok', img(`${fade} #img{opacity:0}#img.in{opacity:1;animation:f .3s ease}`, after(enter))],
     '遅れて始まる淡い出（forwards だけ）': ['ok', img(`${fade} #img{opacity:0;animation:f .2s .3s forwards}`, slow)],
     '見えている画像に、淡い出を掛け直す': ['flash', img(`${fade} #img.in{animation:f .3s ease}`, after(enter))],
@@ -228,6 +233,7 @@ function every(list, look) {
 
 async function serve(pages, run) {
   const server = createServer((req, res) => {
+    if (req.url === '/slow') { setTimeout(() => { res.setHeader('content-type', 'image/svg+xml'); res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'); }, 600); return; }
     const hit = pages[req.url];
     res.statusCode = Array.isArray(hit) ? hit[0] : hit === undefined ? 404 : 200;
     res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -287,6 +293,9 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
     '太い内側の影の層': ['occluded', button('box-shadow:inset 0 0 0 40px #fff')], '後から載る塗った層': ['occluded', button('', '', undefined, '#b::after{content:"";position:absolute;inset:0;background:#fff}')],
     '層は透明で、字が背景の後ろ': ['occluded', '<div style="position:relative;z-index:0">' + button('', 'position:static', '<span id="t" style="position:relative;z-index:-1">一覧を見る</span>') + '</div>'],
     '層のほかに、別の箱が隠す': ['occluded', '<div style="position:relative;width:200px">' + button('') + '<i style="position:absolute;inset:0;background:#fff"></i></div>'],
+    '省略した長い題名を隠す箱': ['occluded', `<div style="position:relative;width:160px">${line('white-space:nowrap', '枠の幅に入り切らない題名の文字列'.repeat(5))}<i style="position:absolute;inset:0;background:#fff"></i></div>`],
+    '省略した題名の右半分を隠す箱': ['occluded', `<div style="position:relative;width:160px">${line('white-space:nowrap')}<i style="position:absolute;inset:0 0 0 50px;background:#fff"></i></div>`],
+    '枠が低くて読めない省略した題名': ['occluded', `<div style="height:8px;overflow:auto">${line('white-space:nowrap')}</div>`],
     '折り返して重なる行': ['spill', line('line-height:8px')], '高さ0の行': ['spill', line('line-height:0;overflow:visible;margin:20px 0')],
   };
   const good = {
@@ -294,6 +303,10 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
     '背景の後ろの塗った層': '<div style="position:relative;z-index:0">' + button('background:#ddd;z-index:-1', 'z-index:auto;background:none') + '</div>',
     '枠線のあるボタン': button('', 'border:1px solid #333'), '箇条書きの項目': '<ul style="margin:0;padding:0 0 0 24px"><li style="position:relative;background:#fff"><span id="t">項目の文字</span><style>li::before{content:"";position:absolute;inset:0}</style></li></ul>',
     '1行で切った文': line('white-space:nowrap'), '枠より少しだけ長い文': line('white-space:nowrap;width:150px', '十文字とすこしの題名'), '右から左の文': line('white-space:nowrap;direction:rtl'),
+    // 切る前の長さが、隣の列や枠の外まで届く
+    '隣の列がある省略した題名': `<div style="display:flex">${line('white-space:nowrap;flex:none', '枠の幅より少し長い題名の文字列')}<ul style="margin:0;padding:0;list-style:none;position:relative;background:#fff;width:200px"><li>隣の列の題名の文字</li></ul></div>`,
+    '隣の列がある、中のリンクごと切った題名': `<div style="display:flex">${line('white-space:nowrap;flex:none', '<a href="#">枠の幅より少し長い題名の文字列</a>')}<div style="position:relative;background:#fff;width:200px">隣の列の題名の文字</div></div>`,
+    'スクロール枠の右端の省略した題名': `<div style="width:170px;overflow:auto">${line('white-space:nowrap', '枠の幅より少し長い題名の文字列')}</div>`,
     '中のリンクごと切った文': line('white-space:nowrap', '<a href="#">枠の幅に入り切らない</a>ので、終わりが点々になる長い題名'),
   };
   const names = [...Object.keys(bad), ...Object.keys(good)];
@@ -303,7 +316,8 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
         const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
         if (bad[name]) assert.ok(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, say);
-        else assert.deepEqual(hits, [], say);
+        // 中のリンクだけが枠で切れている指摘（clipped）は、この試験の対象の外
+        else assert.deepEqual(hits.filter(r => !(r.check === 'clipped' && r.target === 'a')), [], say);
       });
     });
   });
