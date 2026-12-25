@@ -623,7 +623,7 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
     else:
         set_head(root, tree, commit)
         fill_commit(tree, commit)
-        if checks:
+        if checks and checks != commit:
             borrow_checks(root, tree, checks)
             say(f'検査そのもの（ハーネスのピン・verify.sh など）は、{checks[:12]} の物に差し替えました。')
     add_submodules(roots, tree, offline, missing)
@@ -772,7 +772,8 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
         except (OSError, ValueError) as e:
             print(f'記録を書けませんでした（{out}）: {type(e).__name__}。**何を検査したか残せないので、2 にします。**', file=sys.stderr)
             return code or 2
-        say(f'  記録: {out}')
+        if checks is None:          # 比べる道具（stage_compare.py）は、自分の置き場に移して、そちらを出す
+            say(f'  記録: {out}')
     return code
 
 

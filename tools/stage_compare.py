@@ -221,11 +221,13 @@ def check(root, commit, checks, command, offline=False, results=None):
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / 'record.json'
         code = verify_copy.run(root, commit, False, command, out=out, offline=offline, results=results,
-                               checks=checks if checks != commit else None)
+                               checks=checks)
         if not out.is_file():
             return code or 2, None
         record = json.loads(out.read_text(encoding='utf-8'))
-    save(store_of(root) / f'{commit}.{condition(root, checks, command)}.json', record)
+    path = store_of(root) / f'{commit}.{condition(root, checks, command)}.json'
+    save(path, record)
+    say(f'  記録: {path}')
     return code, record
 
 
@@ -498,6 +500,8 @@ def self_test():
         ck(rc == 0 and ran() == [good] and (prj / 'rc').read_text(encoding='utf-8') == '9\n', f'押す版を写しで回していない: {rc} {out}')
         touch.unlink()
         rc, out = call('push', stdin=f'{ref} {only_old} {ref} {first}\n')
+        shown = re.findall(r'記録: (.+)', out)
+        ck(len(shown) == 2 and all(Path(p).is_file() for p in shown), f'無い記録を案内した: {shown}')
         ck(rc == 1 and ran() == [only_old] and '[既存] まえからの指摘' in out and '止めました' in out, f'前からの分だけでも止めるはず: {rc} {out}')
         rc, out = call('push', stdin=f'{ref} {more} {ref} {good}\n')
         ck(rc == 1 and '[新規] あたらしい指摘' in out, f'基準の控えがあるのに見分けていない: {rc} {out}')
