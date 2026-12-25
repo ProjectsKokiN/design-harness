@@ -421,6 +421,11 @@ def main(argv=None):
               f"  この段が守る失敗を起こせるのは {args.owns} を触る機体"
               f"（{holder}）だけです。\n"
               f"  対の検査: --check が「担当外のパスを変えていないか」を見ます。")
+        # **0 で帰るので、書かないと「測って合格」と数えられる**（stage_run.py が控え、まとめと公開の判定が読む）
+        report = os.environ.get("HARNESS_STAGE_REPORT")
+        if report:
+            with open(report, "a", encoding="utf-8", newline="\n") as f:
+                f.write(f"elsewhere\t{args.owns} の担当は {holder}（この機体: {machine}）\n")
         return 0
 
     ap.error("--whoami / --owns / --test-owns / --check のどれかが要ります")
@@ -833,6 +838,7 @@ def shutil_rmtree(p):
 def self_test():
     from _gitenv import isolate
     isolate()                    # 作る一時のリポジトリを、外のリポジトリに向けない
+    os.environ.pop("HARNESS_STAGE_REPORT", None)     # 段の中で回したとき、見本の「担当外」を本物の申告に書かない
     import tempfile
     ok = True
     conf = {"machines": {"MacBook Air": ["lib/ui/", "design/"],
@@ -859,6 +865,17 @@ def self_test():
         rc = main(C + ["--machine", "Windows", "--owns", "design/",
                        "--", sys.executable, "-c", "raise SystemExit(7)"])
         check(rc == 0, f"担当外なのにコマンドが走った（{rc}）")
+
+        # 飛ばしたことを、段の申告に書く（書かないと、まとめが「測って合格」と言う）。担当の機体では書かない
+        said = root / "report.txt"
+        os.environ["HARNESS_STAGE_REPORT"] = str(said)
+        try:
+            for who, want in (("MacBook Air", ""), ("Windows", "elsewhere\tdesign/ の担当は MacBook Air（この機体: Windows）\n")):
+                said.write_text("", encoding="utf-8")
+                main(C + ["--machine", who, "--owns", "design/", "--", sys.executable, "-c", "pass"])
+                check(said.read_text(encoding="utf-8") == want, f"{who} の段の申告が違う: {said.read_text(encoding='utf-8')!r}")
+        finally:
+            os.environ.pop("HARNESS_STAGE_REPORT", None)
 
         # --test-owns は真偽を返す（--owns は段を通すので分岐に使えない）
         check(main(C + ["--machine", "MacBook Air", "--test-owns", "design/"]) == 0,

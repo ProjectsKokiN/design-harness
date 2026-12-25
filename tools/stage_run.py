@@ -231,6 +231,10 @@ DEPTH_ENV = 'HARNESS_STAGE_DEPTH'      # この道具の中で、また この�
 #: **この語だけ。**大文字や別の語は、読めない行として扱う
 REPORT_KINDS = ('not_run', '未実施')
 ABORT_KINDS = ('aborted', '中断')
+#: この機体では見ない段（担当の機体が見る）。**止めないが、「確かめた」とも言わない**（書くのは machine_scope.py --owns）
+ELSE_KINDS = ('elsewhere', '担当外')
+#: 控えの `elsewhere` を言葉にしたもの（stage_result・gate_summary・release_check が使う）
+ELSE_JA = 'この機体では見ていません'
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
@@ -597,7 +601,7 @@ def read_report(path, kinds=REPORT_KINDS):
         kind, _, why = line.partition('\t')
         if kind.strip() in kinds:
             out.append(why.strip() or '（理由が書かれていません）')
-        elif kind.strip() not in REPORT_KINDS + ABORT_KINDS:
+        elif kind.strip() not in REPORT_KINDS + ABORT_KINDS + ELSE_KINDS:
             bad.append(line.strip()[:200])
     return out, bad
 
@@ -695,6 +699,11 @@ class Findings:
 def read_aborts(path):
     """段が自分で書いた「環境の理由で止めた」の理由の一覧。"""
     return read_report(path, ABORT_KINDS)[0]
+
+
+def read_elsewhere(path):
+    """段が「担当でない機体なので見ていない」と書いた理由の一覧。"""
+    return read_report(path, ELSE_KINDS)[0]
 
 
 def _free_as_missing(short):
@@ -872,7 +881,7 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     stopped = False
     lost = None
     start = time.monotonic()
-    rc, timed_out, started, reports, bad_reports, aborts = 2, False, True, [], [], []
+    rc, timed_out, started, reports, bad_reports, aborts, away = 2, False, True, [], [], [], []
     try:
         if serve:
             server = stage_env.Server(serve, ready_path=serve_ready, ready_timeout=serve_timeout,
@@ -921,7 +930,7 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         if server is not None and started and not timed_out:
             lost = server.lost()
         reports, bad_reports = read_report(report)
-        aborts = read_aborts(report)
+        aborts, away = read_aborts(report), read_elsewhere(report)
     except _Stopped:
         stopped = True
     finally:
@@ -978,6 +987,9 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     _say_env(name, status, reason, rc, aborts, again, lost, rec)
     code = exit_code_of(status, rc)
     rec.update(status=status, reason=reason, exit_code=code, seconds=seconds, timeout=timeout)
+    if away:
+        # 終了コードは変えない（担当外の機体で止めると、push できない機体ができる）。読む側が「確かめた」と言わないための印
+        rec['elsewhere'] = away
     if repeat > 1:
         rec['repeat'] = repeat
     if info.get('leftover'):
@@ -1363,6 +1375,10 @@ def _self_test_body():
         two.write_text('aborted\tポート\nnot_run\t原本\nABORTED\t謎\n', encoding='utf-8')
         check(read_report(two) == (['原本'], ['ABORTED\t謎']) and read_aborts(two) == ['ポート'],
               '「中断」の正しい行を読めない行にした、または大文字の行を拾った')
+        rc = go('担当でない機体', cmd=report_cmd('elsewhere\t担当は Mac mini\n'))
+        d = last('担当でない機体')
+        check(rc == 0 and d.get('status') == 'pass' and d.get('elsewhere') == ['担当は Mac mini'],
+              f'担当でない機体で飛ばした段を止めた、または見ていない印を控えに残していない: rc={rc} {d}')
         check(go('空の行だけ', cmd=report_cmd('\n  \n')) == 0 and last('空の行だけ').get('status') == 'pass',
               '空の行だけの申告を、読めない行として落とした')
         check(go('読めない行と違反', cmd=('-c', report_cmd('謎\n')[1] + 'raise SystemExit(1)\n')) == 1

@@ -144,6 +144,7 @@ test('正常なページは違反0、壊し方ごとにその種類で落ちる'
       }
     }
 
+    assert.ok(good.limits.some(n => /消える動きと戻る動きが続けて足されて/.test(n)), '見逃す形を limits に書いていない');
     assert.ok(good.notes.some(n => /点検しない要素: #banner は1画面で 1 件まで — 下書き/.test(n)), JSON.stringify(good.notes));
     const gone = await check({...base, pages: [{...page(url), ignore: [...page(url).ignore, {selector: '#gone', why: '帯'}]}]});
     assert.ok(gone.notes.some(n => /#gone は1画面で 0 件まで（どの画面にもありません）/.test(n)), JSON.stringify(gone.notes));

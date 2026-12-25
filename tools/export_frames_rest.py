@@ -857,7 +857,7 @@ def export(file_key, ids, var_paths, parents=None, sections=None, tok=None):
         out[fid] = {**({"section": sections[fid]} if sections and fid in sections else {}), "name": node["name"],
                     "rows": rows, "ids": nids, **placed.get(owner[fid], {})}
     body = js(out)
-    return {"frames": out, "$meta": {"読めなかったもの": ctx.not_read, "source": "REST（tools/export_frames_rest.py）"},
+    return {"frames": out, "$meta": {"読めなかったもの": ctx.not_read, "source": "REST（tools/export_frames_rest.py）", "節点のモード": True},
             "digest": {"algo": "FNV-1a 32bit", "rows": len(out), "chars": len(body), "value": fnv(body)}}
 
 

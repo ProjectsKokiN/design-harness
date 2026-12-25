@@ -17,6 +17,7 @@ planttalk（2026-09-19）で、`design_check.py` 違反 0・`swiftc -parse` 全�
 
     条件1  禁止パターン    測って合格
     条件4  鮮度            確かめられなかった（宣言あり）
+    条件4  鮮度            **この機体では見ていません**（design/ の担当は Mac mini）
     条件7  実装網羅        **確かめて違反**（宣言はあるが、覆えない）   ← **Figma と合っていません**
     条件9  見本            **異常な終わり方（終了コード 127）**（宣言では覆えない）
 
@@ -75,6 +76,8 @@ import stage_run as _sr
 #: **関門と同じ物を使う**（写しを持つと、片方だけ直って食い違う）
 COND_RX = _ny.COND_RX
 KEY = _ny.KEY
+#: 測って通った段の言い方。**これ以外の状態は、保証していない物に並べる**
+PASSED = "測って合格"
 #: 条件の意味（gate/production-gate.md の表から。**ここが正ではない。**表を読み替えたら直す）
 MEANING = {
     "1": "禁止パターン 0・静的解析 0・テスト全通過",
@@ -131,6 +134,18 @@ def read_details(path: Path | None):
     return out
 
 
+def read_elsewhere(path: Path | None):
+    """担当でない機体なので、この機体では見ていない段 → 理由。**終了コードは 0 なので、控えの印でしか分からない。**"""
+    if path is None:
+        return {}
+    try:
+        rows = _sr.read_results(path)
+    except (OSError, ValueError):
+        return {}
+    last = {str(d.get("name")): d for d in rows if not d.get("preflight")}
+    return {n: "・".join(d["elsewhere"]) for n, d in last.items() if d.get("status") == "pass" and d.get("elsewhere")}
+
+
 def wording(v: _ny.Verdict) -> str:
     """落ちた段1つを、「どう終わったか（宣言で覆えたか）」の1行にする。"""
     if v.rc is None:
@@ -152,8 +167,8 @@ def wording(v: _ny.Verdict) -> str:
     return how + ("（**宣言はあるが、覆えない**）" if v.declared else "（宣言では覆えない）")
 
 
-def classify(rows, decl, details=None, conf_path=None, today=None, root=None):
-    """条件番号 → [(段, 状態, 判定)]。通過した段の判定は None。
+def classify(rows, decl, details=None, conf_path=None, today=None, root=None, away=None):
+    """条件番号 → [(段, 状態, 判定)]。通過した段と、担当でない機体で飛ばした段（`away`）の判定は None。
 
     `details` があれば、確かめられなかった中身を添える。
     """
@@ -162,8 +177,10 @@ def classify(rows, decl, details=None, conf_path=None, today=None, root=None):
     judged = iter(_ny.judge([r for r in rows if r[1] != 0], decl, conf_path,
                             today or dt.date.today(), root))
     for name, rc in rows:
-        if rc == 0:
-            v, state = None, "測って合格"
+        if rc == 0 and away and name in away:
+            v, state = None, f"**{_sr.ELSE_JA}**（{away[name]}）"
+        elif rc == 0:
+            v, state = None, PASSED
         else:
             v = next(judged)
             state = wording(v)
@@ -201,7 +218,7 @@ def main(argv=None, today=None, root=None) -> int:
     if details is None:
         print(f"注意: 段の結果の控えを読めません: {a.result_file}。"
               f"「確かめられなかった」の中身（未実施か中断か）は付けずに出します", file=sys.stderr)
-    by = classify(rows, decl, details, a.config, today, root)
+    by = classify(rows, decl, details, a.config, today, root, read_elsewhere(a.result_file))
     if not by:
         print("**関門の条件（条件N）を名前に持つ段が 1 つもありません。**"
               "Figma との照合は、この結果からは何も言えません")
@@ -212,9 +229,12 @@ def main(argv=None, today=None, root=None) -> int:
             short = COND_RX.sub("", name).replace("（:", "（").replace("（ ", "（")
             short = re.sub(r"（[^）]*）", "", short).strip() or name
             print(f"  条件{c}  {short:<18} {state}")
-            if v is not None:
+            if state != PASSED:
                 not_ok.append((c, state, v))
     print()
+    if not not_ok and details is None:
+        print("  落ちた条件はありません。**ただし段の結果の控えを読めないので、この機体で飛ばした段があるかは言えません。**")
+        return 0
     if not not_ok:
         print("  **Figma との照合: 関門の条件はすべて測って合格しています。**")
         return 0
@@ -225,6 +245,7 @@ def main(argv=None, today=None, root=None) -> int:
             continue
         seen.add((c, state))
         print(f"    条件{c}（{MEANING.get(c, '?')}）— {state}")
+    not_ok = [x for x in not_ok if x[2] is not None]
     if any(v.rc == 1 for _, _, v in not_ok):
         print("  **「確かめて違反」は、Figma と合っていないことが分かっている状態です。**"
               "宣言で覆っていても、免除であって一致ではありません")
@@ -456,7 +477,21 @@ def self_test() -> int:
              {"name": fresh, "preflight": True, "ready": False}])
         if "未実施" in out or "すべて測って合格" not in out:
             print("self-test NG: 回し直して通った段に、前の未実施を付けました"); ok = False
+        # 担当でない機体で飛ばした段は、終了コード 0 でも「測って合格」と言わない
+        rc, out = with_results(
+            [core + "\t0", fresh + "\t0"],
+            [{"name": core, "status": "pass", "reason": "passed"},
+             {"name": fresh, "status": "pass", "reason": "passed", "elsewhere": ["design/ の担当は Mac mini"]}])
+        if rc != 0 or "すべて測って合格" in out or "保証していないもの" not in out \
+                or "見ていません**（design/ の担当は Mac mini）" not in out or out.count("測って合格") != 1:
+            print(f"self-test NG: **担当でない機体で飛ばした鮮度を、測って合格と言いました**:\n{out}"); ok = False
         res.write_text("{壊れた\n", encoding="utf-8")
+        gate.write_text(core + "\t0\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            main(["--gate-file", str(gate), "--result-file", str(res)])
+        if "すべて測って合格" in buf.getvalue():
+            print("self-test NG: 控えを読めないのに、すべて測って合格と言いました"); ok = False
         gate.write_text(core + "\t2\n", encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):

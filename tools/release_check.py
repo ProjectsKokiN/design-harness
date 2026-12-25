@@ -296,7 +296,7 @@ def write_record(root, target, start, results, failed, before=0):
         moved = '検査の途中で作業ツリーが変わりました: ' + e.lines[0]
     rec = {'schema': 1, 'target': target, 'commit': first['commit'], 'started': first['at'],
            'finished': dt.datetime.now().astimezone().isoformat(timespec='seconds'), 'moved': moved, 'failed': fails,
-           'rows': [{**{k: r.get(k) for k in ('name', 'status', 'reason', 'exit_code', 'note', 'target')},
+           'rows': [{**{k: r.get(k) for k in ('name', 'status', 'reason', 'exit_code', 'note', 'target', 'elsewhere')},
                      'why': '' if r.get('status') == 'pass' else sres.why_of(r)} for r in rows]}
     p = record_path(root, target)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -343,6 +343,8 @@ def judge(root, c, target, commit, record=None):
             holes[s] = f'{sr.STATUS_JA[bad[0]["status"]]}（{bad[0].get("why") or bad[0].get("reason")}）'
         elif not got:
             holes[s] = '必須の段なのに、回していません'
+        elif [r for r in got if r.get('elsewhere')]:
+            holes[s] = f'{sr.ELSE_JA}（{"・".join(next(r["elsewhere"] for r in got if r.get("elsewhere")))}）。担当の機体で検査してください'
         elif all(r.get('note') for r in got):
             holes[s] = '必須の段なのに、報せの段として回しています'
         else:
@@ -989,6 +991,11 @@ def self_test():
         d = json.loads((root / APPROVALS).read_text(encoding='utf-8'))
         save(**{APPROVALS: {'approvals': d['approvals'] * 2}})
         go(0, '同じ内容の承認が 2 件')
+
+        # 担当でない機体で飛ばした段は、終了コード 0 でも通過に数えない
+        fresh(rows=[OK[0], {**OK[1], 'elsewhere': ['design/ の担当は Mac mini']}, OK[2]])
+        agree()
+        go(2, f'{OK[1]["name"]} — この機体では見ていません', why='担当でない機体で飛ばした段を、通過に数えた')
 
         # 代わりの照合。確かめていない段だけを補い、合格とは言わない
         hole = [OK[0], row('鮮度（条件4）', 'not_run', reason='self_reported', reports=['鍵が無い']), OK[2]]

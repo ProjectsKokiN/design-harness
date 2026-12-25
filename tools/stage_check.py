@@ -807,6 +807,12 @@ def self_test_stages():
                           encoding="utf-8", newline="\n")
         if not check_neutered(verify, live2):
             print("self-test NG: pipefail の下の || true を見逃した"); ok = False
+        # **ひな形そのもの**が、この検査で落ちない（写した案件が、写しただけで「段の数」に落ちた・2026-12-24）
+        repo = Path(__file__).resolve().parent.parent
+        r = check_neutered(repo / "ci" / "verify.sh.template",
+                           json.loads((repo / "gate" / "conditions.json").read_text(encoding="utf-8"))["生きている条件"])
+        if r:
+            print("self-test NG: **ひな形が、関門の道具の終了コードを消す書き方をしています**:\n" + "\n".join(r)); ok = False
         verify.write_text('python3 $H/check_render_gaps.py --config c.json\n', encoding="utf-8", newline="\n")
         if check_neutered(verify, live2):
             print("self-test NG: 素の呼び出しを咎めた"); ok = False

@@ -19,8 +19,10 @@
 ## 使い方（案件の design/gen/export_io.py から）
 
     import sys, pathlib
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]
-                           / 'harness' / 'tools'))
+    # **insert(0, …) にしない。** 案件にある同じ名前の部品（figma_names.py など）が、ハーネスの物に隠れる
+    sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]
+                        / 'harness' / 'tools'))
+    import gen_io
     from gen_io import load, load_raw, number, dart_color, write   # noqa
     gen_io.ROOT = <案件のルート>      # 読み書きの基点を渡す
 """
@@ -30,8 +32,13 @@ import pathlib
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+# 読み込んだあとに道を残さない。残すと、案件にある同じ名前の部品（figma_names.py など）がハーネスの物に隠れる
+_HERE = str(Path(__file__).resolve().parent)
+sys.path.insert(0, _HERE)
+try:
+    import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+finally:
+    sys.path.remove(_HERE)
 
 #: 案件のルート。**入口が差し替える**（既定は呼び出し元の2つ上）。
 ROOT = pathlib.Path.cwd()
@@ -41,6 +48,53 @@ FIGMA_DIR = 'design/figma'
 
 def _figma():
     return pathlib.Path(ROOT) / FIGMA_DIR
+
+
+def _size(v):
+    return len(v) if isinstance(v, (dict, list)) else None
+
+
+def _rows(items):
+    """行（`rows`）を持つ物の行数の合計。1つも持たなければ None（数えられない）。"""
+    n = [len(x['rows']) for x in items if isinstance(x, dict) and isinstance(x.get('rows'), list)]
+    return sum(n) if n or not items else None
+
+
+def _counts(doc):
+    """いまの書き出し器の形から数えられる件数。`{宣言の名前: 実数}`。
+
+    宣言の名前は `exporters/export_variables.js`・`export_components.js`・`export_frames.js` と、REST の器が書く物。
+    """
+    out = {k: _size(v) for k, v in doc.items() if not k.startswith('$')}
+    cols = doc.get('collections')
+    if isinstance(cols, dict):
+        out['variables'] = sum(len(c.get('variables') or []) for c in cols.values() if isinstance(c, dict))
+    sets = doc.get('componentSets')
+    # 部品1つだけの物も `componentSets` に入る（kind で分かる）。古い形は `singleComponents` に分かれている
+    if isinstance(sets, dict) and any(isinstance(s, dict) and 'kind' in s for s in sets.values()):
+        variants = [v for s in sets.values() for v in (s.get('variants') or {}).values()]
+        out.update(componentSets=sum(s.get('kind') == 'set' for s in sets.values()),
+                   singleComponents=sum(s.get('kind') == 'single' for s in sets.values()),
+                   variants=len(variants), rows=_rows(variants))
+    elif isinstance(doc.get('frames'), dict) and 'rows' not in doc:
+        out['rows'] = _rows(list(doc['frames'].values()))
+    meta = doc.get('$meta') or {}
+    out.update(excludedSets=_size(meta.get('excluded')) or 0, pages=_size(meta.get('pages')))
+    return {k: n for k, n in out.items() if n is not None}
+
+
+def _match(name, d, doc):
+    """宣言を、数えられる物は全部突き合わせる。数えられない宣言は、黙らずに言う。"""
+    got, blind = _counts(doc), []
+    for key, want in d.items():
+        if not isinstance(want, int) or isinstance(want, bool):
+            continue
+        if key not in got:
+            blind.append(key)
+        elif got[key] != want:
+            raise SystemExit(f'[NG] {name} の {key}: 宣言 {want} / 実数 {got[key]}')
+    if blind:
+        print(f'注意: {name} の宣言のうち、実数を数えられない物があります（突き合わせていません）: {"、".join(blind)}', file=sys.stderr)
 
 
 def load(name: str) -> dict:
@@ -63,7 +117,7 @@ def load(name: str) -> dict:
     d = meta.get('declared')
     if d is None:
         raise SystemExit(f'[NG] {name} に $meta.declared がありません。')
-    if name == 'variables.json':
+    if name == 'variables.json' and isinstance(doc['collections'], list):     # 古い形。いまの形は最後の _match が数える
         for c in doc['collections']:
             if len(c['variables']) != d[c['name']]:
                 raise SystemExit(f'[NG] {name} の {c["name"]}: 宣言 {d[c["name"]]} / 実数 {len(c["variables"])}')
@@ -128,7 +182,7 @@ def load(name: str) -> dict:
     elif name == 'screen_vectors.json':
         if len(doc['vectors']) != d:
             raise SystemExit(f'[NG] {name}: 宣言 {d} / 実数 {len(doc["vectors"])}')
-    elif name == 'components.json':
+    elif name == 'components.json' and 'singleComponents' in doc:             # 古い形
         if len(doc['componentSets']) != d['componentSets'] or \
            len(doc['singleComponents']) != d['singleComponents']:
             raise SystemExit(f'[NG] {name}: 宣言と実数が違います。')
@@ -139,15 +193,9 @@ def load(name: str) -> dict:
         # 足し忘れたときに黙る（このハーネスが繰り返し潰してきた形）。
         #
         # 一般の規則: `$meta.declared` の各キーが、同じ名前の
-        # トップレベルの入れ物の件数と一致すること。
+        # トップレベルの入れ物の件数と一致すること。中にある物（変数・変異・行）は _counts が数える。
         if isinstance(d, dict):
-            for key, want in d.items():
-                v = doc.get(key)
-                if not isinstance(v, (dict, list)) or not isinstance(want, int):
-                    continue
-                if len(v) != want:
-                    raise SystemExit(
-                        f'[NG] {name} の {key}: 宣言 {want} / 実数 {len(v)}')
+            _match(name, d, doc)
     return doc
 
 
@@ -222,11 +270,16 @@ def write(path: pathlib.Path, body: str, source: str, gen: str) -> bool:
     text = head + body
     before = path.read_text(encoding='utf-8') if path.exists() else None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding='utf-8')
+    # 改行は LF に固定する。変わったかは中身で比べる（git が CRLF で取り出した機体で、毎回「変わった」と言わない）
+    path.write_text(text, encoding='utf-8', newline='\n')
     return before != text
+
 
 def self_test() -> int:
     """落ちるケースを持つ（規律: 検査を足したら落ちるケースを1つ書く）。"""
+    import contextlib
+    import io
+    import subprocess
     import tempfile
     ok = True
 
@@ -331,6 +384,16 @@ def self_test() -> int:
         check(write(out, 'Y', *W) is not False, '違う内容なのに「変わっていない」と言った')
         body = out.read_bytes().decode('utf-8')
         check('\r' not in body, '**CRLF で書いている**（生成物は LF のまま）')
+        out.write_bytes(out.read_bytes().replace(b'\n', b'\r\n'))
+        check(write(out, 'Y', *W) is False and b'\r' not in out.read_bytes(), '改行だけ違う生成物を「変わった」と言った、または LF に戻していない')
+        # Windows の既定の改行（CRLF）でも LF で書くか。その機体が無いので、改行の指定を渡しているかで見る
+        real, seen = pathlib.Path.write_text, []
+        pathlib.Path.write_text = lambda self, *a, **k: seen.append(k.get('newline')) or real(self, *a, **k)
+        try:
+            write(out, 'Z', *W)
+        finally:
+            pathlib.Path.write_text = real
+        check(seen == ['\n'], f'**改行を固定していない**（Windows では CRLF になる）: {seen}')
         # **見出しに生成器の申告が入ること。** gen_input_check が
         # 「自動生成と名乗るなら生成器が実在すること」を求めるので、
         # ここで書かないと下流で落ちる（2026-09-02）
@@ -404,6 +467,35 @@ def self_test() -> int:
                   "**書き出しが無いときに、取り直す手順を出していない**")
         finally:
             globals()['ROOT'] = keep
+
+    # いまの書き出し器の形（名前で引くコレクション・kind の付いた部品・画面の行）。1つずらすと、どれも落ちる
+    row = {'rows': ['0|A|FRAME|1|1|0|0', '1|B|TEXT|1|1|0|0']}
+    now = {
+        'variables.json': {'$meta': {'declared': {'collections': 2, 'variables': 3, 'textStyles': 1}, 'pages': ['P']},
+                           'collections': {'A': {'variables': [1, 2]}, 'B': {'variables': [3]}}, 'textStyles': {'t': 1}},
+        'components.rows.json': {'$meta': {'declared': {'componentSets': 1, 'singleComponents': 1, 'variants': 3, 'rows': 6, 'excludedSets': 1, 'pages': 1},
+                                           'pages': ['P'], 'excluded': {'Icons': {}}},
+                                 'componentSets': {'B': {'kind': 'set', 'variants': {'a': row, 'b': row}}, 'C': {'kind': 'single', 'variants': {'': row}}}},
+        'frames.json': {'$meta': {'declared': {'frames': 2, 'rows': 4}}, 'frames': {'1:1': row, '1:2': row}},
+    }
+    now['components.json'] = now['components.rows.json']
+    for name, doc in now.items():
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            check(not 落ちるか(name, doc) and not said.getvalue(), f'いまの形の {name} を読めない: {said.getvalue()}')
+        for key, n in doc['$meta']['declared'].items():
+            wrong = {**doc, '$meta': {**doc['$meta'], 'declared': {**doc['$meta']['declared'], key: n + 1}}}
+            check(落ちるか(name, wrong), f'**{name} の {key} が宣言と違うのに通した**')
+    with contextlib.redirect_stderr(io.StringIO()) as said:
+        check(not 落ちるか('x.json', {'$meta': {'declared': {'謎': 1}}}) and '謎' in said.getvalue(), '数えられない宣言を、黙って飛ばした')
+
+    # 読み込んでも、案件にある同じ名前の部品を隠さない（#186 と同じ種類）。使い方の例のとおりに読む
+    with tempfile.TemporaryDirectory() as td:
+        (pathlib.Path(td) / 'figma_names.py').write_text("WHO = '案件'\n", encoding='utf-8')
+        for how in (f'sys.path.append({_HERE!r}); import gen_io',
+                    f'import importlib.util as u; s = u.spec_from_file_location("gen_io", {str(Path(__file__).resolve())!r}); m = u.module_from_spec(s); s.loader.exec_module(m)'):
+            code = f'import sys; sys.path.insert(0, {td!r}); {how}; import figma_names; assert figma_names.WHO == "案件"'
+            r = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, encoding='utf-8', errors='replace')
+            check(r.returncode == 0, f'**案件の figma_names を隠した**: {r.stderr[-300:]}')
 
     # ── number / dart_color の落ちるケース ────────────────────────────
     for 悪い in (True, False, '12', None, [1]):

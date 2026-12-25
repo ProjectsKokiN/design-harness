@@ -87,13 +87,51 @@ def no_comment(line):
     return line
 
 
+def substituted(line):
+    """`$( … )` とバッククォートの中を抜き出す。(抜いたあとの行, 中の命令の一覧)。一重引用符の中は、ただの文字。"""
+    out, inner, i, single, double = [], [], 0, False, False
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and not single:
+            out.append(line[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not double:
+            single = not single
+        elif c == '"' and not single:
+            double = not double
+        end = None
+        if not single and c == "`":
+            start, end = i + 1, line.find("`", i + 1)
+        elif not single and line.startswith("$(", i) and not line.startswith("$((", i):
+            start = j = i + 2
+            depth = 1
+            while j < len(line) and depth:
+                depth += {"(": 1, ")": -1}.get(line[j], 0)
+                j += 1
+            end = j - 1 if not depth else None
+        if end is not None and end > 0:
+            inner.append(line[start:end])
+            out.append("_")
+            i = end + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), inner
+
+
 def called(body):
     """フックが回す検査の入口。(回す物, 在るかだけを確かめている物)。"""
     run, seen = set(), set()
-    for line in body.replace("\\\n", " ").splitlines():
-        line = no_comment(line)
+    # 注釈を除いてから、続きの行をつなぐ。先につなぐと、`\\` で終わる注釈が次の行（呼ぶ行）まで飲み込む
+    lines = "\n".join(no_comment(x) for x in body.splitlines()).replace("\\\n", " ").splitlines()
+    while lines:
+        line = lines.pop(0)
         if not any(e in line for e in ENTRIES):
             continue
+        # 表示や比べの中でも、`$( … )` とバッククォートの中は回る。取り出して、ふつうの行として見る
+        line, inner = substituted(line)
+        lines = inner + lines
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
             lex.whitespace_split, lex.commenters = True, ""
@@ -116,6 +154,11 @@ def called(body):
             elif hit and cmd[0] in ("[", "[[", "test"):
                 seen |= hit
     return run, seen
+
+
+def run_plain(body):
+    """公開の判定（`verify.sh release …`）の行を除いて、回す物。"""
+    return called("\n".join(x for x in body.splitlines() if not re.search(r"verify\.sh[\"']?\s+release\b", x)))[0]
 
 
 def check(root: Path, want=".githooks", hook="pre-push"):
@@ -183,8 +226,9 @@ def check(root: Path, want=".githooks", hook="pre-push"):
     except OSError as e:
         return 2, [f"**`{_rel}` が読めません**: {e}"]
     run, seen = called(body)
-    # 雛形は `stage_compare.py` が在るかを確かめてから呼ぶ。確かめるだけで呼ばなければ、ふつうの push では何も回らない
-    if not run or "stage_compare.py" in seen - run:
+    # 雛形は `stage_compare.py` が在るかを確かめてから呼ぶ。確かめるだけで呼ばなければ、ふつうの push では何も回らない。
+    # 雛形で残る `verify.sh` は公開の判定（release）だけなので、それのほかに `verify.sh` をじかに呼んでいれば通す
+    if not run or "stage_compare.py" in seen - run and "verify.sh" not in run_plain(body):
         return 1, [f"**`{_rel}` が `verify.sh` を呼んでいません。**",
                    "  フックは在るのに何も検査していない状態です（注釈にした行と、表示するだけの行は数えません）"]
 
@@ -290,7 +334,16 @@ def _body(exe, ck):
                               (1, "echo 'bash design/verify.sh を回してください'\n"), (1, "[ -f design/verify.sh ] || exit 1\n"),
                               (0, real), (0, "[ -f design/verify.sh ] && bash design/verify.sh  # 検査\n"), (0, "V=design/verify.sh\nbash \"$V\"\n"),
                               (0, "out=$(bash design/verify.sh 2>&1) || exit 1\n"), (0, "[ $# -gt 0 ] && CI= bash \\\n  design/verify.sh\n"),
-                              (0, "if ! bash \"$R/design/verify.sh\"; then echo 'don\\'; exit 1; fi\n"), (0, "bash design/verify.sh >&2 || { echo \"a\nb\"; exit 1; }\n")):
+                              (0, "if ! bash \"$R/design/verify.sh\"; then echo 'don\\'; exit 1; fi\n"), (0, "bash design/verify.sh >&2 || { echo \"a\nb\"; exit 1; }\n"),
+                              # 正しいのに「まだ」と言っていた形
+                              (0, "# 検査します \\\nbash design/verify.sh\n"),
+                              (0, "if [ ! -f design/harness/tools/stage_compare.py ]; then echo 古い; fi\nbash design/verify.sh\n"),
+                              (0, 'echo "$(bash design/verify.sh)"\n'), (0, 'printf "%s\\n" "$(bash design/verify.sh)"\n'),
+                              (0, '[ "$(bash design/verify.sh)" = x ] || true\n'), (0, "echo `bash design/verify.sh`\n"),
+                              # 似ているが、回らない形
+                              (1, "echo '$(bash design/verify.sh)'\n"), (1, 'echo "$(ls design/verify.sh)"\n'), (1, 'echo "\\$(bash design/verify.sh)"\n'),
+                              (1, "# x $(bash design/verify.sh)\n"),
+                              (1, "[ -f design/harness/tools/stage_compare.py ] || exit 1\nbash design/verify.sh release app\n")):
             hk.write_text(body, encoding="utf-8")
             rc, lines = check(root)
             ck(rc == want_rc, f"**呼んでいるかの見分けが違う**（{want_rc} のはず）: {rc} {lines} {body[-120:]!r}")

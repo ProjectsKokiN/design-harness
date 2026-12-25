@@ -622,7 +622,7 @@ def add_data(rows, tree, roots, missing, record):
                 continue
             record.setdefault('secrets_left_out', []).extend(f'{rel}/{k}' for k in keys)
             if keys:
-                say(f'注意: 元データ {rel} の中の鍵のファイルは写していません（{len(keys)} 件）: {"、".join(keys[:5])}{" ほか" if len(keys) > 5 else ""}')
+                say(f'注意: 元データ {rel} の中の、鍵と読んだファイルは写していません（{len(keys)} 件。検査が読むなら、鍵と読まれない名前に変えてください）: {"、".join(keys[:5])}{" ほか" if len(keys) > 5 else ""}')
         else:
             state = data_state(dst)
         say(f'元データ {rel}: {len(state)} 件・ハッシュ {snap.digest_of(state)[:12]}')
@@ -761,7 +761,7 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
         outputs = [p for p in again if Path(p).name in OUTPUTS]
         kinds = Counter(('*' + Path(p).suffix) if Path(p).suffix in REGENERATED_EXT else Path(p).name for p in again if p not in outputs)
         for what, rows, n in (('組み立ての出力とみなして、写していません。検査が読むなら data に書いてください', outputs, len(outputs)),
-                              ('鍵のファイルなので、写していません（中は読んでいません）', keys, len(keys)),
+                              ('鍵のファイルなので、写していません（中は読んでいません）。検査が読む元データなら、鍵と読まれない名前に変えてから data に書いてください', keys, len(keys)),
                               ('キャッシュ・依存・道具が自動で作る物は、写していません', [f'{k} {c}' for k, c in sorted(kinds.items())], sum(kinds.values()))):
             if rows:
                 say(f'注意: git が無視している物のうち、{what}（{n} 件）: {"、".join(rows)}')
@@ -1395,6 +1395,7 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
             put(lone / rel, '秘密の中身\n')
         (lone / 'empty').mkdir()
         rc, said = try_lone()
+        check('鍵と読まれない名前に変えてから data に書いてください' in said, f'元データを鍵の名前の所に置いたとき、直し方を言わない: {said}')
         check(rc == 0 and 'node_modules' in said and 'dist' in said and '鍵のファイルなので' in said and '.env' in said and '秘密の中身' not in said and 'empty' not in said and 'raw' not in said,
               f'作り直せる物・鍵・空のフォルダで止まったか、名前を出していない: {rc} {said}')
         # 作り直せる物が多くても、組み立ての出力の名前は隠れない。キャッシュは種類と数だけ。道具が自動で作る物では止まらない

@@ -309,8 +309,10 @@ fi
 # **Figma は読まず、最後に確かめた日だけを言います。**合否は「鮮度」の段が決めます。
 FRESHNESS_CONFIG="${HARNESS_FRESHNESS_CONFIG:-design/figma-freshness.json}"   # 置き場が違う案件は、ここを書き換える
 if [ -z "${FIGMA_TOKEN:-}" ] && [ -f "$FRESHNESS_CONFIG" ] && [ -f "$HARNESS/tools/figma_direct.py" ]; then
-  "$PY" "$HARNESS/tools/figma_direct.py" status --config "$FRESHNESS_CONFIG" \
-    || echo "注意: Figma の写しの状態を読めませんでした。合否は「鮮度」の段で確かめます。" >&2
+  # `|| echo` で受けない。「段の数」（stage_check.py --stages）が、関門の道具の終了コードを消している形と読んで落とす
+  if ! "$PY" "$HARNESS/tools/figma_direct.py" status --config "$FRESHNESS_CONFIG"; then
+    echo "注意: Figma の写しの状態を読めませんでした。合否は「鮮度」の段で確かめます。" >&2
+  fi
   echo
 fi
 

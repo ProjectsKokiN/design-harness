@@ -216,8 +216,17 @@ def summary(result_file, out=None) -> int:
     unknown = [d for d in all_rows if d.get('status') not in sr.STATUS_JA]
     block('状態が読めない控え', unknown)
 
+    away = [d for d in all_rows if d.get('status') == 'pass' and d.get('elsewhere')]
+    if away:
+        print(f'  {sr.ELSE_JA}（通過に数えていますが、確かめるのは担当の機体です）: {len(away)} 件', file=out)
+        for d in away:
+            print(f'    {d.get("name")}{"（報せ）" if d.get("note") else ""} — {"・".join(d["elsewhere"])}', file=out)
+
     bad = gating(runs)
     if not bad:
+        if [d for d in away if not d.get('note')]:
+            print('  必須の段に、落ちた物はありません。**ただし、上の段はこの機体では確かめていません。**', file=out)
+            return 0
         print('  **必須の段は、全部確かめて通過しています。**', file=out)
         return 0
     n_not = sum(1 for d in bad if d.get('status') != 'fail')
@@ -332,6 +341,12 @@ def self_test() -> int:
         put(ok_rec)
         rc, out = run(['--summary'])
         check(rc == 0 and '全部確かめて通過' in out, f'全部通過なのに 0 でない: {rc}')
+
+        # 担当でない機体で飛ばした段。止めないが、「全部確かめて」とは言わない
+        put(ok_rec, rec('鮮度', 'pass', 'passed', 0, elsewhere=['design/ の担当は Mac mini']))
+        rc, out = run(['--summary'])
+        check(rc == 0 and '全部確かめて通過' not in out and '鮮度 — design/ の担当は Mac mini' in out,
+              f'**この機体で見ていない段があるのに、全部確かめたと言った**: {rc}\n{out}')
 
         # 未実施・中断だけ → 2。**通過に数えない**
         put(ok_rec, miss, blk, tmo, said, note)

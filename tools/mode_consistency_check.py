@@ -42,7 +42,8 @@ SP を付け忘れていた所が 32 あり、Icon/S の SP の値が使われ�
 
     0  食い違いは無い
     1  食い違いがある（--defaults では、既定のモードが替わった）
-    2  確かめられなかった（書き出し・Variables が無い、行が1つも無い）
+    2  確かめられなかった（書き出し・Variables が無い、行が1つも無い、
+       モードの明示が1つも無く、モードを書く器で取った書き出しかも分からない）
 """
 
 import argparse
@@ -170,6 +171,22 @@ def check_defaults(path, variables, docs, cols, update):
     return 0
 
 
+def writes_modes(doc):
+    """節点のモードを書く器で取った書き出しだと分かるか。
+
+    REST の器は「節点のモード」の印を書く。Plugin の器は、モードより後に足した「一覧に出ない変数」の欄で分かる。
+    どちらも無ければ、明示が0件なのか、書かない古い器なのかを見分けられない。
+    """
+    meta = doc.get("$meta") or {}
+    return meta.get("節点のモード") is True or "一覧に出ない変数" in meta
+
+
+def can_differ(cols):
+    """食い違いが起こり得るか。同じ名前のモードを、モードが2つ以上あるコレクションとほかのコレクションが持つときだけ。"""
+    return any(mode in other for a, modes in cols.items() if len(modes) > 1 for mode in modes
+               for b, other in cols.items() if b != a)
+
+
 def frames_of(doc):
     if "frames" in doc:
         return {k: v for k, v in doc["frames"].items() if not k.startswith("$")}
@@ -246,8 +263,9 @@ def main(argv=None):
             print("画面が1つもありません。モードを明示していない画面を数えられません", file=sys.stderr)
             return 2
         return check_defaults(a.defaults, variables, docs, cols, a.update)
-    found, explicit, n_frames = [], 0, 0
-    for d in docs:
+    found, explicit, n_frames, blind = [], 0, 0, []
+    for path, d in zip(a.frames, docs):
+        here = explicit
         for fid, fr in frames_of(d).items():
             rows = fr.get("rows") if isinstance(fr, dict) else None
             if not isinstance(rows, list):
@@ -256,6 +274,8 @@ def main(argv=None):
             f, e = check_frame(fr.get("name", fid), rows, cols)
             found += f
             explicit += e
+        if explicit == here and not writes_modes(d):
+            blind.append(path.name)
     if not n_frames:
         print("画面が1つもありません。**0 件は「食い違いなし」ではなく「見ていない」です**", file=sys.stderr)
         return 2
@@ -266,10 +286,13 @@ def main(argv=None):
         print("  Figma でその節点の変数のモードをそろえてください（付け忘れでなければ、どのモードにするかはデザイナーが決める）",
               file=sys.stderr)
         return 1
-    if not explicit:
-        print(f"モードの食い違い: 画面 {n_frames} 枚に、明示したモードが1つもありません"
-              "（2026-11-04 より前の書き出し器で取った書き出しなら、取り直すまで**見ていません**）")
+    if not can_differ(cols):
+        print("モードの食い違い: 起こり得ません（同じ名前のモードを、2つ以上のコレクションが持っていません）")
         return 0
+    if blind:
+        print(f"**モードの食い違いを見ていません**: {'・'.join(blind)} に、明示したモードが1つもなく、モードを書く器で取った印もありません。\n"
+              "  今の書き出し器で取り直すと、本当に明示が無いのか、書いていないだけなのかが分かります", file=sys.stderr)
+        return 2
     print(f"モードの食い違い: 0 件（画面 {n_frames} 枚・モードを明示した節点 {explicit}）")
     return 0
 
@@ -308,7 +331,18 @@ def self_test():
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             ck(main(["--frames", str(fr), "--variables", str(vr)]) == 1, "食い違いがあるのに 1 でない")
             fr.write_text(json.dumps({"frames": {"1:1": {"name": "A", "rows": ["0|A|FRAME|1|1|0|0"]}}}), encoding="utf-8")
-            ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, "明示の無い書き出しで 0 でない")
+            ck(main(["--frames", str(fr), "--variables", str(vr)]) == 2, "**モードの記録が無い書き出しを、見たことにした**")
+            for mark in ({"節点のモード": True}, {"一覧に出ない変数": []}):
+                old = Path(td) / "old.json"
+                old.write_text(fr.read_text(encoding="utf-8"), encoding="utf-8")
+                fr.write_text(json.dumps({**json.loads(old.read_text(encoding="utf-8")), "$meta": mark}), encoding="utf-8")
+                ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, f"モードを書く器で取った、明示の無い書き出しで 0 でない: {mark}")
+                ck(main(["--frames", str(fr), "--frames", str(old), "--variables", str(vr)]) == 2, "片方の書き出しに記録が無いのに、見たことにした")
+                fr.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+            both = vr.read_text(encoding="utf-8")
+            vr.write_text(json.dumps({"collections": {"A": {"modes": ["PC", "SP"]}, "B": {"modes": ["Light", "Dark"]}}}), encoding="utf-8")
+            ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, "食い違いが起こり得ない案件で止めた")
+            vr.write_text(both, encoding="utf-8")
             fr.write_text(json.dumps({"frames": {}}), encoding="utf-8")
             ck(main(["--frames", str(fr), "--variables", str(vr)]) == 2, "画面が無いのに 2 でない")
             ck(main(["--frames", str(fr)]) == 2, "Variables が無いのに 2 でない")

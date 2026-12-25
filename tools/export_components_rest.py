@@ -151,6 +151,7 @@ def build(file_key, pages, var_paths, excluded, previous=None, tok=None, canonic
         "excluded": {n: {"why": excluded[n]["why"], "board": found[n]["board"], "order": found[n]["order"]}
                      for n in sorted(excluded)},
         "source": "REST（tools/export_components_rest.py）。行は export_frames_rest.py の export() が作る",
+        "節点のモード": frames["$meta"]["節点のモード"],
         "読めなかったもの": frames["$meta"]["読めなかったもの"],
     }
     if dup:
