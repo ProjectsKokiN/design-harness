@@ -22,14 +22,14 @@ const P = {
   '/nofocus': '<style>:focus-visible{outline:0}</style><a href="#">次へ</a>', '/inset': '<style>:focus-visible{outline:2px solid #fff;outline-offset:-4px}</style><button style="background:#222;color:#fff">濃い</button>', '/fillfocus': '<style>:focus-visible{outline:0;background:#fafafa}</style><a href="#">次へ</a>',
   '/tab': `<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid ${BLUE}}</style><button role="tab" aria-selected="true">一</button><button role="tab">二</button>`, '/tabok': '<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid #0017c1}</style><button role="tab" aria-selected="true">一</button>',
   '/pseudo': `<style>[aria-current]{position:relative}[aria-current]::before{content:"";position:absolute;left:0;bottom:0;width:9px;height:2px;background:${BLUE}}</style><a href="#" aria-current="page">いま</a>`, '/bold': '<a href="#" aria-current="page" style="font-weight:700">いま</a>',
-  '/corner': '<style>html:hover input{border-color:#eee}</style><input>', '/fade': '<style>input{transition:border-color .8s} html:hover input{border-color:#eee}</style><input>',
+  '/corner': '<style>html:hover input{border-color:#eee}</style><input><img src="/slow">', '/fade': '<style>input{transition:border-color 1.2s} html:hover input{border-color:#eee;transition:none}</style><input><img src="/slow">',
   '/plain': '<p>字だけの画面</p>',
   '/icon': `<a href="#" class="on"><svg width="9" height="9"><rect width="9" height="9" fill="${BLUE}"/></svg>x</a>`, '/native': '<input type="checkbox" checked style="appearance:auto">',
   '/line': `<div class="meter" style="border:1px solid #ddd">x</div><i class="bar" style="display:block;height:2px;width:50px;background:#ddd"></i>`, '/image': '<div style="background:linear-gradient(#fff,#000);padding:9px"><input></div>', '/bare': '<div style="border:1px solid #767676"><input style="border:0;background:none"></div>',
 };
 
 test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、飾り・操作できない物では知らせない（#230）', {timeout: 400000}, async () => {
-  const server = createServer((q, r) => { r.statusCode = P[q.url] ? 200 : 404; r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(CSS + (P[q.url] ?? '')); }), dir = mkdtempSync(join(tmpdir(), 'web-contrast-'));
+  const server = createServer((q, r) => { if (q.url === '/slow') { setTimeout(() => r.end(), 500); return; } r.statusCode = P[q.url] ? 200 : 404; r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(CSS + (P[q.url] ?? '')); }), dir = mkdtempSync(join(tmpdir(), 'web-contrast-'));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
     const url = `http://127.0.0.1:${server.address().port}`, conf = (path, edit = {}) => ({chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, browsers: ['chromium', 'webkit'], pages: [{name: path, url: url + path, viewport: {width: 800, height: 600}}], ...edit});
@@ -41,7 +41,7 @@ test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、
     const good = await none('/good');
     assert.ok(!good.results.some(zero), '照らしたのに0件と言った');
     // マウスが左上に載って始まっても、載り直しても、重ねていないときの枠を見る（GitHub の Linux で見つかった件）
-    for (const path of ['/corner', '/fade']) await everyCorner(() => run(path), r => assert.deepEqual(low(r), [], path), {after: 0});
+    for (const path of ['/corner', '/fade']) await everyCorner(() => run(path), r => assert.deepEqual(low(r), [], path));
     const stuck = await atCorner(() => run('/corner'), {stuck: true});
     assert.ok(stuck.results.some(x => x.browser === 'chromium' && x.status === 'unverified' && /マウスが画面の上に載ったまま.*html/.test(x.why)) && !stuck.results.some(x => x.status === 'failed'), JSON.stringify(stuck.results));
     // 照らす物が1つも無い画面・当たらない設定・対象外の部品は、名前か数で出る。全部の画面が0件なら、確かめられなかった
