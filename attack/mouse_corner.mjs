@@ -10,7 +10,10 @@ import { chromium } from 'playwright';
 export async function atCorner(run, {stuck = false, again = 0, shot = 0, after = 150, log = {}} = {}) {
   const launch = chromium.launch;
   log.back = 0;
+  const done = new WeakSet();              // newPage は中で newContext も呼ぶので、同じ画面に2度は掛けない
   const put = page => {
+    if (done.has(page)) return;
+    done.add(page);
     const go = page.goto, move = page.mouse.move, corner = () => move.call(page.mouse, 0, 0);
     let left = again, shots = shot;
     const snap = page.screenshot;
