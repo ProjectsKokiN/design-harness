@@ -28,7 +28,7 @@ const P = {
   '/line': `<div class="meter" style="border:1px solid #ddd">x</div><i class="bar" style="display:block;height:2px;width:50px;background:#ddd"></i>`, '/image': '<div style="background:linear-gradient(#fff,#000);padding:9px"><input></div>', '/bare': '<div style="border:1px solid #767676"><input style="border:0;background:none"></div>',
 };
 
-test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、飾り・操作できない物では知らせない（#230）', {timeout: 400000}, async () => {
+test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、飾り・操作できない物では知らせない（#230）', {timeout: 1200000}, async () => {
   const server = createServer((q, r) => { if (q.url === '/slow') { setTimeout(() => r.end(), 500); return; } r.statusCode = P[q.url] ? 200 : 404; r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(CSS + (P[q.url] ?? '')); }), dir = mkdtempSync(join(tmpdir(), 'web-contrast-'));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {

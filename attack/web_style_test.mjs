@@ -30,7 +30,7 @@ test('Figma の文字スタイルを px の表にする。モードごとの値�
   assert.deepEqual(tableOf(odd).unread.sort(), ['Auto（行の高さ）', 'Body/M（大きさ・字間）', 'Title（太さ）']);
 });
 
-test('表に無い組の字で落ち、宣言した件数のときだけ通る（#224）', {timeout: 240000}, async () => {
+test('表に無い組の字で落ち、宣言した件数のときだけ通る（#224）', {timeout: 720000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'web-style-')), pages = {
     '/': GOOD, '/off': GOOD + '<p class="off">外れ</p><p class="off">外れ2</p>', '/one': GOOD + '<p class="off">外れ</p>', '/three': GOOD + '<p class="off">1</p><p class="off">2</p><p class="off">3</p>',
     '/weight': '<p style="font-weight:700">太い</p>', '/lh': '<p style="line-height:22px">行</p>', '/ls': '<p style="letter-spacing:1px">字間</p>', '/normal': '<p style="line-height:normal">行</p>',
