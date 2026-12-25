@@ -16,7 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, named, OnTop, pickBrowsers, point, read, runPlan, visit } from './web_run.mjs';
+import { exitCode, LINUX, named, OnTop, pickBrowsers, read, runPlan, touched, visit } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -199,10 +199,11 @@ async function arrive(page, s) {
   for (const st of s.steps ?? []) {
     try {
       const t = {timeout: 5000};
-      if (st.click) await point(page, st.click, 'click', t);
+      if (st.click || st.hover) touched.add(page);
+      if (st.click) await page.click(st.click, t);
       else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
       else if (st.press) await page.keyboard.press(st.press);
-      else if (st.hover) await point(page, st.hover, 'hover', t);
+      else if (st.hover) await page.hover(st.hover, t);
       else await page.waitForSelector(st.waitFor, t);
     } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
   }
@@ -326,6 +327,7 @@ export async function check(config, base = '.') {
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
     `見たブラウザは ${browsers.join('・')} だけです。色・書体・文字の折り返しは見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
+    LINUX,
   ]};
 }
 

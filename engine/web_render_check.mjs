@@ -23,7 +23,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, mouseAway, named, OnTop, pickBrowsers, read, runPlan, visit } from './web_run.mjs';
+import { exitCode, LINUX, mouseAway, named, OnTop, pickBrowsers, read, runPlan, visit } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
@@ -1285,6 +1285,7 @@ export async function check(config) {
     '字と背景の色の差（白い背景の白い字など）は見ていません',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',
     'Safari の操作バー・iOS 実機は見ていません',
+    LINUX,
   ]};
 }
 

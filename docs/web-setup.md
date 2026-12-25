@@ -132,7 +132,7 @@ python3 design/harness/tools/expectation_source_check.py --config design/expecta
 
 ## 8. ChromiumとWebKitで操作と描画を見る
 
-ハーネスのディレクトリでブラウザを用意します。LinuxではOSの依存も必要です。
+ハーネスのディレクトリでブラウザを用意します。**画面の検査は Linux では未検証です**（試験は Mac だけで回しています）。Linux で回すと、書体とマウスの扱いの違いで結果が変わることがあり、OS の依存も別に要ります。
 
 ```sh
 npx --no-install playwright install chromium webkit
