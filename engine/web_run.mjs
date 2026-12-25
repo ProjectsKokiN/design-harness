@@ -17,6 +17,57 @@ function progress(kind, id) {
 // 左上にある物の「重ねると出る」が出たまま測られ、隠れた字を見逃した（2026-12-25 に GitHub の検査で見つかった。Mac では載らない）
 export const mouseAway = page => page.mouse.move(-1, -1);
 
+// **外へ1回動かすだけでは足りない。**実物の Linux では、少しあとに :hover が当たり直した（2026-12-25 に GitHub の検査で落ちた）。
+// そこで、画面を読む関数は必ず read を通す。**読むのと同じ1回の実行の中で** :hover を確かめるので、確かめた後に載ることが無い。
+// 載っていれば読まずに、出し直して待つ。それでも載るなら OnTop を投げ、呼ぶ側は「確かめられなかった」にする
+export class OnTop extends Error {}
+const AWAY = [[-1, -1], [-200, -200], [99999, 99999]], TRIES = 8, held = new WeakMap();
+
+// 宣言した click・hover のあとは、その場所にマウスがあるのが正しい。ほかの所に載っていれば、そこへ戻す
+export async function point(page, selector, kind, options) {
+  const node = page.locator(selector).first();
+  await node.scrollIntoViewIfNeeded(options);
+  const b = await node.boundingBox(options);
+  await node[kind](options);
+  if (b) held.set(page, {x: b.x + b.width / 2, y: b.y + b.height / 2});
+}
+
+// 出したあとの、消えていく動きが終わるまで待つ（JavaScript が無効の画面でも使える）
+async function calm(page) {
+  await page.waitForTimeout(50);
+  for (let i = 0; i < 30 && await page.evaluate(() => document.getAnimations().some(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)); i++) await page.waitForTimeout(100);
+}
+
+const guard = fn => new Function('a', `
+  const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 2).map(c => '.' + c).join('');
+  const wrong = () => {
+    const on = [...document.querySelectorAll(':hover')];
+    if (!a.at) return on.length ? on.map(name) : null;
+    const want = document.elementFromPoint(a.at.x, a.at.y);
+    if (!want || (want.matches(':hover') && on.every(el => el.contains(want) || [...(el.labels ?? [])].some(l => l.contains(want))))) return null;
+    return on.length ? on.map(name) : ['（どこにも載っていない）'];
+  };
+  const on = wrong();
+  if (on) return {on};
+  const got = (${fn})(a.arg);
+  return got instanceof Promise ? got.then(got => { const on = wrong(); return on ? {on} : {got}; }) : {got};`);
+
+// 画面の中で fn(arg) を読む。rest は、出し直したあとに落ち着くのを待つ関数
+export async function read(page, fn, arg, rest = calm) {
+  const run = guard(fn), at = held.get(page) ?? null;
+  let on;
+  for (let i = 0; i < TRIES; i++) {
+    const r = await page.evaluate(run, {at, arg});
+    if (!r.on) return r.got;
+    on = r.on;
+    await page.mouse.move(...(at ? [at.x, at.y] : AWAY[i % AWAY.length]));
+    await page.waitForTimeout(50 * i);
+    await rest(page);
+  }
+  throw new OnTop(at ? `マウスが、操作した所と違う所に載ったままで、測れません（載っている要素: ${on.join(' > ')}）`
+    : `マウスが画面の上に載ったままで、重ねていないときの見え方を測れません（載っている要素: ${on.join(' > ')}）`);
+}
+
 // 画面を開く。中身が届いたらすぐマウスを外に出し、それから読み込みの終わりを待つ
 export async function visit(page, url, until = 'load') {
   const response = await page.goto(url, {waitUntil: 'commit'});

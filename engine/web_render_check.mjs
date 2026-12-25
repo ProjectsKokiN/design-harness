@@ -23,7 +23,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, mouseAway, named, pickBrowsers, runPlan, visit } from './web_run.mjs';
+import { exitCode, mouseAway, named, OnTop, pickBrowsers, read, runPlan, visit } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
@@ -1205,13 +1205,12 @@ export async function check(config) {
       await page.waitForFunction(n => window.__hr.frames >= n, MIN_FRAMES, {timeout: 2000}).catch(() => {});
       const frames = await page.evaluate(() => window.__hr.frames);
       if (frames < MIN_FRAMES) { results.push({...where, status: 'unverified', why: `動きの記録が ${frames} 枚しかありません（見ていません）`}); return; }
-      // どこかに重なったままなら「重ねると出る」物が見えてしまうので、測ったことにしない
-      if (await page.evaluate(() => !!document.querySelector(':hover'))) { results.push({...where, status: 'unverified', why: 'マウスが画面の上に載ったままで、重ねていないときの見え方を測れません'}); return; }
+      const look = (fn, arg) => read(page, fn, arg, () => settle(page, settleMs));   // 重ねていないときだけ読む
       const findings = [];
       const add = (phase, list) => findings.push(...list.map(f => ({...f, phase})));
-      add('読み込み直後', await page.evaluate(collect, scope));
+      add('読み込み直後', await look(collect, scope));
       for (const v of p.visible ?? [])
-        for (const {sure = true, ...f} of await page.evaluate(seen, {...v, ignore})) {
+        for (const {sure = true, ...f} of await look(seen, {...v, ignore})) {
           if (sure) add(v.at === 'load' ? '最初の表示' : 'スクロールして届くか', [{check: 'unseen', ...f}]);
           else results.push({...where, status: 'unverified', why: `${f.target}: ${f.detail}`});
         }
@@ -1227,7 +1226,7 @@ export async function check(config) {
         await settle(page, settleMs);
         // スクロールの段の「打ち切り」は数えない。**検査が一気にスクロールしたこと自体**で、見出しの出し入れなどが
         // 途中で切り替わる（2026-11-03 portfolio で実測）。打ち切りは読み込み直後とホバーの後で数える
-        add(`スクロール ${y}px`, (await page.evaluate(collect, scope)).filter(f => !['occluded', 'cancel'].includes(f.check)));
+        add(`スクロール ${y}px`, (await look(collect, scope)).filter(f => !['occluded', 'cancel'].includes(f.check)));
       }
       await page.evaluate(() => window.scrollTo(0, 0));
       await settle(page, settleMs);
@@ -1240,12 +1239,12 @@ export async function check(config) {
         await settle(page, settleMs);
         await mouseAway(page);
         await settle(page, settleMs);
-        add(`ホバーの後（${sel}）`, await page.evaluate(collect, scope));
+        add(`ホバーの後（${sel}）`, await look(collect, scope));
       }
       // 要素どうしの間隔と重なり（高さごとに測る・#177）
       await page.evaluate(() => window.scrollTo(0, 0));
       for (const g of p.gaps ?? []) {
-        const m = await page.evaluate(({a, b, axis}) => {
+        const m = await look(({a, b, axis}) => {
           const A = document.querySelector(a), B = document.querySelector(b);
           if (!A || !B) return null;
           const ra = A.getBoundingClientRect(), rb = B.getBoundingClientRect();
@@ -1255,7 +1254,7 @@ export async function check(config) {
         if (Math.abs(m - g.gap) > (g.tolerance ?? 1)) findings.push({check: 'gap', target: `${g.a} → ${g.b}`, detail: `間隔 ${m.toFixed(1)}px（Figma ${g.gap}px）`, phase: '間隔'});
       }
       for (const [a, b] of p.noOverlap ?? []) {
-        const area = await page.evaluate(({a, b}) => {
+        const area = await look(({a, b}) => {
           const A = document.querySelector(a), B = document.querySelector(b);
           if (!A || !B) return -1;
           const ra = A.getBoundingClientRect(), rb = B.getBoundingClientRect();
@@ -1272,7 +1271,7 @@ export async function check(config) {
       results.push({...where, status: 'checked', findings: findings.length, frames, texts: saw.texts, ...await page.evaluate(() => ({passed: window.__hr.passed, passedNames: Object.fromEntries(Object.entries(window.__hr.passedNames).map(([k, v]) => [k, [...v]]))})),
         ...(await page.evaluate(() => window.__hr.unreadable) ? {note: '読めないスタイルシートがあります（hover・focus で出る物を見分けられないことがあります）'} : {})});
     } catch (e) {
-      results.push({...where, status: 'failed', why: String(e)});
+      results.push(e instanceof OnTop ? {...where, status: 'unverified', why: e.message} : {...where, status: 'failed', why: String(e)});
     } finally { await ctx.close(); }
   };
 

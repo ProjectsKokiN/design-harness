@@ -16,7 +16,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { exitCode, named, pickBrowsers, runPlan, visit } from './web_run.mjs';
+import { exitCode, named, OnTop, pickBrowsers, point, read, runPlan, visit } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -199,10 +199,10 @@ async function arrive(page, s) {
   for (const st of s.steps ?? []) {
     try {
       const t = {timeout: 5000};
-      if (st.click) await page.click(st.click, t);
+      if (st.click) await point(page, st.click, 'click', t);
       else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
       else if (st.press) await page.keyboard.press(st.press);
-      else if (st.hover) await page.hover(st.hover, t);
+      else if (st.hover) await point(page, st.hover, 'hover', t);
       else await page.waitForSelector(st.waitFor, t);
     } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
   }
@@ -215,7 +215,7 @@ async function steady(page, nodes, ms) {
   const end = Date.now() + ms;
   let before = '', now;
   do {
-    now = await page.evaluate(measureBoxes, nodes);
+    now = await read(page, measureBoxes, nodes);
     const text = JSON.stringify(now);
     if (text === before) return now;
     before = text;
@@ -316,7 +316,7 @@ export async function check(config, base = '.') {
         parts.push({name: p.name, reference: p.reference, kind: refs[p.reference].kind, compared: r.compared, unmapped: r.unmapped, closed: r.closed ?? 0});
       }
       rows.push({...where, status: 'checked', parts});
-    } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: s.url, detail: String(e)}); }
+    } catch (e) { rows.push(e instanceof OnTop ? {...where, status: 'unverified', why: e.message} : {...where, status: 'failed', check: 'open', target: s.url, detail: String(e)}); }
     finally { await context.close(); }
   });
   // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）

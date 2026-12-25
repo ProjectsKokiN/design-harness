@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { check, INIT } from '../engine/web_render_check.mjs';
-import { atCorner } from './mouse_corner.mjs';
+import { atCorner, everyCorner } from './mouse_corner.mjs';
 
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#888"/></svg>');
 
@@ -353,6 +353,13 @@ test('書体の寸法が違っても、マウスが始めから左上に載っ�
           if (good[x.name]) assert.deepEqual(hits, [], say); else assert.equal(hits.filter(r => r.check === bad[x.name][0] && r.target === '#t').length, 2, say);
         });
       });
+    });
+  });
+  // あとから載り直しても、重ねると出る字を「見えている」にせず、重ねると動く物の間隔を測り違えない
+  await serve({'/': bad['左上の、画面全体の hover'][1] + '<style>#b{margin-top:10px} html:hover #b{margin-top:40px}</style><div id="a">上</div><div id="b">下</div>'}, async url => {
+    await everyCorner(() => check({...common, pages: [{url: url + '/', viewports: two, gaps: [{a: '#a', b: '#b', gap: 10}]}]}), ({results}) => {
+      assert.equal(results.filter(r => r.check === 'hidden' && r.target === '#t').length, 4, JSON.stringify(results));
+      assert.deepEqual(results.filter(r => r.check === 'gap' || r.status === 'unverified'), []);
     });
   });
   // マウスを外へ出せない画面は、重ねていないときの見え方を測れないので、合格にしない

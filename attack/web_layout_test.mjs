@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boxesOf, capture, check } from '../engine/web_layout_check.mjs';
-import { atCorner } from './mouse_corner.mjs';
+import { atCorner, everyCorner } from './mouse_corner.mjs';
 
 const TOOL = fileURLToPath(new URL('../engine/web_layout_check.mjs', import.meta.url));
 const copy = v => JSON.parse(JSON.stringify(v));
@@ -242,12 +242,20 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
   });
 });
 
-test('マウスが始めから左上に載っていても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 60000}, async () => {
+test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 120000}, async () => {
   await world(async ({dir, put, url}) => {
     put('frames.json', {frames});
     const config = basic(url, put('approved.json', approved)); config.screens[0].parts.pop();
     const run = () => check(config, dir);
-    assert.deepEqual(bad(await run()), []);
-    assert.deepEqual(bad(await atCorner(run)), []);
-  }, {'/': {css: 'body:hover #row{left:60px}'}});
+    await everyCorner(run, report => assert.deepEqual(bad(report), []));
+    const {results} = await atCorner(run, {stuck: true});
+    assert.ok(results.some(r => r.status === 'unverified' && /マウスが画面の上に載ったまま.*html/.test(r.why)) && !results.some(r => r.status === 'failed'), JSON.stringify(results));
+    // 操作した物の上にあるマウスは、そのままにする。左上に載り直したら、操作した所へ戻してから測る
+    for (const step of [{hover: '#row'}, {click: '#row'}]) {
+      const on = JSON.parse(JSON.stringify(config)); on.screens[0].url = url + '/on'; on.screens[0].steps = [step, {waitFor: '#row'}];
+      await everyCorner(() => check(on, dir), report => assert.deepEqual(bad(report), []));
+      on.screens[0].steps = [];
+      assert.notDeepEqual(bad(await check(on, dir)), []);
+    }
+  }, {'/': {css: 'html:hover #row{left:60px}'}, '/on': {css: '#row{margin-left:9px} #row:hover{margin-left:0}'}});
 });
