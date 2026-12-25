@@ -16,7 +16,7 @@ import { atCorner, everyCorner } from './mouse_corner.mjs';
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#888"/></svg>');
 
 function html(broken) {
-  // cancel は 100ms 後に止める。動きが短いと、遅い機械では止める前に終わってしまい、打ち切りにならない
+  // cancel は、動きが 100ms 進んでから止める。1度も描かれないうちに止めると、ブラウザは打ち切りの合図を出さない。動きが短いと、止める前に終わる
   const anim = broken === 'cancel' ? '@keyframes fadein{from{opacity:0}to{opacity:1}} #img{animation:fadein 20s linear both}' : broken === 'flash'
     ? '@keyframes fadein{0%{opacity:1}50%{opacity:0}100%{opacity:1}} #img{animation:fadein .6s linear both}'
     : '@keyframes fadein{from{opacity:0}to{opacity:1}} #img{animation:fadein .3s ease-out both}';
@@ -48,7 +48,7 @@ ${broken === 'brokenImage' ? '<img id="bad" src="/missing.png" alt="" style="wid
 <p id="below" ${broken === 'hidden' ? 'style="opacity:0"' : ''}>下の段落</p>
 <script>
 ${broken === 'stuck' ? "document.getElementById('card').addEventListener('mouseenter',()=>document.getElementById('name').classList.add('hid'));" : ''}
-${broken === 'cancel' ? "setTimeout(()=>{document.getElementById('img').style.animation='none'},100);" : ''}
+${broken === 'cancel' ? "{const i=document.getElementById('img'),go=()=>{if(i.getAnimations()[0]?.currentTime>=100)i.style.animation='none';else requestAnimationFrame(go)};go()}" : ''}
 </script></body></html>`;
 }
 
@@ -172,20 +172,34 @@ test('画面の書き換えが遅くても、一瞬消えた物を見逃した�
   const img = (css, more = '') => `<style>${css}</style><p>本文</p><div id="wrap"><img id="img" src="${IMG}" alt=""></div>${more}`;
   const blink = '@keyframes k{0%{opacity:1}50%{opacity:0}100%{opacity:1}}';
   const short = '@keyframes k{0%{opacity:1}20%,80%{opacity:0}100%{opacity:1}}';
-  const toggle = ms => `<script>addEventListener('load', () => { const s = document.getElementById('img').style; setTimeout(() => { s.opacity = 0; setTimeout(() => { s.opacity = 1; }, ${ms}); }, 600); });</script>`;
-  const late = (css, ms = 300) => `<script>addEventListener('load', () => setTimeout(() => { document.getElementById('img').style.animation = '${css}'; }, ${ms}));</script>`;
+  // 画像が見えたあとの控えから 100ms あとに `js`。読み込みの速さで、控えと重なったり重ならなかったりしないようにする
+  const after = js => slow.replace('raf(f), 400', 'raf(t => { f(t); if (document.readyState === "complete" && !window.done && ++window.seen > 2) { window.done = true; setTimeout(() => {' + js + '}, 100); } }), 400').replace('<script>', '<script>window.seen = 0;');
+  const toggle = ms => after(`const s = document.getElementById('img').style; s.opacity = 0; setTimeout(() => { s.opacity = 1; }, ${ms});`);
+  const late = css => after(`document.getElementById('img').style.animation = '${css}';`);
+  // 書き換えの控えには触らず、ページの処理だけを詰まらせる（`w` ms の処理のあとに `js`、続けて 400ms）。いつも隠れていて、一度も消えない
+  const busy = ms => `{const e = performance.now() + ${ms}; while (performance.now() < e);}`;
+  const jam = js => `<script>addEventListener('load', () => setTimeout(() => requestAnimationFrame(() => {setTimeout(() => {}, 0); ${busy(30)} ${js}; setTimeout(() => ${busy(400)}, 0);}), 300));</script>`;
+  const fade = '@keyframes f{from{opacity:0}to{opacity:1}}', enter = "document.getElementById('img').classList.add('in')";
   const pages = {
+    '詰まる間に始まる transition': ['ok', img('#img{opacity:0;transition:opacity .4s}#img.in{opacity:1}', `<script>addEventListener('load', () => {setTimeout(() => ${enter}, 250); let i = 0; const go = () => {${busy(150)} if (++i < 8) setTimeout(go, 0);}; setTimeout(go, 200);});</script>`)],
+    '詰まる間に始まる淡い出（fill なし）': ['ok', img(`${fade} #img{opacity:0}#img.in{opacity:1;animation:f .3s ease}`, jam(enter))],
+    '詰まる間に始まる淡い出（forwards）': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease forwards}`, jam(enter))],
+    '詰まる間に始まる淡い出（both）': ['ok', img(`${fade} #img{opacity:0}#img.in{animation:f .3s ease both}`, jam(enter))],
+    '詰まる間に足した画像の淡い出': ['ok', img(`${fade} .n{animation:f .3s ease}`, jam("const c = document.getElementById('img').cloneNode(); c.id = 'n'; c.className = 'n'; document.getElementById('wrap').append(c)"))],
+    '控えの間に始まる淡い出（fill なし）': ['ok', img(`${fade} #img{opacity:0}#img.in{opacity:1;animation:f .3s ease}`, after(enter))],
+    '遅れて始まる淡い出（forwards だけ）': ['ok', img(`${fade} #img{opacity:0;animation:f .2s .3s forwards}`, slow)],
+    '見えている画像に、淡い出を掛け直す': ['flash', img(`${fade} #img.in{animation:f .3s ease}`, after(enter))],
     '処理が詰まる間に消える': ['flash', img(`${blink} #img{animation:k .6s linear both}`, stall)],
     '控えの間に消える': ['flash', img(`${blink} #img{animation:k .6s linear .1s both}`, slow)],
     '親が消える': ['flash', img(`${blink} #wrap{animation:k .6s ease-in-out .1s both}`, slow)],
     '控えの間に始まって終わる': ['flash', img(`${short} #img{animation:k .15s linear .5s}`, slow)],
-    '控えのあとに足されて、次の控えの前に終わる': ['flash', img(short, slow + late('k .15s linear both', 60))],
+    '控えのあとに足されて、次の控えの前に終わる': ['flash', img(short, late('k .15s linear both'))],
     '見えなくする指定で消える': ['flash', img('@keyframes k{0%,40%{visibility:visible}41%,60%{visibility:hidden}61%,100%{visibility:visible}} #img{animation:k .6s linear .1s both}', slow)],
-    'タイマーで消して戻す': ['unsure', img('', slow + toggle(80))],
+    'タイマーで消して戻す': ['unsure', img('', toggle(80))],
     'ふつうに出てくる': ['ok', img('@keyframes k{from{opacity:0}to{opacity:1}} #img{animation:k .3s ease-out both}', slow)],
     '薄くなるだけ': ['ok', img('@keyframes k{0%{opacity:1}50%{opacity:.3}100%{opacity:1}} #img{animation:k .6s linear both}', slow)],
     '消えたまま待ってから出る': ['ok', img('@keyframes k{0%,60%{opacity:0}100%{opacity:1}} #img{animation:k .6s linear both}', slow)],
-    '濃さの変わらない動き': ['ok', img('@keyframes k{to{transform:translateX(20px)}} #img{animation:k .6s linear both}', slow + late('k .1s linear'))],
+    '濃さの変わらない動き': ['ok', img('@keyframes k{to{transform:translateX(20px)}} #img{animation:k .6s linear both}', late('k .1s linear'))],
   };
   const names = Object.keys(pages);
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, pages[n][1]])), async url => {
