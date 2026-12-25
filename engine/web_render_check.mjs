@@ -847,8 +847,8 @@ export const INIT = () => {
   // CSS と Web Animations の動きは、間の濃さをキーフレームから計算して埋める。計算できない物（タイマーの書き換えなど）は、
   // 消えたとも消えなかったとも言わず、確かめられなかったとする（S.unsure）
   const state = new WeakMap(), STEP = 16, SLOW = 20;         // STEP: 画面の書き換え1回ぶん。これより短い消えは、速い機械でも出るとは限らない
-  let last = performance.now();
-  const moving = new Map(), known = new WeakMap();
+  let last = performance.now(), upto = 0;           // 前の控えの時刻と、そのときの動きの時計
+  const moving = new Map(), known = new WeakMap(), prev = new WeakMap();
   S.unsure = new Set();
   const watched = () => [...document.querySelectorAll('img, svg, [data-render-watch]')].slice(0, 400).filter(el => {
     const r = el.getBoundingClientRect();
@@ -884,6 +884,10 @@ export const INIT = () => {
     }
     return props.length ? ms => { const p = at(ms); return p === null ? null : props.map(([name, f]) => [name, f(p)]); } : null;   // null: 始まる前・終わった後で、動きの値が当たっていない
   };
+  const values = el => { const cs = getComputedStyle(el); return Object.fromEntries(Object.entries(FADES).map(([name, [read]]) => [name, read(cs[name])])); };
+  const all = map => [...map.values()].reduce((x, v) => x * v.opacity * v.visibility * v.filter, 1);
+  // 動きの時計。いま読める見た目は、この時刻の物（処理が詰まると、performance.now() より遅れる）
+  const beat = () => typeof document.timeline.currentTime === 'number' ? document.timeline.currentTime : performance.now();
   // いま動いている物と、その時刻を控える。控えた後に終わって消える動きも、これで計算できる。
   // 相手も控える（WebKit は、終わった動きの相手を消す）。fresh なら、まだ控えていない物だけを足す（時刻を後ろへ進めると、間の動きを飛ばす）
   const hold = fresh => {
@@ -891,37 +895,60 @@ export const INIT = () => {
       const target = a.effect?.target, was = known.get(a);
       if (!target || a.effect.pseudoElement || typeof a.startTime !== 'number' && typeof a.currentTime !== 'number' || a.playState === 'paused' || a.playState === 'idle') continue;
       if (was && (fresh || a.playState !== 'running')) continue;
-      // 終わった動きの currentTime は終わりで止まるので、始まった時刻から数える
-      const ms = typeof a.startTime === 'number' && typeof a.timeline?.currentTime === 'number' ? (a.timeline.currentTime - a.startTime) * a.playbackRate : a.currentTime;
-      const m = {ms, since: performance.now(), rate: a.playbackRate, target, name: a.animationName, at: was ? was.at : track(a.effect)};
+      const m = was ? {...was} : {target, name: a.animationName, at: track(a.effect), delay: a.effect.getTiming().delay, tail: a.effect.getTiming().endDelay, end: a.effect.getComputedTiming().endTime};
+      m.rate = a.playbackRate;
+      anchor(m, a);
+      // 遅れて始まる動きの、始まる前の濃さ
+      if (m.at && !m.base && !m.wait && m.at(m.ms) === null && early(m, m.ms)) m.base = values(target);
       known.set(a, m); moving.set(a, m);
     }
   };
+  // 始まりの時刻が無い動きは、最初に描かれるのを待っている（wait）。終わった動きの currentTime は終わりで止まるので、始まった時刻から数える
+  const anchor = (m, a) => {
+    m.wait = typeof a.startTime !== 'number'; m.since = beat();
+    m.ms = m.wait ? a.currentTime : (m.since - a.startTime) * m.rate;
+  };
+  const early = (m, ms) => m.rate < 0 ? ms > m.end - m.tail : ms < m.delay;
+  // 時刻 t の、その動きの濃さ。'absent' は、まだ画面に出ていない（足される前・描かれるのを待つ間・始まる前の濃さが分からない間）
+  const then = (m, t) => {
+    const ms = m.ms + (t - m.since) * m.rate;
+    if (m.wait || (m.rate < 0 ? ms > m.end : ms < 0)) return 'absent';
+    return m.at(ms) ?? (early(m, ms) ? (m.base ? Object.entries(m.base) : 'absent') : 'over');
+  };
   const fill = (els, now) => {
+    for (const [a, m] of moving) if (m.wait && typeof a.startTime === 'number') anchor(m, a);       // 控えたあとに始まった
     const runs = [...moving.values()].filter(m => m.at);
     for (const el of els) {
       const mine = runs.filter(m => m.target.contains(el));
       if (!mine.length) continue;
-      const own = new Map();
-      for (const {target} of mine) { const cs = getComputedStyle(target); own.set(target, Object.fromEntries(Object.entries(FADES).map(([name, [read]]) => [name, read(cs[name])]))); }
-      const all = map => [...map.values()].reduce((x, v) => x * v.opacity * v.visibility * v.filter, 1), still = all(own);
+      const own = new Map(mine.map(m => [m.target, values(m.target)])), still = all(own);
       const base = still > 0.001 ? shade(el) / still : 1;         // 動いていない祖先の濃さ。いま動きのせいで 0 なら割れないので、1 とみなす
-      for (let t = last + STEP; t < now; t += STEP) {
-        const then = new Map([...own].map(([k, v]) => [k, {...v}]));
-        for (const m of mine) for (const [name, v] of m.at(m.ms + (t - m.since) * m.rate) ?? []) then.get(m.target)[name] = v;
-        feel(el, all(then) * base);
+      for (let t = upto + STEP; t < now; t += STEP) {
+        const rows = mine.map(m => [m, then(m, t)]), live = rows.filter(([, v]) => v !== 'absent');
+        let map = own, rest = base;
+        if (live.length < rows.length) {
+          // まだ出ていない動きがある間は、いまの濃さではなく、前の控えの濃さから計算する。前から動いている物が無ければ、前の控えのまま
+          if (!live.length || live.some(([m, v]) => !m.last || v === 'over')) continue;
+          map = new Map(live.map(([m]) => [m.target, m.last]));
+          rest = all(map) > 0.001 ? prev.get(el) / all(map) : 1;
+          if (!Number.isFinite(rest)) continue;
+        }
+        map = new Map([...map].map(([k, v]) => [k, {...v}]));
+        for (const [m, v] of live) if (v !== 'over') for (const [name, x] of v) map.get(m.target)[name] = x;
+        feel(el, all(map) * rest);
       }
     }
   };
   // いまの濃さを控える。画面の書き換えごとと、**結果を読む直前**に呼ぶ（次の書き換えを待つ間に動きが終わっていると、控えに残らない）
   S.sample = () => {
-    const els = watched(), now = performance.now();
+    const els = watched(), now = beat();
     hold(true);                                                 // 前の控えのあとに始まった動きも、始まりから計算する
-    if (now - last > SLOW) fill(els, now);
-    for (const el of els) feel(el, shade(el));
-    last = now;
+    if (now - upto > SLOW) fill(els, now);
+    for (const el of els) { const o = shade(el); feel(el, o); prev.set(el, o); }
+    last = performance.now(); upto = now;
     for (const a of [...moving.keys()]) if (a.playState !== 'running') moving.delete(a);
     hold(false);
+    for (const m of moving.values()) if (m.at) m.last = values(m.target);
   };
   const after = new MessageChannel();
   after.port1.onmessage = () => { if (S.sampling) hold(true); };       // ほかの書き換えの処理が始めた動きも、進む前に控える
@@ -1409,6 +1436,7 @@ export async function check(config, base = '.') {
     '疑似要素の線は、位置を見積もってから探します。疑似要素自身に zoom と位置のずれがある形と、拡大した疑似要素の離した外の線（outline-offset）は、字に重なっていても見逃すことがあります',
     'ぼかした影・行の中の要素（display: inline）の細い outline・字を直接持つ要素の、疑似要素か子の要素が自分の字に重なる形（ボタンの字の上に、同じボタンの ::after や中の span で描いた輪・白い箱など）は、覆いに数えていません',
     '字と背景の色の差（白い背景の白い字など）は見ていません',
+    '縦書きの行の中の、字より少し大きい絵（行の高さの差の半分まで）のはみ出しは、横書きと違って数えません',
     'ホバーは宣言した要素だけ、高さは宣言した viewport だけを見ています',
     'Safari の操作バー・iOS 実機は見ていません',
     LINUX,
