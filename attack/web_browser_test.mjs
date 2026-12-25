@@ -128,6 +128,8 @@ test('マウスが左上に載って始まっても、あとから載り直し�
     await everyCorner(()=>check({chromiumChannel,pages:[{url:base+'/svg',scroll:['#s'],vectors:['#v']}]}),({results})=>{
       assert.ok(results.filter(r=>r.kind==='scroll'&&r.status==='checked').length===2&&results.filter(r=>r.status==='failed'&&r.why.includes('画素が変わりません')).length===2,say(results));
     });
+    const log={},shot=await atCorner(()=>check({chromiumChannel,pages:[{url:base+'/svg',scroll:['#s'],vectors:['#v']}]}),{shot:1,log});
+    assert.ok(log.back===1&&shot.results.filter(r=>r.status==='failed'&&r.why.includes('画素が変わりません')).length===2,say(shot.results));
     // どうしても外へ出せなければ、合格にも違反にもせず、載っている要素の名前を言う
     const {results}=await atCorner(()=>check(conf(['/html','/only'])),{stuck:true}),mine=results.filter(r=>r.browser==='chromium');
     assert.ok(mine.length===4&&mine.every(r=>r.status==='unverified'&&/マウスが画面の上に載ったまま.*html/.test(r.why)),say(mine));

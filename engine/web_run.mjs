@@ -73,6 +73,7 @@ export async function visit(page, url, until = 'load') {
   const response = await page.goto(url, {waitUntil: 'commit'});
   await mouseAway(page);
   await page.waitForLoadState(until);
+  await calm(page);                 // 始めに載っていた分が消えていく途中を、読まない
   return response;
 }
 
