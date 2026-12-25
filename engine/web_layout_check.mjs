@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -218,7 +218,7 @@ async function steady(page, nodes, ms) {
   const end = Date.now() + ms;
   let before = '', now;
   do {
-    now = await page.evaluate(measureBoxes, nodes);
+    now = await read(page, measureBoxes, nodes);
     const text = JSON.stringify(now);
     if (text === before) return now;
     before = text;
@@ -372,7 +372,7 @@ export async function check(config, base = '.') {
         const want = expected(p, refs[p.reference], s), tints = tintsOf(p, refs[p.reference], want);
         if (tints && Object.keys(tints).length) {
           await page.evaluate(installColor);
-          const seen = await page.evaluate(measureColors, Object.fromEntries(Object.entries(tints).map(([id, c]) => [id, {sel: c.sel, kind: c.kind}])));
+          const seen = await read(page, measureColors, Object.fromEntries(Object.entries(tints).map(([id, c]) => [id, {sel: c.sel, kind: c.kind}])));
           for (const id of Object.keys(tints)) tints[id].got = seen[id];
         }
         const r = compare(p, refs[p.reference], s, got, tolerance, want, tints, name, wide);
@@ -383,7 +383,7 @@ export async function check(config, base = '.') {
         parts.push({name: p.name, reference: p.reference, kind: refs[p.reference].kind, compared: r.compared, unmapped: r.unmapped, closed: r.closed ?? 0});
       }
       rows.push({...where, status: 'checked', parts});
-    } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: s.url, detail: String(e)}); }
+    } catch (e) { rows.push(e instanceof OnTop ? {...where, status: 'unverified', why: e.message} : {...where, status: 'failed', check: 'open', target: s.url, detail: String(e)}); }
     finally { await context.close(); }
   });
   // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）
@@ -395,6 +395,7 @@ export async function check(config, base = '.') {
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
     `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しと、疑似要素・影・上に重ねた別の要素で塗った色は見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
+    LINUX,
   ]};
 }
 

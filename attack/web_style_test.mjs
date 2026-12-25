@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, keyOf, tableOf } from '../engine/web_style_check.mjs';
+import { atCorner, everyCorner } from './mouse_corner.mjs';
 
 const TOOL = fileURLToPath(new URL('../engine/web_style_check.mjs', import.meta.url));
 const VARS = {
@@ -35,7 +36,7 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     '/weight': '<p style="font-weight:700">太い</p>', '/lh': '<p style="line-height:22px">行</p>', '/ls': '<p style="letter-spacing:1px">字間</p>', '/normal': '<p style="line-height:normal">行</p>',
     '/input': '<p>本文</p><input class="off" value="入力">', '/holder': '<p>本文</p><input class="off" placeholder="例">', '/select': '<p>本文</p><select class="off" style="line-height:24px;letter-spacing:0"><option>選択</option></select>', '/area': '<p>本文</p><textarea class="off" style="font:400 15px/24px serif;letter-spacing:0">長い</textarea>', '/field': '<p>本文</p><input value="入力">', '/shadow': '<p>本文</p><div id="h"></div><script>h.attachShadow({mode:"open"}).innerHTML="<b style=font-weight:900>影</b>"</script>',
     '/hidden': '<p>本文</p><p class="off" style="display:none">無</p><p class="off" style="visibility:hidden">無</p><p class="off" style="opacity:0">無</p><p class="off" style="position:absolute;width:1px;height:1px;overflow:hidden">読み上げ</p><script class="off">1</script><details><summary>開く</summary><p class="off">中</p></details>',
-    '/open': '<p>本文</p><details><summary>開く</summary><p class="off">中</p></details>', '/span': '<p>本文</p><p><span class="off" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">切る字</span></p>', '/clip': '<p>本文</p><span style="overflow:clip"><b class="off">切る字</b></span>', '/late': '<p>本文</p><script>setTimeout(()=>{const p=document.createElement("p");p.className="off";p.textContent="あとの字";document.body.append(p)},400)</script>', '/none': '<p style="display:none">無</p>', '/ignored': '<p>本文</p><div class="badge"><b class="off">下書き</b></div>',
+    '/open': '<p>本文</p><details><summary>開く</summary><p class="off">中</p></details>', '/span': '<p>本文</p><p><span class="off" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">切る字</span></p>', '/clip': '<p>本文</p><span style="overflow:clip"><b class="off">切る字</b></span>', '/late': '<p>本文</p><script>setTimeout(()=>{const p=document.createElement("p");p.className="off";p.textContent="あとの字";document.body.append(p)},400)</script>', '/none': '<p style="display:none">無</p>', '/corner': '<style>body{margin:8px} html:hover p{font-size:15px}</style><p>本文</p>', '/ignored': '<p>本文</p><div class="badge"><b class="off">下書き</b></div>',
   };
   const server = createServer((q, r) => { const p = pages[decodeURI(q.url)]; r.statusCode = p === undefined ? 404 : 200; r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html>' + CSS + (p ?? '無い')); });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -55,6 +56,10 @@ test('表に無い組の字で落ち、宣言した件数のときだけ通る�
     assert.deepEqual(bad(await run('/hidden')), [], '見えない字を数えた');
     const opened = conf('/open'); opened.pages[0].steps = [{click: 'summary'}];
     assert.equal(bad(await check(opened, dir)).length, 2, '開いた後の字を見ていない');
+    // マウスが左上に載って始まっても、載り直しても、重ねていないときの字を見る（GitHub の Linux で見つかった件）
+    await everyCorner(() => run('/corner'), r => assert.deepEqual(bad(r), []));
+    const stuck = await atCorner(() => run('/corner'), {stuck: true});
+    assert.ok(stuck.results.some(x => x.browser === 'chromium' && x.status === 'unverified' && /マウスが画面の上に載ったまま.*html/.test(x.why)) && !stuck.results.some(x => x.status === 'failed'), JSON.stringify(stuck.results));
     const none = bad(await run('/none'));
     assert.ok(none.every(x => x.status === 'unverified') && none.filter(x => /1つもありません/.test(x.why)).length === 2, JSON.stringify(none));
     assert.match(bad(await run('/zzz'))[0].detail, /HTTP 404/);

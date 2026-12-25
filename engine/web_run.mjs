@@ -7,6 +7,9 @@
 import { appendFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright';
 
+// 結果の limits に、どの検査も入れる
+export const LINUX = 'Linux のブラウザでは未検証です（この検査の試験は Mac だけで回しています）。Linux で回すと、書体とマウスの扱いの違いで、結果が変わることがあります';
+
 const TYPES = {chromium, webkit};
 
 function progress(kind, id) {
@@ -17,11 +20,51 @@ function progress(kind, id) {
 // 左上にある物の「重ねると出る」が出たまま測られ、隠れた字を見逃した（2026-12-25 に GitHub の検査で見つかった。Mac では載らない）
 export const mouseAway = page => page.mouse.move(-1, -1);
 
+// **外へ1回動かすだけでは足りない。**実物の Linux では、少しあとに :hover が当たり直した（2026-12-25 に GitHub の検査で落ちた）。
+// そこで、画面を読む関数は必ず read を通す。**読むのと同じ1回の実行の中で** :hover を確かめるので、確かめた後に載ることが無い。
+// 載っていれば読まずに、出し直して待つ。それでも載るなら OnTop を投げ、呼ぶ側は「確かめられなかった」にする
+export class OnTop extends Error {}
+const AWAY = [[-1, -1], [-200, -200], [99999, 99999]], TRIES = 8;
+
+// 宣言した click・hover のあとは、操作した所にマウスがあるのが正しいので、確かめない
+export const touched = new WeakSet();
+
+// 出したあとの、消えていく動きが終わるまで待つ（JavaScript が無効の画面でも使える）
+async function calm(page) {
+  await page.waitForTimeout(50);
+  for (let i = 0; i < 30 && await page.evaluate(() => document.getAnimations().some(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)); i++) await page.waitForTimeout(100);
+}
+
+const guard = fn => new Function('arg', `
+  const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 2).map(c => '.' + c).join('');
+  const over = () => [...document.querySelectorAll(':hover')].map(name);
+  const on = over();
+  if (on.length) return {on};
+  const got = (${fn})(arg);
+  return got instanceof Promise ? got.then(got => { const on = over(); return on.length ? {on} : {got}; }) : {got};`);
+
+// 画面の中で fn(arg) を読む。rest は、出し直したあとに落ち着くのを待つ関数
+export async function read(page, fn, arg, rest = calm) {
+  if (touched.has(page)) return page.evaluate(fn, arg);
+  const run = guard(fn);
+  let on;
+  for (let i = 0; i < TRIES; i++) {
+    const r = await page.evaluate(run, arg);
+    if (!r.on) return r.got;
+    on = r.on;
+    await page.mouse.move(...AWAY[i % AWAY.length]);
+    await page.waitForTimeout(50 * i);
+    await rest(page);
+  }
+  throw new OnTop(`マウスが画面の上に載ったままで、重ねていないときの見え方を測れません（載っている要素: ${on.join(' > ')}）`);
+}
+
 // 画面を開く。中身が届いたらすぐマウスを外に出し、それから読み込みの終わりを待つ
 export async function visit(page, url, until = 'load') {
   const response = await page.goto(url, {waitUntil: 'commit'});
   await mouseAway(page);
   await page.waitForLoadState(until);
+  await calm(page);                 // 始めに載っていた分が消えていく途中を、読まない
   return response;
 }
 
@@ -65,6 +108,7 @@ export async function arrive(page, s) {
   for (const st of s.steps ?? []) {
     try {
       const t = {timeout: 5000};
+      if (st.click || st.hover) touched.add(page);
       if (st.click) await page.click(st.click, t);
       else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
       else if (st.press) await page.keyboard.press(st.press);
