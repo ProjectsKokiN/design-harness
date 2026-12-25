@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
-import { exitCode, visit } from './web_run.mjs';
+import { exitCode, mouseAway, OnTop, read, visit } from './web_run.mjs';
 import { INIT } from './web_render_check.mjs';
 
 // 見えている文字だけを集める。集めた文字が本当に読める所にあるか（透明・画面の外・幕の下・枠の中で切れている）は、
@@ -63,6 +63,17 @@ function readable({texts,script}) {
   return out;
 }
 
+// マウスを外へ出せなかったときは、違反ではなく「確かめられなかった」
+const failure=e=>e instanceof OnTop?{status:'unverified',why:e.message}:{status:'failed',why:String(e)};
+
+// 絵の見え方に効くスタイル。撮る前（マウスは外）と、撮った後で比べる。**撮ること自体でマウスが載り直すことがあるので、
+// 載ったかどうかではなく、絵が変わったかどうかで決める**
+function looks(n) {
+  const list=[...n.querySelectorAll('*')];
+  for(let p=n;p;p=p.parentElement) list.push(p);
+  return JSON.stringify([n.getBoundingClientRect(),list.map(el=>{const cs=getComputedStyle(el);return [...cs].map(k=>cs.getPropertyValue(k)).join();})]);
+}
+
 // 1つの URL を、JavaScript の有効・無効のどちらかで開いて確かめる
 async function respond(browser,name,entry,script,viewport) {
   const context=await browser.newContext({viewport,javaScriptEnabled:script});
@@ -72,9 +83,9 @@ async function respond(browser,name,entry,script,viewport) {
     const response=await visit(page,entry.url,script?'networkidle':'load');
     const why=[],unsure=[],code=response?response.status():null;
     if(code!==entry.status) why.push(`HTTP ${code} が返りました（宣言は ${entry.status}）`);
-    const body=page.locator('body'),visible=squeeze(await body.innerText());
+    const visible=squeeze(await read(page,()=>document.body.innerText));
     // 無効のときの DOM は、サーバーが返した最初の HTML そのもの（書き換えるスクリプトが動かないため）
-    const markup=script?null:squeeze(await body.evaluate(n=>{const c=n.cloneNode(true);c.querySelectorAll('script,style,template').forEach(x=>x.remove());return c.textContent;}));
+    const markup=script?null:squeeze(await page.evaluate(()=>{const c=document.body.cloneNode(true);c.querySelectorAll('script,style,template').forEach(x=>x.remove());return c.textContent;}));
     if(script||!entry.scriptOnly) {
       if(!visible) why.push(script?'本文に読める文字がありません':'最初のHTMLの本文に、読める文字がありません');
       else for(const t of entry.text) if(!visible.includes(squeeze(t)))
@@ -85,8 +96,8 @@ async function respond(browser,name,entry,script,viewport) {
         const moving=()=>page.evaluate(()=>document.getAnimations().some(a=>a.playState==='running'&&a.effect?.getComputedTiming().endTime!==Infinity));
         for(let i=0;i<50&&await moving();i++) await page.waitForTimeout(100);
         await page.evaluate(INIT);
-        let bad=await page.evaluate(readable,{texts:found,script});
-        for(let i=0;script&&bad.length&&i<8;i++) {await page.waitForTimeout(250);bad=await page.evaluate(readable,{texts:found,script});}
+        let bad=await read(page,readable,{texts:found,script});
+        for(let i=0;script&&bad.length&&i<8;i++) {await page.waitForTimeout(250);bad=await read(page,readable,{texts:found,script});}
         for(const b of bad) (b.sure?why:unsure).push(`「${b.text}」${b.sure?'が読めません':'が読めるかを確かめられません'}: ${b.why}`);
       }
     }
@@ -94,7 +105,7 @@ async function respond(browser,name,entry,script,viewport) {
     const moved=response&&response.url().split('#')[0]!==new URL(entry.url).href.split('#')[0]?{movedTo:response.url()}:{};
     if(!why.length&&unsure.length) return {...row,...moved,status:'unverified',why:unsure.join(' / ')};
     return why.length?{...row,...moved,status:'failed',why:why.join(' / ')}:{...row,...moved,status:'checked',http:code,...(!script&&entry.scriptOnly?{note:`文字は見ていません（${entry.scriptOnly}）`}:{})};
-  } catch(e) {return {...row,status:'failed',why:String(e)};}
+  } catch(e) {return {...row,...failure(e)};}
   finally {await context.close();}
 }
 
@@ -132,7 +143,15 @@ export async function check(config) {
             await node.scrollIntoViewIfNeeded();
             const box=await node.boundingBox();
             if(!box||box.width<=0||box.height<=0) throw new Error(`VECTORの領域がありません: ${selector}`);
-            const before=await page.screenshot({clip:box,animations:'disabled'});
+            const drawn=await node.elementHandle();
+            let before,changed=true;
+            for(let i=0;i<5&&changed;i++) {
+              await mouseAway(page);
+              const still=await read(page,looks,drawn);
+              before=await page.screenshot({clip:box,animations:'disabled'});
+              changed=await page.evaluate(()=>!!document.querySelector(':hover'))&&still!==await page.evaluate(looks,drawn);
+            }
+            if(changed) throw new OnTop(`マウスが画面の上に載り直して、重ねていないときの絵を撮れません: ${selector}`);
             const original=await node.evaluate(n=>({value:n.style.getPropertyValue('visibility'),priority:n.style.getPropertyPriority('visibility')}));
             let after;
             try {
@@ -154,7 +173,7 @@ export async function check(config) {
             results.push({browser:name,url:entry.url,selector,kind:'vector',status:'checked',changedPixels:pixels});
           }
         } catch(e) {
-          results.push({browser:name,url:entry.url,status:'failed',why:String(e)});
+          results.push({browser:name,url:entry.url,...failure(e)});
         } finally {await page.close();}
       }
     } catch(e) {

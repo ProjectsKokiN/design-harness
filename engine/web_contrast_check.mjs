@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { contrast, installColor, toHex } from './web_color.mjs';
 import { filled, isMap } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const NEED = 3;
 
@@ -138,7 +138,7 @@ export async function check(config) {
       if (why) { rows.push({...where, status: 'unverified', why}); return; }
       await page.keyboard.press('Shift');            // キーボードで使っている状態にする（:focus-visible のため）
       await page.evaluate(installColor);
-      const got = await page.evaluate(collect, scope);
+      const got = await read(page, collect, scope);
       plain += got.plain; native += got.native; opened++;
       got.left.forEach((n, i) => { left[i] += n; });
       for (const m of got.miss) note(missed, m, p.name);
@@ -154,7 +154,7 @@ export async function check(config) {
       // 部品はあるのに、1つも測れなかった画面を「届いている」と見せない
       if (!got.found.length && got.unsure.length) { rows.push({...where, status: 'unverified', why: `測れた物が0件で、確かめられない物が ${got.unsure.length} 件あります`}); return; }
       rows.push({...where, status: 'checked', looked: got.found.length, low: bad, ...got.counts});
-    } catch (e) { rows.push({...where, status: 'unverified', why: String(e)}); }
+    } catch (e) { rows.push({...where, status: 'unverified', why: e instanceof OnTop ? e.message : String(e)}); }
     finally { await context.close(); }
   });
   const few = l => { const u = [...new Set(l)]; return u.slice(0, 5).join('、') + (u.length > 5 ? ` ほか ${u.length - 5} 件` : ''); };

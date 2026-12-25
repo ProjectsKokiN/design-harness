@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check } from '../engine/web_contrast_check.mjs';
+import { atCorner, everyCorner } from './mouse_corner.mjs';
 
 const TOOL = fileURLToPath(new URL('../engine/web_contrast_check.mjs', import.meta.url));
 const CSS = '<!doctype html><meta charset="utf-8"><style>body{margin:20px;background:#fff;font:16px sans-serif} *{box-sizing:border-box} input,button,select{appearance:none;border:1px solid #767676;background:#fff;color:#000;height:40px} :focus-visible{outline:2px solid #000} a{color:#000}</style>';
@@ -21,6 +22,7 @@ const P = {
   '/nofocus': '<style>:focus-visible{outline:0}</style><a href="#">次へ</a>', '/inset': '<style>:focus-visible{outline:2px solid #fff;outline-offset:-4px}</style><button style="background:#222;color:#fff">濃い</button>', '/fillfocus': '<style>:focus-visible{outline:0;background:#fafafa}</style><a href="#">次へ</a>',
   '/tab': `<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid ${BLUE}}</style><button role="tab" aria-selected="true">一</button><button role="tab">二</button>`, '/tabok': '<style>[role=tab]{border:0;background:none}[aria-selected=true]{border-bottom:3px solid #0017c1}</style><button role="tab" aria-selected="true">一</button>',
   '/pseudo': `<style>[aria-current]{position:relative}[aria-current]::before{content:"";position:absolute;left:0;bottom:0;width:9px;height:2px;background:${BLUE}}</style><a href="#" aria-current="page">いま</a>`, '/bold': '<a href="#" aria-current="page" style="font-weight:700">いま</a>',
+  '/corner': '<style>html:hover input{border-color:#eee}</style><input>',
   '/plain': '<p>字だけの画面</p>',
   '/icon': `<a href="#" class="on"><svg width="9" height="9"><rect width="9" height="9" fill="${BLUE}"/></svg>x</a>`, '/native': '<input type="checkbox" checked style="appearance:auto">',
   '/line': `<div class="meter" style="border:1px solid #ddd">x</div><i class="bar" style="display:block;height:2px;width:50px;background:#ddd"></i>`, '/image': '<div style="background:linear-gradient(#fff,#000);padding:9px"><input></div>', '/bare': '<div style="border:1px solid #767676"><input style="border:0;background:none"></div>',
@@ -38,6 +40,10 @@ test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、
 
     const good = await none('/good');
     assert.ok(!good.results.some(zero), '照らしたのに0件と言った');
+    // マウスが左上に載って始まっても、載り直しても、重ねていないときの枠を見る（GitHub の Linux で見つかった件）
+    await everyCorner(() => run('/corner'), r => assert.deepEqual(low(r), []), {after: 0});
+    const stuck = await atCorner(() => run('/corner'), {stuck: true});
+    assert.ok(stuck.results.some(x => x.browser === 'chromium' && x.status === 'unverified' && /マウスが画面の上に載ったまま.*html/.test(x.why)) && !stuck.results.some(x => x.status === 'failed'), JSON.stringify(stuck.results));
     // 照らす物が1つも無い画面・当たらない設定・対象外の部品は、名前か数で出る。全部の画面が0件なら、確かめられなかった
     const bare = await run('/text', {lines: ['.nothing'], ignore: [{selector: '.none', why: 'x'}]});
     const plain = await run('/plain');
