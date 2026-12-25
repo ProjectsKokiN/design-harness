@@ -802,7 +802,7 @@ def self_test():
     base = goes("https://www.site-a.jp", "P = U + '/other/'")
     for kw, want in (({}, 0), ({"run": go}, 7)):
         case("場所を後から足す", want, ["**照らしていません**: get.py の https://www.site-a.jp の先", "外の字があります: /other/"], files=base, **kw)
-        case("行き先を外から受け取る", want, ["**照らしていません**: get.py の行き先"], files={"get.py": "import requests, sys\nU = sys.argv[1:]\nsys.exit(7)\n"}, **kw)
+        case("行き先を外から受け取る", want, ["**照らしていません**: get.py の行き先"], files={"get.py": "import sys, urllib.request\nU = sys.argv[1:]\nsys.exit(7)\n"}, **kw)
     # 外から受け取る書き方があれば、正しいアドレスが書いてあっても名前を出す。照らしたアドレスは毎回出す
     lit = f"照らした行き先（{{}}）: {docs}"
     case("照らしたアドレスを毎回出す（点検）", 0, [lit.format("get.py")])
