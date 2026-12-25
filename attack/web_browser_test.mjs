@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { check } from '../engine/web_browser_check.mjs';
-import { atCorner } from './mouse_corner.mjs';
+import { atCorner, everyCorner } from './mouse_corner.mjs';
 
 test('両ブラウザでスクロールと描画を確認し、破壊すると落ちる',async()=>{
   let broken=null;
@@ -104,11 +104,34 @@ test('JavaScript が無効のとき、案内が透明・画面の外・幕の下
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('マウスが始めから左上に載っていても、重ねていないときの字と絵を見る（GitHub の Linux で見つかった件）',{timeout:60000},async()=>{
-  const server=createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end('<!doctype html><style>html{height:100%}html:hover .x{display:none}</style><body style="margin:0"><h1 class="x">最初の画面</h1></body>');});
+test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの字と絵を見る（GitHub の Linux で見つかった件）',{timeout:240000},async()=>{
+  // html だけに当たる形（body の余白の上）と、body にも当たる形
+  const pages={
+    '/html':'<!doctype html><style>html{height:100%}html:hover .x{display:none}</style><body><h1 class="x">最初の画面</h1></body>',
+    '/body':'<!doctype html><style>body{margin:0}body:hover .x{display:none}</style><body><h1 class="x" style="margin:0">最初の画面</h1></body>',
+    '/fade':'<!doctype html><style>.x{transition:opacity .3s}html:hover .x{opacity:0}</style><body><h1 class="x">最初の画面</h1></body>',
+    '/only':'<!doctype html><style>.x{opacity:0}html:hover .x{opacity:1}</style><body><h1 class="x">最初の画面</h1></body>',
+    '/svg':'<!doctype html><style>svg{visibility:hidden}html:hover svg{visibility:visible}</style><body><div id="s" style="margin-top:80px;height:50px;width:90px;overflow:auto"><p style="height:900px">字</p></div><svg id="v" width="32" height="32"><path d="M0 16H32" stroke="black"/></svg></body>',
+  };
+  const server=createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(pages[req.url]);});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`,chromiumChannel=process.env.HARNESS_TEST_CHROME_CHANNEL;
+  const conf=paths=>({chromiumChannel,responses:paths.map(p=>({url:base+p,status:200,text:['最初の画面']}))});
+  const say=rows=>'\n  '+rows.map(r=>`${r.browser} ${r.mode??r.kind??''} ${r.url?.slice(base.length)} ${r.status} ${r.why??''}`).join('\n  ');
   try{
-    const config={chromiumChannel:process.env.HARNESS_TEST_CHROME_CHANNEL,responses:[{url:`http://127.0.0.1:${server.address().port}/`,status:200,text:['最初の画面']}]};
-    for(const report of [await check(config),await atCorner(()=>check(config))]) assert.ok(report.results.length>=4&&report.results.every(r=>r.status==='checked'),JSON.stringify(report));
+    await everyCorner(()=>check(conf(['/html','/body','/fade','/only'])),({results})=>{
+      assert.equal(results.length,16,say(results));
+      const wrong=results.filter(r=>r.url.endsWith('/only')?r.status!=='failed'||!r.why.includes('不透明度'):r.status!=='checked');
+      assert.equal(wrong.length,0,say(wrong));
+    });
+    // マウスが載っている間だけ出る絵を「描けている」としない
+    await everyCorner(()=>check({chromiumChannel,pages:[{url:base+'/svg',scroll:['#s'],vectors:['#v']}]}),({results})=>{
+      assert.ok(results.filter(r=>r.kind==='scroll'&&r.status==='checked').length===2&&results.filter(r=>r.status==='failed'&&r.why.includes('画素が変わりません')).length===2,say(results));
+    });
+    const log={},shot=await atCorner(()=>check({chromiumChannel,pages:[{url:base+'/svg',scroll:['#s'],vectors:['#v']}]}),{shot:1,log});
+    assert.ok(log.back===1&&shot.results.filter(r=>r.status==='failed'&&r.why.includes('画素が変わりません')).length===2,say(shot.results));
+    // どうしても外へ出せなければ、合格にも違反にもせず、載っている要素の名前を言う
+    const {results}=await atCorner(()=>check(conf(['/html','/only'])),{stuck:true}),mine=results.filter(r=>r.browser==='chromium');
+    assert.ok(mine.length===4&&mine.every(r=>r.status==='unverified'&&/マウスが画面の上に載ったまま.*html/.test(r.why)),say(mine));
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
