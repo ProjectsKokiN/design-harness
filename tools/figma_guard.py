@@ -360,6 +360,10 @@ def phase_mode(phase, mode):
 INSIDE = {'node': '名前か種類', 'box': '横の位置か幅', 'tall': '高さか縦の位置'}
 
 
+#: 上書きの一覧のうち、高さと縦の位置（guard_read.js の TALL と同じ）
+OVER_TALL = ('height', 'y')
+
+
 def loose_hash(pool, items):
     """高さと縦の位置を外したハッシュ（guard_read.js の looseOf と同じ）。高さだけの違いを、ほかの変更と分けるためだけに使う。"""
     out = []
@@ -367,6 +371,11 @@ def loose_hash(pool, items):
         fields = dict(pool[f])
         if isinstance(fields.get('inside'), dict) and 'tall' in fields['inside']:
             fields['inside'] = {k: v for k, v in fields['inside'].items() if k != 'tall'}
+        if isinstance(fields.get('overrides'), dict) and 'marks' in fields['overrides']:
+            o = {k: v for k, v in fields['overrides'].items() if k not in ('tall', 'differ')}
+            if isinstance(o['list'], list):
+                o['list'] = [x[:3] if x[2] in OVER_TALL else x for x in fields['overrides']['list']]
+            fields['overrides'] = o
         out.append([i, parent, name, kind, x, w, fields])
     return h64(dumps(out))
 
@@ -413,10 +422,13 @@ def marks(f):
 
 
 def over_changes(old, new):
-    """上書きの一覧どうしの違い [(欄, 文)]。一覧がハッシュになっていれば None。"""
-    a, b = ((marks(x) or {'list': []})['list'] for x in (old, new))
+    """上書きの一覧どうしの違い [(欄, 文)]。一覧がハッシュになっていれば、どれが変わったかは言えない。"""
+    p, q = (marks(x) or {'list': []} for x in (old, new))
+    a, b = p['list'], q['list']
+    # 長い一覧は、高さの上書き（tall）だけを分けてある
+    far = [('height', f'上書きの高さ: {short(p.get("tall"))} → {short(q.get("tall"))}')] if p.get('tall') != q.get('tall') else []
     if not isinstance(a, list) or not isinstance(b, list):
-        return None
+        return far + ([('overrides', '上書きの一覧が変わった（長いのでハッシュで比べました）')] if a != b else [])
     a, b = ({(x[0], x[2]): x for x in y} for y in (a, b))
     out = []
     for k in sorted(set(a) | set(b)):
@@ -424,7 +436,7 @@ def over_changes(old, new):
         if p != q:
             where = (q or p)[1] if k[0] else 'インスタンス自身'
             out.append((k[1], f'上書き {where} の {k[1]}: {short(p[4]) if p else "印なし"} → {short(q[4]) if q else "印なし"}'))
-    return out
+    return far + out
 
 
 def short(v):

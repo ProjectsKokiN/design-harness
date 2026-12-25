@@ -191,6 +191,33 @@ test('写しを取っている間に高さが行き来しても、止まらな�
     assert.equal(r.rc, 0, r.out);
   } finally { b.done(); }
 });
+/** 部品が自分の高さを上書きしている形。many は、上書きの一覧が長くてハッシュになる形 */
+const stretch = (f, many) => {
+  const use = f.nodes.get('1:5');
+  use.overrides = [...use.overrides, { id: '1:5', overriddenFields: ['height'] }];
+  if (many) {
+    use.children.push(...Array.from({ length: 120 }, (_, i) => f.text(`I1:5;2:${i + 10}`, `長い一覧にするための字 ${i}`)));
+    for (const c of use.children.slice(2)) { c.parent = use; f.nodes.set(c.id, c); use.overrides.push({ id: c.id, overriddenFields: ['characters'] }); }
+  }
+};
+const grow = (f, when) => Object.defineProperty(f.nodes.get('1:5'), 'height', { configurable: true, enumerable: true, get: () => when(f) ? 38 : 40 });
+for (const many of [false, true]) {
+  const kind = many ? '（上書きの一覧が長いとき）' : '';
+  test(`部品が上書きした高さが揺れても、写しを最後まで取れる${kind}`, async () => {
+    const b = bench();
+    try {
+      stretch(b.f, many);
+      grow(b.f, odd);
+      const r = await b.job(() => {});
+      assert.ok(!r.out.includes('途中で Figma が動いた'), r.out);
+      assert.match(r.out, /前の写しを取る間に、高さが読むたびに違う値で返りました/);
+      if (many) assert.equal(JSON.stringify(JSON.parse(readFileSync(join(b.dir, 'state', '作業', 'before.json'), 'utf8')).chunks).includes('"tall":[['), true);
+    } finally { b.done(); }
+  });
+  it(`部品が上書きした高さだけが変わったら、変わっていないとは言わない${kind}`, f => grow(f, () => true), 2, ['高さか縦の位置だけが違います（', 'height'], undefined, undefined, f => stretch(f, many));
+  it(`高さと一緒に、ほかの上書きも変わったら、変わったと言う${kind}`, f => { grow(f, () => true); f.nodes.get('I1:5;2:1').characters = 'NG'; }, 1, ['守る物が変わっています'], undefined, undefined, f => stretch(f, many));
+  it(`高さと一緒に、上書きの印だけが1つ消えても、変わったと言う${kind}`, f => { grow(f, () => true); f.nodes.get('1:5').overrides.pop(); }, 1, ['守る物が変わっています'], undefined, undefined, f => { stretch(f, many); if (!many) f.nodes.get('1:5').overrides.reverse(); });
+}
 test('写しを取っている間に字が変わったら、高さが揺れていても止める', async () => {
   const b = bench();
   try {
