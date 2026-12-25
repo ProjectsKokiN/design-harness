@@ -20,7 +20,8 @@
     ref       この操作のきっかけになる push の先。`ci/app-pre-push` が、押す先から成果物を決める
     approval  "ask"（版ごとに本人に聞く）か {"why": "…", "decision": {"id": "137", "says": "決定の文"}}（聞かないと決まっている）
     records   版が変わったと数えない記録（.md だけ。どの成果物の inputs にも入っていない物）
-    allStages 自分で書いた verify.sh で、`step "名前"` の形で段を読めない案件だけ、必須の段の名前を全部並べる
+    allStages 自分で書いた verify.sh で、`step "名前"` の形で段を読めない案件だけ、必須の段の名前を全部並べる。
+              控えにあるのに、ここにもほかの成果物の stages にも無い段は、合格でも名指しして止める
 
 ## 使い方
 
@@ -45,8 +46,9 @@
 
 ## 見ていない所（限界）
 
-- **本人の言葉の意味**。断り・聞き返しに見える言葉があれば止めるが、「はい」が何への答えかは、直前に見せた文でしか決めていない。
-  使った言葉は毎回出すので、監査が読む
+- **「はい」が何への答えか**は、直前に見せた文でしか決めていない。返事は、全部が承認の言い方のときだけ通す（`approves`）。
+  条件つき・別の話・知らない言い方は、承認のつもりでも 2 で聞き直す。使った言葉は毎回出すので、監査が読む
+- 自分で書いた `verify.sh` が**回しもせず、控えにも残さない段**（控えに名前がある段だけを、設定と照らせる）
 - **会話の記録や控えを、手で作り替えること**。どちらもこの機体のファイルなので、AI が書き換えられる。この道具を呼ばずに公開することも止められない。
   それを止めたいときは、GitHub の Environments の承認（required reviewers）のように、AI が押せない所に置く
 - 承認のあとに口頭で取り消したこと（`ask` の文を見せ直していないとき）。記録から消す
@@ -66,6 +68,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -78,8 +81,26 @@ from not_yet_check import COND_RX, parse_failed  # noqa: E402
 
 CONFIG, APPROVALS = 'design/release-targets.json', 'design/release-approvals.json'
 SHA = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
-#: 断り・保留・聞き返しに見える言葉。**読み違えても、聞き直すだけで済む側に倒す**
+#: 断り・保留・聞き返しに見える言葉。1 で止める。**ここに無くても、approves が読めない返事は 2 で止める**
 REFUSAL = re.compile(r'だめ|ダメ|駄目|やめ|止め|待っ|待て|保留|いいえ|まだ|しない|しなくて|中止|却下|反対|ストップ|あとで|後で|[?？]|\b(?:no|stop|wait|not)\b', re.I)
+
+
+def approves(said, operation):
+    """**返事の全部が、承認の言い方だけでできているか。**知らない言葉・条件・別の話が1つでも混ざれば False（聞き直す）。
+
+    「大丈夫です」「わかりました」「いいです」「ありがとう」は、断りや相づちにも使うので、ほかの承認の言葉と一緒のときだけ通す。
+    """
+    t = unicodedata.normalize('NFKC', said)
+    op = re.escape(unicodedata.normalize('NFKC', operation)) + ('|公開' if '公開' in operation else '')
+    please = r'(?:下さい|ください|(?:いい|良い|よい|OK|大丈夫)(?:です)?|構いません|かまいません)?(?:よ|ね)?'
+    verb = rf'(?:(?:(?:{op})を?)?(?:進め|すすめ|実行し|行っ|やっ)|(?:{op})を?し|承認し)て'
+    yes = (rf'{verb}{please}|(?:進める|進めます|進めましょう|(?:{op})(?:する|します|しましょう)|実行する|承認(?:する|します)?)'
+           rf'|(?:(?:{op})を?)?(?:よろしく)?お願い(?:し|いたし|致し)ます|(?:はい|うん|ええ|オッケー|オーケー|OK|yes)(?:です)?(?:よ|ね)?'
+           r'|(?:いい|よい)ですよ|良いです(?:よ|ね)?|問題(?:ない|無い|なし|無し|ありません)(?:です)?(?:ので|から)?(?:よ|ね)?')
+    aside = (r'大丈夫です|いいです|わかりました|分かりました|了解(?:です|しました)?|承知しました|確認しました|ありがとう(?:ございます)?|では|それでは|じゃあ'
+             r'|(?:この|その)(?:内容|まま|形)で|[それこ]れで|\((?:推奨|おすすめ|recommended)\)')
+    gap = r'[\s、。,.!・]*'
+    return len(t) <= 100 and bool(re.fullmatch(rf'{gap}(?:(?:{aside}){gap})*(?:{yes}){gap}(?:(?:{yes}|{aside}){gap})*', t, re.I))
 
 
 class Stop(Exception):
@@ -301,6 +322,11 @@ def judge(root, c, target, commit, record=None):
     need(diff == [], f'**検査した版と、公開する版が違います。**検査: {made[:12]} ／ 公開: {commit[:12]}'
          + (f'（違うファイル: {"、".join(diff[:5])}{" ほか" if len(diff) > 5 else ""}）' if diff else ''), 1)
     need(not rec.get('moved'), f'どの版の結果とも言えません。{rec.get("moved")}', 1)
+    # 自分で書いた verify.sh で、足した段を一覧に書き忘れた形。結果が合格でも、要る段かどうかが決まっていない
+    lost = [s for s, got in by.items() if s not in want and s not in out and not all(r.get('note') for r in got)]
+    need(not lost, f'**検査の控えに、{CONFIG} の設定に無い段があります。**要る段か決まっていないので、公開の判定をしません: '
+         + '、'.join(f'{s}（{sr.STATUS_JA.get(by[s][-1].get("status"), "結果が読めない")}）' for s in lost)
+         + f'。{CONFIG} の allStages に足してください（1つの成果物だけの段なら、その stages にも）')
     fails, holes, passed = [], {}, 0
     for s in want:
         got = by.get(s, [])
@@ -427,7 +453,11 @@ def answers(no, shown, since, roots=None):
             elif d.get('type') == 'user':
                 r, origin = d.get('toolUseResult'), d.get('origin')
                 if isinstance(r, dict) and isinstance(r.get('answers'), dict) and isinstance(r.get('questions'), list):
-                    out.update({stamp: str(a) for q, a in r['answers'].items() if want in bare(q)})
+                    note = r.get('annotations') if isinstance(r.get('annotations'), dict) else {}
+                    for q, a in r['answers'].items():
+                        if want in bare(q):      # 選んだ答えに付いた注記も、本人の言葉として一緒に読む
+                            more = note[q].get('notes') if isinstance(note.get(q), dict) else None
+                            out[stamp] = '\n'.join(['、'.join(map(str, a)) if isinstance(a, list) else str(a), *([str(more)] if more else [])])
                 elif isinstance(origin, dict) and origin.get('kind') == 'human':
                     if waiting:
                         out[stamp] = spoken(content)
@@ -448,6 +478,7 @@ def reply_to(root, c, e, roots=None):
     when, said = got[-1]
     need(dc.filled(said), f'確認 {no} への答えに、文がありません（貼り付けや画像は、承認と読みません）')
     need(not REFUSAL.search(said), f'確認 {no} への答えは、承認と読めません（断り・保留・聞き返しに見えます）: 「{said[:80]}」', 1)
+    need(approves(said, e['operation']), f'確認 {no} への答えを、承認と読めません（条件・別の話・知らない言い方が入っています）: 「{said[:80]}」')
     return when, said
 
 
@@ -585,8 +616,10 @@ def ask(root, a, roots=None):
     head_lines = ['技術の残り（**本人に聞かずに直す**）:', *todo, ''] if todo else []
     try:
         when, said = reply_to(root, c, e, roots)
-    except Stop:
+    except Stop as x:
         when = None
+        if 'への答え' in x.lines[0]:
+            head_lines += [f'**{x.lines[0]}**', '先に、この答えで言われたことに応えてください。承認が要るときは、下の文をもう一度見せます', '']
     if when:
         return 0, [*head_lines, f'**もう答えが届いています（{when[:10]}「{said[:80]}」）。聞き直さずに、approve で記録してください。**']
     return 1, [*head_lines, '本人に聞くこと（下の文を、**そのまま**見せる）:', '', question(c, e)[1]]
@@ -839,7 +872,7 @@ def self_test():
                     elif kind == '別のセッション':
                         d['origin'] = {'kind': 'peer'}
                     elif kind == '選択':
-                        d['toolUseResult'] = {'questions': [{'question': text}], 'answers': {text: more[0]}}
+                        d['toolUseResult'] = {'questions': [{'question': text}], 'answers': {text: more[0]}, **({'annotations': {text: {'notes': more[1]}}} if more[1:] else {})}
                     elif kind == '道具の戻り':
                         d['toolUseResult'] = {'stdout': text}
                     elif kind == '差し込み':
@@ -910,8 +943,27 @@ def self_test():
         for no in ('だめです', 'まだ公開しないで', 'これは何ですか？', 'あとで見ます', 'No'):
             reply(1, ('AI', None), ('本人', no), word='承認と読めません', said=no)
         reply(1, ('選択', None, 'いいえ'), word='承認と読めません')
+        # 承認でない返事（監査の表の全部と、条件つき・注記）。道具のほうから「記録して」と勧めない
+        for no in ('違います', 'いや、違う', 'やらないで', 'キャンセル', '取り消し', 'いらない', '明日の朝にしましょう', '公開は明日で', 'ちょっと考えます', 'うーん', 'わかりません',
+                   'その前に、ボタンの色を青に直してください', '先にデータを見せて', 'やり直して', 'どういう意味ですか', '説明して', 'ありがとう。ところで別の件はどうなった',
+                   'preview のほうだけお願いします', 'これは旧版のほうです', 'はい、でも先に色を直して', 'はい。ただし明日の朝に', '公開していい時間を確認して', '問題ないか見て進めて',
+                   'データの切り替えをお願いします', '大丈夫です', 'いいです', 'わかりました', 'ありがとうございます', '進めていいですか', 'OKではない', '。'):
+            fresh()
+            talk(('AI', shown()), ('本人', no))
+            rc, text = cli('ask', *opts())
+            ck(rc == 1 and 'もう答えが' not in text and 'への答え' in text and '先に、この答えで言われたことに応えて' in text and '公開の確認 K-' in text, f'承認でない返事「{no}」で、記録を勧めた: {rc} {text}')
+            ck(cli('approve', *opts())[0] in (1, 2) and not (root / APPROVALS).exists(), f'承認でない返事「{no}」を記録した')
+            ck(not approves(no, '公開'), f'「{no}」を承認と読んだ')
+        for a in ('先に色を直す', '別の日にする'):
+            reply(2, ('選択', None, a), word='承認と読めません', said=a)
+        reply(2, ('選択', None, 'はい', '色を直してから'), word='色を直してから')
+        reply(0, ('選択', None, 'はい', 'お願いします'))
+        for ok in ('はい', 'OK', 'ＯＫです！', '進めてください', 'お願いします', '公開して', '公開してください', '問題ないので進めて', 'はい、お願いします。', 'はい進めてください', 'この内容で進めてください',
+                   'それでお願いします', '大丈夫です、進めてください', '公開する (推奨)', '良いです', 'いいですよ', 'わかりました。公開をお願いします', 'ありがとうございます。進めてOKです', '問題ありません'):
+            ck(approves(ok, '公開') and not REFUSAL.search(ok), f'承認の返事「{ok}」を読めない')
+        ck(approves('データの切り替えをお願いします', 'データの切り替え') and not approves('公開して', 'データの切り替え'), '別の操作の名前を、この操作への承認と読んだ')
         reply(1, ('AI', None), ('本人', '進めて'), word='本人の答え「進めて」にありません')
-        reply(1, ('AI', None), ('本人', 'テストの話です'), ('本人', 'はい'), word='本人の答え「テストの話です」にありません')
+        reply(2, ('AI', None), ('本人', 'テストの話です'), ('本人', 'はい'), word='「テストの話です」')
         for talks in ([('AI', None)], [('本人', 'はい')], [('本人', 'はい'), ('AI', None)], [('AI', None), ('別のセッション', 'はい')], [('AI', None), ('差し込み', 'はい')],
                       [('AI', None), ('要約', 'はい')], [('AI', None), ('道具の戻り', 'はい')], [('本人', None), ('本人', 'はい')], [('道具の戻り', None), ('本人', 'はい')],
                       [('AI', '公開してよいですか'), ('本人', 'はい')], [('選択', '公開してよいですか', 'はい')]):
@@ -1015,6 +1067,17 @@ def self_test():
         save(**{CONFIG: {**conf, 'allStages': list(ALL)}})
         ran('app', OK)
         judged(0, '必須の段 3')
+        # あとから足した段を、一覧に書き忘れた（落ちた段の一覧 --failed は渡さない）
+        def by_hand(*rows):
+            plan(root, 'app', base / 'start', None)
+            (base / 'rows').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*OK, *rows]), encoding='utf-8')
+            return cli('record', '--target', 'app', '--start', str(base / 'start'), '--results', str(base / 'rows'))
+        for status, word in (('fail', '不合格'), ('not_run', '未実施'), ('pass', '通過')):
+            rc, text = by_hand(row('足した段', status))
+            ck(rc == 2 and f'足した段（{word}' in text and 'allStages に足して' in text, f'書き忘れた段（{status}）を名指しせずに通した: {rc} {text}')
+            judged(2, '足した段')
+        rc, text = by_hand(row('足した報せ', 'fail', note=True), row('旧版の表示', 'fail'))
+        ck(rc == 0 and '見ていない: 旧版の表示' in text, f'報せの段か、ほかの成果物の段で止まった: {rc} {text}')
         # 同じ名前を2回書いた設定・commit していない設定
         save(**{CONFIG: '{"targets": {}, "targets": {}}'})
         judged(2, '同じ名前が2回')

@@ -472,6 +472,8 @@ python3 design/harness/tools/release_check.py judge --target app --expected-comm
 
 - `design/stages.json` の「まだ測れない」と、失敗の予告は、公開の判定では効きません。確かめていない段が残っていれば止まります
 - 自分で書いた `verify.sh` の案件は、段を `stage_run.py` で回して控えを残し、始めに `release_check.py plan`、終わりに `release_check.py record` を呼びます（雛形の `release` の所が見本です）。`step "名前"` の形で段を読めなければ、必須の段の名前を `allStages` に全部並べます
+  - 段を足したら `allStages` にも足します。控えにあるのに設定に無い段は、**合格でも名指しして止めます**（報せの段と、ほかの成果物の段は除きます）
+  - `record` には、落ちた段の一覧も `--failed <ファイル>` で渡します（1行に `段の名前<タブ>終了コード`）。控えに結果が残らなかった失敗も拾うためです。**控えにも一覧にも残らない段は分かりません**
 
 ### 本人の承認
 
@@ -479,7 +481,7 @@ python3 design/harness/tools/release_check.py judge --target app --expected-comm
 
 1. `release_check.py ask --target app --env production --operation 公開` を回します。技術の残り（聞かずに直す物）と、本人に聞く文が分かれて出ます
 2. 出た文を**そのまま**見せます。もう承認済みか、答えが届いていれば、そう出るので聞き直しません
-3. 答えが来たら、同じ引数で `approve` を回します。言葉は、会話の記録から取り出します。`design/release-approvals.json` だけを commit します（版が変わったとは数えません）
+3. 答えが来たら、同じ引数で `approve` を回します。**通るのは、返事の全部が承認の言い方のときだけです**（「はい」「OK」「進めてください」「お願いします」「公開して」など）。条件つき・別の話・知らない言い方・選んだ答えに付いた注記の条件は止まるので、言われたことに応えてから、もう一度聞きます。言葉は、会話の記録から取り出します。`design/release-approvals.json` だけを commit します（版が変わったとは数えません）
 
 確かめられない段を、代わりの照合で進めたいときは、1 と 3 に `--instead '段の名前=代わりの照合の根拠=2027-01-31'` を足します。**補えるのは、未実施か中断の段だけです。**違反は補えません。補っても合格とは出ません。
 
