@@ -53,7 +53,10 @@
 
 **git が無視していて、作業ツリーには在るのに、どこにも宣言していない物があれば「準備不足」で止まります。**写しに入らないので、
 それを見る段は、見る物が減って通ってしまうためです。`node_modules`・キャッシュ・組み立ての出力のような決まった名前
-（`REGENERATED`）は、始めから要らない側に入れ、名前だけを出します。鍵のファイルも名前だけを出し、写しません。
+（`REGENERATED`・`GENERATED`）は、始めから要らない側に入れます。組み立ての出力（`build`・`dist`・`out` など）は**1つ残らず名前を出し**、
+キャッシュと、道具が自動で作るファイルは種類ごとの数だけを出します。鍵のファイルも名前だけを出し、写しません（鍵しか無いフォルダも同じ）。
+**名前で鍵と分からない物は見分けられません。**中身は読まないので、`data` に書く前に確かめてください。
+git が無視していない追跡外のファイルは止めませんが、名前を出します。
 submodule の中の、git が無視している物は見ていません。
 
 足りない物は、**名前と直し方を並べて 2 で止まります。段は回しません。**ファイルが無い案件では submodule だけを
@@ -85,6 +88,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -99,12 +103,18 @@ CONFIG = 'design/checkout.json'
 PARTIAL = '.harness-partial'
 KEYS = {'dependencies': ({'path', 'lock', 'install'}, set()), 'data': ({'path'}, {'how', 'why'}),
         'beside': ({'path'}, {'how', 'why'}), 'checks': ({'path'}, {'why'}), 'notNeeded': ({'path', 'why'}, set())}
-#: 作り直せる物の決まった名前。宣言しなくても、要らない側に入れる（名前は出す）
-REGENERATED = {'node_modules', '__pycache__', '.next', '.nuxt', '.output', '.svelte-kit', '.astro', '.turbo', '.vercel', '.cache', '.parcel-cache', '.eslintcache',
+#: 組み立ての出力。元データを置くことがありうるので、写さない物の名前を全部出す
+OUTPUTS = {'build', 'dist', 'out', 'coverage', '.output', '.nyc_output', 'storybook-static', 'playwright-report', 'test-results'}
+#: 作り直せる物の決まった名前。宣言しなくても、要らない側に入れる
+REGENERATED = OUTPUTS | {'node_modules', '__pycache__', '.next', '.nuxt', '.svelte-kit', '.astro', '.turbo', '.vercel', '.cache', '.parcel-cache', '.eslintcache',
                '.pytest_cache', '.mypy_cache', '.ruff_cache', '.venv', 'venv', '.dart_tool', '.flutter-plugins', '.flutter-plugins-dependencies', '.gradle', 'Pods', 'DerivedData',
-               'xcuserdata', 'build', 'dist', 'out', 'coverage', '.nyc_output', 'storybook-static', 'playwright-report', 'test-results', 'next-env.d.ts',
+               'xcuserdata', 'next-env.d.ts',
                '.harness', '.idea', '.vscode', '.claude'}
 REGENERATED_EXT = ('.pyc', '.log', '.tsbuildinfo')
+#: 道具が自動で作るファイル（ハーネス・Flutter）。場所の終わりがこの形なら、要らない側に入れる
+GENERATED = ('design/.harness_log.jsonl', 'design/.gaps.md', 'design/.contact_sheets',
+             'Flutter/Generated.xcconfig', 'Flutter/flutter_export_environment.sh', 'Flutter/ephemeral', 'flutter/ephemeral', 'GeneratedPluginRegistrant.*',
+             'android/local.properties', 'android/gradlew', 'android/gradlew.bat', 'android/gradle/wrapper/gradle-wrapper.jar', '*.iml')
 #: 前の版を検査するとき、今回の版から借りる物（検査そのもの。宣言の `checks` で足せる・#208）
 CHECKS = ('design/harness', 'design/verify.sh', 'design/design_check.py', 'design/rules.json', 'design/checks')
 LOCKS = re.compile(r'(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pubspec\.lock|Podfile\.lock)$')
@@ -390,7 +400,7 @@ def filled(path):
 
 #: 中身とは数えないファイル
 CLUTTER = {'.DS_Store', 'Thumbs.db', 'desktop.ini', '.gitkeep', '.keep'}
-SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*service[-_]?account.*\.json|.*firebase-adminsdk.*\.json|.*\.(?:pem|p8|p12|pfx|key|jks|keystore))$', re.I)
+SECRET = re.compile(r'^(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.?credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*service[-_]?account.*\.json|.*firebase-adminsdk.*\.json|key(?:store)?\.properties|\.?secrets(?:\.(?:json|ya?ml|toml|properties))?|GoogleService-Info\.plist|settings\.local\.json|.*\.(?:pem|p8|p12|pfx|key|jks|keystore))$', re.I)
 #: `credentials/` のような、ふつうの名前のフォルダの中で、写してよい物（コードのファイル）
 CODE = {'.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.dart', '.swift', '.kt', '.java', '.go', '.rb', '.php', '.rs', '.vue', '.svelte', '.css', '.scss', '.html'}
 SAMPLE = re.compile(r'\.(?:example|sample|template|dist)(?:\.json)?$', re.I)
@@ -415,6 +425,15 @@ def data_state(path):
     """元データの中身。`{相対パス: ハッシュ}`。鍵のファイルと、中身と数えない物は除く。"""
     return {k: v for k, v in snap.files_state(path).items()
             if k == '.' or not (Path(k).name in CLUTTER or secret_path(k))}
+
+
+def only_keys(path):
+    """鍵のファイルしか入っていないか（中身と数えない物は除く）。名前だけを見る。"""
+    path = Path(path)
+    if not path.is_dir():
+        return is_secret(path.name)
+    files = [(Path(base, f).relative_to(path)) for base, _, names in os.walk(path) for f in names if f not in CLUTTER]
+    return bool(files) and all(secret_path(f) for f in files)
 
 
 def drop_secrets(path):
@@ -578,6 +597,10 @@ def add_data(rows, tree, roots, missing, record):
         if tracked(tree, rel):
             missing.append(f'元データ {rel} — git に入っている物があります（{CONFIG} の data には、git に入れない物だけを書いてください）')
             continue
+        there = next((r / rel for r in (tree, *roots) if filled(r / rel)), None)
+        if there and only_keys(os.path.realpath(there)):
+            missing.append(f'元データ {rel} — 鍵のファイルしかありません。写しに鍵を残さないため、data には書けません（{CONFIG} の data から消してください。宣言しなくても止まりません）')
+            continue
         if filled(dst) and not data_state(dst):         # setup で、人の作業ツリーに在る物。消さない
             missing.append(f'元データ {rel} — フォルダはありますが、中身が 0 件です{how}')
             continue
@@ -619,14 +642,14 @@ def undecided(root, config):
             return
         if secret_path(rel):
             keys.append(rel)
-        elif name in REGENERATED or name.endswith(REGENERATED_EXT):
+        elif name in REGENERATED or name.endswith(REGENERATED_EXT) or any(fnmatch.fnmatchcase('/' + rel, '*/' + g) for g in GENERATED):
             again.append(rel)
         elif path.is_dir() and not path.is_symlink():
             if any(w.startswith(rel + '/') for w in (*wanted, *waived)):       # 中の一部だけが決まっている
                 for p in sorted(path.iterdir()):
                     look(f'{rel}/{p.name}')
             elif any(f not in CLUTTER for _, _, files in os.walk(path) for f in files):
-                open_.append(rel)
+                (keys if only_keys(path) else open_).append(rel)
         else:
             open_.append(rel)
     rows = sorted(r.rstrip('/') for r in snap.names(git(root, 'ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z')))
@@ -735,9 +758,13 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
     if not checks or checks == commit:          # 前の版（比べる基準）では聞かない。今回の版で、もう聞いている
         open_, again, keys = undecided(root, config)
         again = [p for p in again if not filled(tree / p)]          # workspace の依存のように、もう写してある物
-        for what, rows in (('作り直せる物として、写していません', again), ('鍵のファイルなので、写していません（中は読んでいません）', keys)):
+        outputs = [p for p in again if Path(p).name in OUTPUTS]
+        kinds = Counter(('*' + Path(p).suffix) if Path(p).suffix in REGENERATED_EXT else Path(p).name for p in again if p not in outputs)
+        for what, rows, n in (('組み立ての出力とみなして、写していません。検査が読むなら data に書いてください', outputs, len(outputs)),
+                              ('鍵のファイルなので、写していません（中は読んでいません）', keys, len(keys)),
+                              ('キャッシュ・依存・道具が自動で作る物は、写していません', [f'{k} {c}' for k, c in sorted(kinds.items())], sum(kinds.values()))):
             if rows:
-                say(f'注意: git が無視している物のうち、{what}（{len(rows)} 件）: {"、".join(rows[:8])}{" ほか" if len(rows) > 8 else ""}')
+                say(f'注意: git が無視している物のうち、{what}（{n} 件）: {"、".join(rows)}')
         if open_:
             missing.append(ask_undecided(open_))
     deps = tuple(r['path'] + '/' for r in (config or {}).get('dependencies', []))
@@ -804,6 +831,9 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
         left = len(snap.tree_state(root)['uncommitted'])
         if left:
             say(f'注意: 作業ツリーに未コミットの変更が {left} 件あります。**この検査には入っていません。**')
+            new = snap.names(git(root, 'ls-files', '-o', '--exclude-standard', '--directory', '--no-empty-directory', '-z'))
+            if new:
+                say(f'    そのうち、git に足していない物: {"、".join(new)}（検査が読む物なら、足してから回してください）')
     say(f'検査の対象: {record["label"]}（commit {record["commit"]}'
         + (f' と未コミットの {len(record["uncommitted"])} 件' if record['uncommitted'] else '') + '）')
     say(f'対象のハッシュ: {record["digest"]}\n')
@@ -1059,7 +1089,7 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
         put(prj / 'new.txt', 'n\n')
         (prj / 'gone.txt').unlink()
         rc, out, _ = sh(dump)
-        check(see.read_text(encoding='utf-8').startswith('old\n') and '未コミットの変更が 3 件' in out, f'未コミットの分の扱いが違う: {out}')
+        check(see.read_text(encoding='utf-8').startswith('old\n') and '未コミットの変更が 3 件' in out and '足していない物: new.txt（' in out, f'未コミットの分の扱いが違う: {out}')
         was = whole()
         rc, out, rec = sh(dump, '--worktree')
         got = see.read_text(encoding='utf-8')
@@ -1367,6 +1397,32 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
         rc, said = try_lone()
         check(rc == 0 and 'node_modules' in said and 'dist' in said and '鍵のファイルなので' in said and '.env' in said and '秘密の中身' not in said and 'empty' not in said and 'raw' not in said,
               f'作り直せる物・鍵・空のフォルダで止まったか、名前を出していない: {rc} {said}')
+        # 作り直せる物が多くても、組み立ての出力の名前は隠れない。キャッシュは種類と数だけ。道具が自動で作る物では止まらない
+        put(lone / '.gitignore', 'node_modules/\nraw/\nshots/\n*.dat\n.env\ndist/\nempty/\n__pycache__/\nout/\n/auto/\n/keys/\n*.local.json\n/mixed/\n.secrets/\nsecrets.json\n*.properties\n*.plist\n'
+            '.harness_log.jsonl\n.gaps.md\nGenerated.xcconfig\nephemeral/\n*.iml\ngradlew\n')
+        for rel in (*(f'm{n}/__pycache__/a.pyc' for n in range(12)), 'z/out/a', 'design/.harness_log.jsonl', 'design/.gaps.md', 'app/ios/Flutter/Generated.xcconfig',
+                    'app/ios/Flutter/ephemeral/a', 'app/android/local.properties', 'app/android/gradlew', 'app/x.iml', 'app/android/key.properties', 'secrets.json', '.secrets/a',
+                    'app/GoogleService-Info.plist', 'web/settings.local.json', 'keys/prod.pem', 'keys/in/id_rsa'):
+            put(lone / rel, '秘密の中身\n')
+        rc, said = try_lone()
+        note = {k: next((x for x in said.splitlines() if k in x), '') for k in ('組み立ての出力', '鍵のファイル', 'キャッシュ')}
+        check(rc == 0 and 'z/out' in note['組み立ての出力'] and '__pycache__ 12' in note['キャッシュ'] and 'm3/' not in said and '秘密の中身' not in said
+              and all(x in note['キャッシュ'] for x in ('.harness_log.jsonl', '.gaps.md', 'Generated.xcconfig', 'ephemeral', 'local.properties', 'gradlew', 'x.iml')),
+              f'組み立ての出力の名前が隠れたか、自動で作る物で止まった: {rc} {said}')
+        check(all(x in note['鍵のファイル'] for x in ('app/android/key.properties', 'secrets.json', '.secrets', 'app/GoogleService-Info.plist', 'web/settings.local.json', '、keys')), f'鍵と分かる名前を鍵にしていない: {said}')
+        put(lone / 'mixed/a.pem', 'x\n')
+        put(lone / 'mixed/a.csv', 'x\n')
+        rc, said = try_lone()
+        check(rc == 2 and '{"path": "mixed"}' in said and '"keys"' not in said, f'鍵とほかの物が混ざったフォルダを聞いていないか、鍵だけのフォルダを写す書き方を勧めた: {said}')
+        shutil.rmtree(lone / 'mixed')
+        put(lone / CONFIG, {'data': [{'path': 'keys'}]})
+        g('add', '-A', cwd=lone)
+        g('commit', '-qm', 'k', cwd=lone)
+        rc, said = try_lone()
+        check(rc == 2 and '元データ keys — 鍵のファイルしかありません' in said, f'鍵だけのフォルダを data に書いたときの理由が違う: {rc} {said}')
+        (lone / CONFIG).unlink()
+        g('add', '-A', cwd=lone)
+        g('commit', '-qm', 'k2', cwd=lone)
         rc, said = try_lone(cmd='exit 1')
         check(rc == 1 and said.rstrip().endswith(']') and '"path": "web/node_modules", "lock": "web/package-lock.json", "install": "cd web && npm ci"' in said, f'落ちたときに、宣言に無い lock の書き方を最後に出していない: {rc} {said}')
         for rel in ('raw/bad', 'shots/1', 'web/a.dat'):

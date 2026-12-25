@@ -184,7 +184,7 @@ def show(rows, code):
     if code == 1 and not count(rows, 'new') and unsure:
         say(f'**通しません。今回増えた不合格が無いとは言えません**: {"／".join(unsure)}。')
     elif code == 1 and not count(rows, 'new') and count(rows, 'old'):
-        say('**今回増えた不合格はありません。前からの不合格が残っているので、通しません**（全部直すまで止めます）。')
+        say('**今回増えた不合格はありません。前からの不合格が残っているので、通しません**（全部直すまで止めます）。段の外で落ちた分は、控えに無いので見ていません。')
     elif code:
         say('**通しません。**' + ('不合格を直してください。' if code == 1 else '確かめられていない段があります。'))
     if worse:

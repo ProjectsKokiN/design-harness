@@ -22,7 +22,10 @@ Windows が `aub-familywalk` へ **`verify.sh` が rc=1 のまま push できた
 - `core.hooksPath` が `.githooks` を指しているか
 - `.githooks/pre-push` が在り、**実行できるか**（Windows は実行ビットが無くても
   動くので、そこは求めない）
-- そのフックが `verify.sh` を呼んでいるか（**在るだけで中身が空**を弾く）
+- そのフックが `verify.sh` を呼んでいるか（**在るだけで中身が空**を弾く）。
+  注釈にした行・表示するだけの行（`echo`）・在るかを確かめるだけの行（`[ -f … ]`）は、呼んだと数えません
+
+**見ていないもの**: 呼ぶ行まで本当に進むか（前に `exit 0` がある・呼ばれない関数の中）
 
 ## 終了コード
 
@@ -32,6 +35,8 @@ Windows が `aub-familywalk` へ **`verify.sh` が rc=1 のまま push できた
 """
 import argparse
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,6 +60,62 @@ def _git(args, cwd):
 
 def in_ci():
     return os.environ.get("HARNESS_MACHINE") == "CI" or bool(os.environ.get("CI"))
+
+
+#: フックから検査へ入る道具。`stage_compare.py push` は、押す版の写しで verify.sh を回す
+ENTRIES = ("verify.sh", "stage_compare.py")
+#: 命令の前に付く語
+LEADS = {"if", "elif", "then", "else", "do", "while", "until", "!", "{", "time", "exec"}
+#: 名前が出てきても、回したことにならない命令
+IDLE = {"echo", "printf", ":", "[", "[[", "test", "ls", "cat", "grep"}
+
+
+def no_comment(line):
+    """シェルの行から注釈を除く。引用符の中と、語の途中（`$#`・`${x#y}`）の # は残す。"""
+    quote, i = "", 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            return line[:i]
+        i += 1
+    return line
+
+
+def called(body):
+    """フックが回す検査の入口。(回す物, 在るかだけを確かめている物)。"""
+    run, seen = set(), set()
+    for line in body.replace("\\\n", " ").splitlines():
+        line = no_comment(line)
+        if not any(e in line for e in ENTRIES):
+            continue
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.whitespace_split, lex.commenters = True, ""
+            words = list(lex)
+        except ValueError:                      # 引用符が次の行へ続く。語に分けられない
+            words = line.split()
+        cmds = [[]]
+        for w in words:
+            if w and not w.strip("();<>|&"):
+                if w in ("&", "&&") or w.strip("<>&"):      # 向き先（> と 2>&1）では、命令は終わらない
+                    cmds.append([])
+            else:
+                cmds[-1].append(w)
+        for cmd in cmds:
+            while cmd and (cmd[0] in LEADS or len(cmd) > 1 and re.match(r"\w+=", cmd[0])):
+                cmd = cmd[1:]
+            hit = {e for e in ENTRIES if any(e in w for w in cmd)}
+            if hit and cmd[0] not in IDLE:
+                run |= hit
+            elif hit and cmd[0] in ("[", "[[", "test"):
+                seen |= hit
+    return run, seen
 
 
 def check(root: Path, want=".githooks", hook="pre-push"):
@@ -121,9 +182,11 @@ def check(root: Path, want=".githooks", hook="pre-push"):
         body = f.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         return 2, [f"**`{_rel}` が読めません**: {e}"]
-    if "verify.sh" not in body:
+    run, seen = called(body)
+    # 雛形は `stage_compare.py` が在るかを確かめてから呼ぶ。確かめるだけで呼ばなければ、ふつうの push では何も回らない
+    if not run or "stage_compare.py" in seen - run:
         return 1, [f"**`{_rel}` が `verify.sh` を呼んでいません。**",
-                   "  フックは在るのに何も検査していない状態です"]
+                   "  フックは在るのに何も検査していない状態です（注釈にした行と、表示するだけの行は数えません）"]
 
     # 実行ビット。**Windows では意味が無いので落としません**（報せるだけ）
     note = ""
@@ -213,6 +276,25 @@ def _body(exe, ck):
         hk.chmod(0o755)
         rc, _ = check(root)
         ck(rc == 0, f"効いているのに落ちる: {rc}")
+
+        # 4.1) **呼ぶ行を注釈にしたら落ちる**（#165・2026-12-25）。雛形で、呼ぶ行だけの頭に # を付けた形も
+        real = (Path(__file__).resolve().parent.parent / "ci/app-pre-push").read_text(encoding="utf-8")
+
+        def off(*names):
+            """雛形の、names を呼ぶ行だけを注釈にする。"""
+            return "\n".join("# " + x if any(n in x for n in names) and not x.lstrip().startswith(("#", "echo", "if", "elif")) else x
+                             for x in real.split("\n"))
+        ck(off("verify.sh", "stage_compare.py").count("\n# ") >= real.count("\n# ") + 2, "雛形の、検査を呼ぶ行が見つからない")
+        for want_rc, body in ((1, "#!/bin/sh\n# bash design/verify.sh\nexit 0\n"), (1, "#!/bin/sh\nexit 0  # bash design/verify.sh\n"),
+                              (1, off("verify.sh", "stage_compare.py")), (1, off("stage_compare.py")),
+                              (1, "echo 'bash design/verify.sh を回してください'\n"), (1, "[ -f design/verify.sh ] || exit 1\n"),
+                              (0, real), (0, "[ -f design/verify.sh ] && bash design/verify.sh  # 検査\n"), (0, "V=design/verify.sh\nbash \"$V\"\n"),
+                              (0, "out=$(bash design/verify.sh 2>&1) || exit 1\n"), (0, "[ $# -gt 0 ] && CI= bash \\\n  design/verify.sh\n"),
+                              (0, "if ! bash \"$R/design/verify.sh\"; then echo 'don\\'; exit 1; fi\n"), (0, "bash design/verify.sh >&2 || { echo \"a\nb\"; exit 1; }\n")):
+            hk.write_text(body, encoding="utf-8")
+            rc, lines = check(root)
+            ck(rc == want_rc, f"**呼んでいるかの見分けが違う**（{want_rc} のはず）: {rc} {lines} {body[-120:]!r}")
+        hk.write_text("#!/bin/sh\nsh design/verify.sh || exit 1\n", encoding="utf-8")
 
         # 4.5) **絶対パスで設定していても通る**（#103）。
         # 案件がリポジトリの直下に無いと、`stage_check --stages` が
