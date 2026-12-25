@@ -127,7 +127,11 @@ async function record(n, up) {
   // 1つで1回の戻りを超えないように、大きい欄から順にハッシュにする
   while (size8(JSON.stringify(f)) > 9000) {
     const big = Object.keys(f).sort((a, b) => size8(JSON.stringify(f[b])) - size8(JSON.stringify(f[a])))[0];
-    if (big === 'overrides' && Array.isArray(f.overrides.list)) f.overrides.list = cap(f.overrides.list, 60); else f[big] = cap(f[big], 60);
+    if (big === 'overrides' && Array.isArray(f.overrides.list)) {
+      // 高さの上書きは分けて残す。まとめてハッシュにすると、高さの揺れと、ほかの上書きの変更を分けられない
+      const { list } = f.overrides;
+      f.overrides = { ...f.overrides, list: cap(list.filter(x => !TALL.includes(x[2])), 60), tall: cap(list.filter(x => TALL.includes(x[2])), 900) };
+    } else f[big] = cap(f[big], 60);
   }
   return f;
 }
@@ -157,10 +161,17 @@ for (const [nested, n] of tops) if (!nested) enter(n, -1);
 for (const [, n] of tops) enter(n, -1);      // インスタンスの中を名指しした物は、ここで入る
 /** 高さと縦の位置（インスタンスの中の分も）を外したハッシュ。**本物の Figma は、同じ画面の高さを読むたびに少し違う値で返すことがある**
  *  （2026-12-25）ので、高さだけの違いを、ほかの変更と分けるために使う。tools/figma_guard.py の loose_hash と同じ形にする */
+const TALL = ['height', 'y'];
 function looseOf(pool, items) {
   return h64(JSON.stringify(items.map(x => {
     const f = { ...pool[x[8]] };
     if (f.inside && 'tall' in f.inside) { f.inside = { ...f.inside }; delete f.inside.tall; }
+    if (f.overrides && 'marks' in f.overrides) {      // 部品が上書きした高さ。元の部品と違う数（differ）も、高さで変わる
+      const o = f.overrides = { ...f.overrides };
+      delete o.tall;
+      delete o.differ;
+      if (Array.isArray(o.list)) o.list = o.list.map(x => TALL.includes(x[2]) ? x.slice(0, 3) : x);
+    }
     return [x[0], x[1], x[2], x[3], x[4], x[6], f];
   })));
 }

@@ -13,6 +13,7 @@ jobs:
   # 下の attack と並んで回る。どちらかが落ちれば、この検査は落ちる
   browser:
     runs-on: macos-latest
+    # 手元の Mac では1本ずつで約20分。試験ごとの timeout も、手元の Mac より数倍遅くても切れない長さにしてある
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

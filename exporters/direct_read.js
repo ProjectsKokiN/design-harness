@@ -101,7 +101,8 @@ const LF = String.fromCharCode(10);
  *  高さだけの違いを、ほかの変更と分けて言うために使う。合格の判定には使わない。tools/figma_direct.py の loosen と同じ形にする */
 const loosen = r => r.replace(/^([0-9]+\|[\s\S]*?\|[A-Z_]+\|[-0-9.a-z]+\|)[-0-9.a-z]+\|([-0-9.a-z]+)\|[-0-9.a-z]+(?=\||$)/, '$1~|$2|~')
   .replace(/\|override=([0-9.]+)x[0-9.]+->([0-9.]+)x[0-9.]+(?=\||$)/, (m, a, b) => a === b ? '' : '|override=' + a + '->' + b)
-  .replace(/\|at=([-0-9., ]+)(?=\||$)/, (m, at) => '|at=' + at.replace(/,[-0-9.]+/g, ',~'));
+  .replace(/\|at=([-0-9., ]+)(?=\||$)/, (m, at) => '|at=' + at.replace(/,[-0-9.]+/g, ',~'))
+  .replace(/\|ov=[^|]*/g, m => m.replace(/"height":-?[0-9.]+/g, '"height":~'));      // 部品が上書きした高さ（文字の中の " は \" になるので当たらない）
 const looseOf = u => h64([u.section, u.name, ...u.rows.map(loosen)].join(LF));
 // 結んであるのに、変数の一覧に出ない変数（#239）。戻りを大きくしないよう、digest では名前だけを10件まで
 const ghosts = await unlistedVars();

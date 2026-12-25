@@ -138,7 +138,8 @@ def loosen(row):
     """行から、高さと縦の位置を外した形（direct_read.js の loosen と同じ）。**高さだけの違いを、ほかの変更と分けて言うためだけに使う。**"""
     row = re.sub(r'^([0-9]+\|[\s\S]*?\|[A-Z_]+\|[-0-9.a-z]+\|)[-0-9.a-z]+\|([-0-9.a-z]+)\|[-0-9.a-z]+(?=\||\Z)', r'\1~|\2|~', row, count=1)
     row = re.sub(r'\|override=([0-9.]+)x[0-9.]+->([0-9.]+)x[0-9.]+(?=\||\Z)', lambda m: '' if m[1] == m[2] else f'|override={m[1]}->{m[2]}', row, count=1)
-    return re.sub(r'\|at=([-0-9., ]+)(?=\||\Z)', lambda m: '|at=' + re.sub(r',[-0-9.]+', ',~', m[1]), row, count=1)
+    row = re.sub(r'\|at=([-0-9., ]+)(?=\||\Z)', lambda m: '|at=' + re.sub(r',[-0-9.]+', ',~', m[1]), row, count=1)
+    return re.sub(r'\|ov=[^|]*', lambda m: re.sub(r'"height":-?[0-9.]+', '"height":~', m[0]), row)      # 部品が上書きした高さ
 
 
 class Unit:

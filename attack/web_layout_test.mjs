@@ -74,7 +74,7 @@ test('書き出しの行から、グループ・畳んだ行・隠れた枠を�
   assert.throws(() => boxesOf({rows: ['0|a|FRAME|1|1|0|0', '1|b×2|FRAME|1|1|-|-|at=0,0'], ids: ['a', ['b', 'c']]}), /位置の数/);
 });
 
-test('部位ごとに別の参照と原点で照らし、ずれ・別の状態・別の原点・欠落・非表示で落ちる（#207）', {timeout: 180000}, async () => {
+test('部位ごとに別の参照と原点で照らし、ずれ・別の状態・別の原点・欠落・非表示で落ちる（#207）', {timeout: 540000}, async () => {
   const pages = {'/moved': {css: '#row{top:83px}'}, '/near': {css: '#row{top:81.5px}'}, '/tall': {css: '#row{height:60px}'}, '/panel': {css: '#panel{left:130px;top:350px}'}, '/inner': {css: '#ok{left:26px}'},
     '/nohead': {css: '#head{display:none}'}, '/faint': {css: '#head{opacity:0}'}, '/nook': {css: '#panel{visibility:hidden}'}, '/twice': {extra: '<div id="row"></div>'}, '/nf': {code: 404}, '/dot': {css: '#dot2{height:30px}'}};
   await world(async ({dir, put, url}) => {
@@ -144,7 +144,7 @@ test('部位ごとに別の参照と原点で照らし、ずれ・別の状態�
   }, pages);
 });
 
-test('設定に無い画面・状態・幅を全部出して落とす。ほかの検査の対象の一覧とも突き合わせる（#234）', {timeout: 120000}, async () => {
+test('設定に無い画面・状態・幅を全部出して落とす。ほかの検査の対象の一覧とも突き合わせる（#234）', {timeout: 360000}, async () => {
   await world(async ({dir, put, url}) => {
     put('frames.json', {frames});
     const sha = put('approved.json', approved);
@@ -172,7 +172,7 @@ test('設定に無い画面・状態・幅を全部出して落とす。ほか�
   });
 });
 
-test('外枠の無い窓・押して開く窓を照らし、承認の実測を作って固定する（#207・#234）', {timeout: 120000}, async () => {
+test('外枠の無い窓・押して開く窓を照らし、承認の実測を作って固定する（#207・#234）', {timeout: 360000}, async () => {
   const modal = {frames: {M: {section: '窓', name: '窓', rows: ['0|Modal|FRAME|200|120|5|5', '1|OK|FRAME|80|30|20|70'], ids: ['M', 'K']}}};
   await world(async ({dir, put, url}) => {
     put('modal.json', modal);
@@ -248,7 +248,7 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
   });
 });
 
-test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 120000}, async () => {
+test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 360000}, async () => {
   await world(async ({dir, put, url}) => {
     put('frames.json', {frames});
     const config = basic(url, put('approved.json', approved)); config.screens[0].parts.pop();

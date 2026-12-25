@@ -50,9 +50,11 @@ async function saved(figma) {
     sets: { Button: { id: '5:0', kind: 'set', variants: { 'Size=M': { id: '5:1', ...await one('5:1') }, 'Size=L': { id: '5:2', ...await one('5:2') } } } },
   };
 }
-async function bench() {
+async function bench(stretched = false) {
   const dir = mkdtempSync(join(tmpdir(), 'figma-direct-'));
-  const figma = figmaOf(), s = await saved(figma);
+  const figma = figmaOf();
+  if (stretched) stretch(figma);
+  const s = await saved(figma);
   const put = (n, d) => writeFileSync(join(dir, n), JSON.stringify(d));
   mkdirSync(join(dir, 'log'));
   put('frames.json', { frames: s.frames, $meta: {} });
@@ -232,6 +234,17 @@ test('同じ名前の部品を ID で区別した書き出しを、変わった�
   } finally { b.done(); }
 });
 
+/** 画面の高さに合わせて伸びる部品を足す。高さと、中の線の幅を、部品の側で上書きしている（本物の Sidebar の形）。中の線の幅は、上書きの欄にしか出ない */
+function stretch(figma) {
+  const side = { id: '1:6', type: 'INSTANCE', name: 'Sidebar', x: 0, y: 0, width: 60, height: 400, children: [], parent: figma.nodes.get('1:1'),
+    overrides: [{ id: '1:6', overriddenFields: ['height'] }, { id: 'I1:6;1', overriddenFields: ['width'] }],
+    getMainComponentAsync: async () => ({ name: 'Sidebar', width: 60, height: 200, remote: false, id: '5:9', key: 'k' }) };
+  const line = { id: 'I1:6;1', type: 'RECTANGLE', name: '線', x: 0, y: 0, width: 60, height: 1, parent: side };
+  side.children.push(line);
+  figma.nodes.set(line.id, line);
+  figma.nodes.set('1:6', side);
+  figma.nodes.get('1:1').children.push(side);
+}
 /** 画面の高さと、その下にある物の縦の位置を、スクリプト1本ごとに行き来させる。of が 1 なら、いつも2つ目の値（人が変えた形） */
 function shake(b, of = 2) {
   const second = () => of === 1 || b.figma.turn % 2 === 1;
@@ -239,6 +252,7 @@ function shake(b, of = 2) {
   flip('1:1', 'height', 400, 390);
   flip('1:3', 'y', 0, -10);      // 畳んだ兄弟（at=）の縦の位置
   flip('1:4', 'y', 0, -10);
+  if (b.figma.nodes.has('1:6')) flip('1:6', 'height', 400, 390);
 }
 /** next を、続きが出なくなるまで */
 const through = async (b, cmd) => { let r = b.cli(cmd); for (let i = 0; i < 20 && r.out.includes('渡し終わったら'); i++) { await b.play(); r = b.cli('next'); } return r; };
@@ -268,6 +282,31 @@ test('人が高さを変えたら、読み直しても写しの値が出ない�
     assert.ok(copy(b).rows[0].startsWith('0|ホーム|FRAME|300|390|'), copy(b).rows[0]);
     assert.equal(b.cli('check').rc, 0);
   } finally { b.done(); }
+});
+test('部品が上書きした高さが揺れても、読み直して揺れと言い、取り直せる。人が変えた高さと幅は通さない', async () => {
+  const run = async (of, change, look) => {
+    const b = await bench(true);
+    try {
+      assert.match(copy(b).rows.join('\n'), /\|ov=\[\["",\{"height":400\}\],\["線",\{"width":60\}\]\]/);      // 見本が、上書きの高さを持っている
+      shake(b, of);
+      b.figma.turn = 1;
+      change(b.figma.nodes.get('I1:6;1'));
+      await through(b, 'start');
+      await look(b, b.cli('check'));
+    } finally { b.done(); }
+  };
+  await run(2, () => {}, async (b, r) => {
+    assert.equal(r.rc, 0, r.out);
+    assert.match(r.out, /揺れの可能性\*\*: 確定\/ホーム（1:1）/);
+    await through(b, 'fetch');                             // 一覧と行で、別の高さが返る
+    const w = b.cli('apply', '--write');
+    assert.ok(!/途中で Figma が動きました/.test(w.out), w.out);
+  });
+  await run(1, () => {}, (b, r) => {
+    assert.equal(r.rc, 1, r.out);
+    assert.match(r.out, /4 回読んで、どれも同じ値でした/);
+  });
+  await run(2, n => { n.width = 61; }, (b, r) => assert.ok(r.rc === 1 && /画面が変わっています/.test(r.out) && !/揺れの可能性/.test(r.out), r.out));
 });
 test('揺れている画面でも、文字の変更は変更と言い、取り直した行に別々の高さが混ざらない', async () => {
   const b = await bench();
