@@ -1042,7 +1042,7 @@ def main(argv=None):
             odd = [("3 で終わった", "", "3", 1, "fail"),
                    ("127 で終わった（コマンドが無い）", "", "127", 1, "fail")]
             if os.name != "nt":                 # Windows には、合図で落ちる形が無い
-                odd += [("強制終了された", "", f"signal{int(signal.SIGKILL)}", 1, "fail"),
+                odd += [("強制終了された", "", f"signal{int(signal.SIGKILL)}", 1, "aborted"),
                         ("異常終了した", "", f"signal{int(signal.SIGSEGV)}", 1, "fail")]
             cases += odd
             abnormal = {c[0] for c in odd}

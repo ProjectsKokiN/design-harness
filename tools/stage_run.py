@@ -58,8 +58,11 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
     server_died    段の途中で、検査用のサーバーが自分の物として答えなくなった（落ちた・止められた・
                    同じポートをほかの誰かが取った）。**段が 0 を返しても、通過にしません**
     env_reported   段が自分で「環境の理由で止めた」と書いた（下）
+    killed         段が、外からの合図（SIGTERM・SIGINT・SIGHUP・SIGKILL）で止まった。止まる前に違反を書いていれば
+                   不合格のまま。段の中身の異常終了（SEGV・ABRT など）は、ここに入れない。
+                   **終了コードは 2 にせず段のまま**（宣言で関門を通さないため）
 
-**段が違反（1 など、0 と 2 以外）を返したら、環境に何があっても不合格のままです**（2026-12-23）。
+**段が違反（1 など、0 と 2 以外。上の `killed` を除く）を返したら、環境に何があっても不合格のままです**（2026-12-23）。
 サーバーが止まっていた・空きが宣言を下回っていた・段が環境の理由も書いた、は添え書きにします
 （控えの `env_notes`）。違反を中断（2）に変えると、期限つきの宣言（`not_yet_check.py`）が
 「確かめられなかった」と読んで、**本当の違反のまま関門を通る**ためです。関門の側も、中核の段
@@ -210,12 +213,13 @@ REASON_JA = {
     'port_conflict': '環境の衝突（ポート）',
     'server_died': '環境の衝突（検査用のサーバーが途中で止まった）',
     'env_reported': '段が環境の理由で止めたと書いた',
+    'killed': '段が外から止められた',
     'server_failed': '検査用のサーバーが起きない',
     'server_not_ready': '検査用のサーバーが答えない',
 }
 #: 中断（環境が理由）の理由と、未実施のうちサーバーが理由のもの。**stage_result.py が同じ並びで出す**
 ABORT_REASONS = ('timeout', 'interrupted', 'disk_low', 'disk_full', 'port_conflict',
-                 'server_died', 'env_reported')
+                 'server_died', 'env_reported', 'killed')
 SERVER_NOT_RUN = ('server_failed', 'server_not_ready')
 NEED_JA = {'path': 'ファイルかフォルダ', 'dir': '中身のあるフォルダ', 'submodule': 'submodule',
            'env': '環境変数', 'envpath': '環境変数が指すパス', 'cmd': 'コマンド', 'free': '空き容量'}
@@ -241,13 +245,28 @@ ELSE_JA = 'この機体では見ていません'
 SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, FINDINGS_ENV, _findings.PARENT, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
 
 
+#: 外から止める合図。**異常終了の合図（SEGV・ABRT など）は入れない**——段の中身の不具合なので、不合格のまま
+KILL_SIGNALS = {1: 'SIGHUP', 2: 'SIGINT', 9: 'SIGKILL', 15: 'SIGTERM'}
+
+
+def killed_by(rc):
+    """段が外からの合図で終わっていれば、その名前。じかに起こした段は負の番号、シェル越しは 128 + 番号で届く。"""
+    if not isinstance(rc, int):
+        return None
+    return KILL_SIGNALS.get(-rc if rc < 0 else rc - 128)
+
+
 def exit_code_of(status, rc):
-    """状態から終了コードを決める。**未実施と中断は 2、不合格は段のコードのまま。**"""
+    """状態から終了コードを決める。**未実施と中断は 2、不合格は段のコードのまま。**
+
+    外から止められた段だけは、中断でも段のコードのまま返す。2 にすると、「まだ測れない」の宣言がある中核の段が、
+    止められただけで関門を通る（止まる前に違反があったかは、分からない）。
+    """
     if status == 'pass':
         return 0
     if status == 'fail':
-        return rc if rc not in (0, 2, None) else 1
-    return 2
+        return rc if rc not in (0, 2, None) and not killed_by(rc) else 1
+    return rc if killed_by(rc) else 2
 
 
 def parse_need(text):
@@ -574,10 +593,12 @@ def run_repeat(name, cmd, timeout, times, env=None, stop=_never, info=None):
           f'（中身を変えていないので、**たまに落ちる検査**です）:', file=sys.stderr)
     for i, rc, timed_out in failed:
         print(f'  {i} 回目: 終了コード {rc}' + ('（時間切れ）' if timed_out else ''), file=sys.stderr)
-    if any(rc not in (0, 2) for _, rc, _ in failed):
+    if any(rc not in (0, 2) and not killed_by(rc) for _, rc, _ in failed):
         return 1            # 1回でも違反したら違反。ほかの回の時間切れで隠さない
-    if any(t for _, _, t in failed):
+    if any(t for _, _, t in failed) and not any(killed_by(rc) for _, rc, _ in failed):
         return 2
+    if all(killed_by(rc) for _, rc, _ in failed):
+        return failed[0][1]     # 落ちたのは、外から止められた回だけ
     return 1
 
 
@@ -728,13 +749,16 @@ def _die_by(signum):
 def classify(rc, timed_out, started, reports, bad_reports=(), aborts=(), lost=None, failed=()):
     """段の終わり方から (状態, 理由) を決める。
 
-    **違反（0 と 2 以外）が最初です。**環境に何があっても、違反を中断や未実施に変えません。
+    **違反（0 と 2 以外。外から止める合図を除く）が最初です。**環境に何があっても、違反を中断や未実施に変えません。
     """
     if timed_out:
         # 時間切れでも、測り終えた中に違反があれば違反（途中経過に書いてあるときだけ分かる・#232）
         return ('fail', 'violation') if failed else ('aborted', 'timeout')
     if not started:
         return 'not_run', 'cannot_start'
+    if killed_by(rc):
+        # 止めた合図は、違反でも合格でもない。書き残した違反があれば違反
+        return ('fail', 'violation') if failed else ('aborted', 'killed')
     if rc not in (0, 2):
         return 'fail', 'violation'
     if aborts:
@@ -930,6 +954,8 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         if server is not None and started and not timed_out:
             lost = server.lost()
         reports, bad_reports = read_report(report)
+        if (timed_out or killed_by(rc)) and not Path(report).exists():
+            bad_reports = []        # 止められたときに一時フォルダごと消えただけ。段の書き間違いではない
         aborts, away = read_aborts(report), read_elsewhere(report)
     except _Stopped:
         stopped = True
@@ -973,11 +999,16 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
                                  + '、'.join(list(found.items)[:3])]
         if progress.bad:
             reports = reports + [f'途中経過に読めない行が {len(progress.bad)} 行あります: {progress.bad[0]!r}']
-    status, reason = classify(rc, timed_out, started, reports, bad_reports, aborts, lost, progress.failed)
+    status, reason = classify(rc, timed_out, started, reports, bad_reports, aborts, lost, progress.failed or (list(found.items) if killed_by(rc) else []))
     again = (stage_env.check_free(min_free) if min_free and started and not timed_out and status != 'pass'
              else [])
     if again and reason == 'stage_said':
         status, reason = 'aborted', 'disk_full'
+    if killed_by(rc) and not timed_out:
+        rec['signal'] = killed_by(rc)
+        print(f'段「{name}」は、外からの合図（{killed_by(rc)}）で止まりました（終了コード {rc}）。'
+              + ('**書き残した違反があるので、不合格にします。**' if status == 'fail' else '違反かどうかは分かりません。**関門は通しません。**回し直してください'),
+              file=sys.stderr)
     if aborts:
         rec['aborts'] = aborts
     if again:
@@ -1453,6 +1484,13 @@ def _self_test_body():
           and classify(2, True, True, []) == ('aborted', 'timeout')
           and classify(2, False, True, []) == ('not_run', 'stage_said')
           and classify(2, False, False, [], (), (), 'exited') == ('not_run', 'cannot_start'), '終わり方の分け方が変わった')
+    for code in (-15, -9, -1, -2, 143, 137, 129, 130):
+        check(classify(code, False, True, [], ['謎']) == ('aborted', 'killed'), f'**外から止められた段（{code}）を、違反と言った**')
+        check(exit_code_of('aborted', code) == code, f'**外から止められた段（{code}）を 2 にした。宣言で関門を通ってしまう**')
+        check(classify(code, False, True, [], failed=['違反']) == ('fail', 'violation') and exit_code_of('fail', code) == 1,
+              f'**止められる前に書いた違反（{code}）が消えた**')
+    for code in (-11, -6, 139, 134, 128, 126):
+        check(classify(code, False, True, []) == ('fail', 'violation'), f'段の中身の異常終了（{code}）を、外から止めたことにした')
     for code in (1, 3, 127):
         check(classify(code, False, True, ['x'], ['謎'], ['容量'], 'exited') == ('fail', 'violation'),
               f'**環境に何かあると、違反（{code}）が消える**')
@@ -1795,6 +1833,33 @@ def _self_test_body():
                 r = last(nm)
                 check((r.get('status'), r.get('reason'), rc) == want,
                       f'**{nm}（{code}）: 申告を読めないのに、黙って通過にした**: {r}')
+
+        # 段が外から止められた: 違反ではなく中断。一時フォルダごと消えていても、申告の書き間違いとは言わない
+        if os.name != 'nt':
+            gone = 'import os, shutil, signal; shutil.rmtree(os.path.dirname(os.environ["HARNESS_STAGE_REPORT"])); '
+            for nm, cmd, want in (
+                    ('止められた', [py, '-c', gone + 'os.kill(os.getpid(), signal.SIGTERM)'], ('aborted', 'killed', -15)),
+                    ('シェル越しに止められた', [py, '-c', 'import sys; sys.exit(143)'], ('aborted', 'killed', 143)),
+                    ('異常終了', [py, '-c', 'import os, signal; os.kill(os.getpid(), signal.SIGABRT)'], ('fail', 'violation', -6)),
+                    ('違反を書いてから止められた', [py, '-c', 'import os, signal, json; '
+                     'open(os.environ["HARNESS_STAGE_PROGRESS"], "a").write("plan\\t画面A\\nfailed\\t画面A\\n"); '
+                     'os.kill(os.getpid(), signal.SIGTERM)'], ('fail', 'violation', 1))):
+                for more in ([],) if gone in cmd[2] else ([], ['--repeat', '2']):     # 一時フォルダが消えたら、続けては回せない
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = main(['--name', nm, '--result-file', str(res), *more, '--', *cmd])
+                    r = last(nm)
+                    if more and nm == '異常終了':
+                        want = ('fail', 'violation', 1)
+                    check((r.get('status'), r.get('reason'), rc) == want and not r.get('bad_reports')
+                          and '申告のファイルを読めません' not in err.getvalue(), f'**{nm}{more}: 止められた段の言い方が違う**: {rc} {r} {err.getvalue()}')
+
+            # 止められた回と、2 で終わった回が混ざったら、今までどおり不合格（たまに落ちる検査）
+            seen = t / '混ざる'
+            rc = main(['--name', '混ざる', '--result-file', str(res), '--repeat', '2', '--', py, '-c', 'import pathlib, sys; '
+                       f'p = pathlib.Path({str(seen)!r}); n = p.exists(); p.touch(); sys.exit(2 if n else 143)'])
+            r = last('混ざる')
+            check((r.get('status'), r.get('reason'), rc) == ('fail', 'violation', 1), f'止められた回で、ほかの回の落ち方を隠した: {rc} {r}')
 
         # ── 検査用のサーバー
         rc = main(['--name', '画面', '--result-file', str(res), '--serve', serve, '--',

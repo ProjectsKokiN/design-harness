@@ -110,6 +110,14 @@ async function respond(browser,name,entry,script,viewport) {
   finally {await context.close();}
 }
 
+// 通信が止まってから描く画面がある（通信の少しの切れ目で「読み終えた」と出る）。対象がちょうど1件になるまで待ち、ならなければ不合格
+const APPEAR_MS=5000;
+async function one(page,node,what,selector) {
+  let n=await node.count();
+  for(let i=0;i<APPEAR_MS/100&&n!==1;i++) {await page.waitForTimeout(100);n=await node.count();}
+  if(n!==1) throw new Error(`${what}が1件ではありません（${APPEAR_MS/1000} 秒待って ${n} 件）: ${selector}`);
+}
+
 export async function check(config) {
   const results=[];
   const pages=config.pages??[];
@@ -130,9 +138,11 @@ export async function check(config) {
             throw new Error('scrollとvectorsの対象が必要です（宣言が空なら未検証）');
           for(const selector of entry.scroll) {
             const node=page.locator(selector);
-            if(await node.count()!==1) throw new Error(`スクロール対象が1件ではありません: ${selector}`);
+            await one(page,node,'スクロール対象',selector);
             await node.hover();
-            const before=await node.evaluate(n=>({y:n.scrollTop,overflow:n.scrollHeight>n.clientHeight}));
+            const size=()=>node.evaluate(n=>({y:n.scrollTop,overflow:n.scrollHeight>n.clientHeight}));
+            let before=await size();
+            for(let i=0;i<APPEAR_MS/100&&!before.overflow;i++) {await page.waitForTimeout(100);before=await size();}
             if(!before.overflow) throw new Error(`スクロールする中身がありません: ${selector}`);
             await page.mouse.wheel(0,400);
             await page.waitForFunction(({selector,y})=>document.querySelector(selector).scrollTop!==y,{selector,y:before.y},{timeout:3000});
@@ -140,7 +150,7 @@ export async function check(config) {
           }
           for(const selector of entry.vectors) {
             const node=page.locator(selector);
-            if(await node.count()!==1) throw new Error(`VECTOR対象が1件ではありません: ${selector}`);
+            await one(page,node,'VECTOR対象',selector);
             await node.scrollIntoViewIfNeeded();
             const box=await node.boundingBox();
             if(!box||box.width<=0||box.height<=0) throw new Error(`VECTORの領域がありません: ${selector}`);

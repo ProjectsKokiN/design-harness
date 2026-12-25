@@ -278,6 +278,37 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
   });
 });
 
+test('字の上に透明な層が載っただけのボタンと、省略記号で切った1行は止めず、本当に隠れる字・重なる行は止める', {timeout: 720000}, async () => {
+  // ボタンは白い背景を持つ。層（::before）が字の上に当たっても、ボタン自身の背景は字の後ろにある
+  const button = (layer, css = '', text = '<span id="t">一覧を見る</span>', more = '') => `<style>#b{position:relative;display:inline-block;background:#fff;border:0;padding:8px 16px;font:inherit;${css}} #b::before{content:"";position:absolute;inset:0;${layer}}${more}</style><button id="b">${text}</button>`;
+  const line = (css, text = '枠の幅に入り切らないので、終わりが点々になる長い題名の文字列です') => `<p id="t" style="width:160px;overflow:hidden;text-overflow:ellipsis;${css}">${text}</p>`;
+  const bad = {
+    '塗った層': ['occluded', button('background:#fff')], '半分より濃い層': ['occluded', button('background:rgba(255,255,255,.95)')],
+    '太い内側の影の層': ['occluded', button('box-shadow:inset 0 0 0 40px #fff')], '後から載る塗った層': ['occluded', button('', '', undefined, '#b::after{content:"";position:absolute;inset:0;background:#fff}')],
+    '層は透明で、字が背景の後ろ': ['occluded', '<div style="position:relative;z-index:0">' + button('', 'position:static', '<span id="t" style="position:relative;z-index:-1">一覧を見る</span>') + '</div>'],
+    '層のほかに、別の箱が隠す': ['occluded', '<div style="position:relative;width:200px">' + button('') + '<i style="position:absolute;inset:0;background:#fff"></i></div>'],
+    '折り返して重なる行': ['spill', line('line-height:8px')], '高さ0の行': ['spill', line('line-height:0;overflow:visible;margin:20px 0')],
+  };
+  const good = {
+    '透明な層': button(''), '縁の細い線の層': button('box-shadow:inset 0 0 0 .5px #333;border-radius:999px'), '位置を決めた字': button('', '', '<span id="t" style="position:relative">一覧を見る</span>'), '前に出した字と塗った層': button('background:#ddd', 'z-index:0', '<span id="t" style="position:relative;z-index:1">一覧を見る</span>'),
+    '背景の後ろの塗った層': '<div style="position:relative;z-index:0">' + button('background:#ddd;z-index:-1', 'z-index:auto;background:none') + '</div>',
+    '枠線のあるボタン': button('', 'border:1px solid #333'), '箇条書きの項目': '<ul style="margin:0;padding:0 0 0 24px"><li style="position:relative;background:#fff"><span id="t">項目の文字</span><style>li::before{content:"";position:absolute;inset:0}</style></li></ul>',
+    '1行で切った文': line('white-space:nowrap'), '枠より少しだけ長い文': line('white-space:nowrap;width:150px', '十文字とすこしの題名'), '右から左の文': line('white-space:nowrap;direction:rtl'),
+    '中のリンクごと切った文': line('white-space:nowrap', '<a href="#">枠の幅に入り切らない</a>ので、終わりが点々になる長い題名'),
+  };
+  const names = [...Object.keys(bad), ...Object.keys(good)];
+  await serve(Object.fromEntries(names.map((n, i) => ['/' + i, bad[n]?.[1] ?? good[n]])), async url => {
+    each(await check({...common, jobs: 4, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), (rows, browser) => {
+      every(names, name => {
+        const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
+        assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
+        if (bad[name]) assert.ok(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, say);
+        else assert.deepEqual(hits, [], say);
+      });
+    });
+  });
+});
+
 test('字の重なり・枠線・影・疑似要素の字は、塗っている物として数える（#233 の監査）', {timeout: 540000}, async () => {
   const over = (style, inside = '', tag = 'p') => `<${tag} style="position:absolute;left:0;top:0;${style}">${inside}</${tag}>`;
   const box = (more, text = '下になる文字の列です') => `<div class="box" style="width:300px;height:80px"><p id="t">${text}</p>${more}</div>`;

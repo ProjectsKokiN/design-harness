@@ -263,7 +263,7 @@ def main(argv=None):
             print("画面が1つもありません。モードを明示していない画面を数えられません", file=sys.stderr)
             return 2
         return check_defaults(a.defaults, variables, docs, cols, a.update)
-    found, explicit, n_frames, blind = [], 0, 0, []
+    found, explicit, n_frames, n_marked, bare, blind = [], 0, 0, 0, 0, []
     for path, d in zip(a.frames, docs):
         here = explicit
         for fid, fr in frames_of(d).items():
@@ -274,6 +274,8 @@ def main(argv=None):
             f, e = check_frame(fr.get("name", fid), rows, cols)
             found += f
             explicit += e
+            n_marked += bool(e)
+            bare += not e and not writes_modes(d)
         if explicit == here and not writes_modes(d):
             blind.append(path.name)
     if not n_frames:
@@ -293,7 +295,9 @@ def main(argv=None):
         print(f"**モードの食い違いを見ていません**: {'・'.join(blind)} に、明示したモードが1つもなく、モードを書く器で取った印もありません。\n"
               "  今の書き出し器で取り直すと、本当に明示が無いのか、書いていないだけなのかが分かります", file=sys.stderr)
         return 2
-    print(f"モードの食い違い: 0 件（画面 {n_frames} 枚・モードを明示した節点 {explicit}）")
+    print(f"モードの食い違い: 0 件（画面 {n_frames} 枚・うちモードの明示がある画面 {n_marked} 枚・モードを明示した節点 {explicit}）")
+    if bare:
+        print(f"  明示が無い画面のうち {bare} 枚は、モードを書く器で取った印が無い書き出しの物です。古い器で取った画面なら、見ていません")
     return 0
 
 
@@ -339,9 +343,24 @@ def self_test():
                 ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, f"モードを書く器で取った、明示の無い書き出しで 0 でない: {mark}")
                 ck(main(["--frames", str(fr), "--frames", str(old), "--variables", str(vr)]) == 2, "片方の書き出しに記録が無いのに、見たことにした")
                 fr.write_text(old.read_text(encoding="utf-8"), encoding="utf-8")
+            # 一部の画面だけに明示があるとき、残りの枚数も言う
+            keep = fr.read_text(encoding="utf-8")
+            fr.write_text(json.dumps({"frames": {"1:1": {"name": "A", "rows": ["0|A|FRAME|1|1|0|0|" + m({"Typography": "SP", "Width&Height": "SP"})]}, "1:2": {"name": "B", "rows": ["0|B|FRAME|1|1|0|0"]},
+                                                 "1:3": {"name": "C", "rows": ["0|C|FRAME|1|1|0|0"]}}}), encoding="utf-8")
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                rc = main(["--frames", str(fr), "--variables", str(vr)])
+            ck(rc == 0 and "画面 3 枚" in said.getvalue() and "明示がある画面 1 枚" in said.getvalue() and "うち 2 枚" in said.getvalue(),
+               f"明示の無い画面の枚数を言わない: {rc} {said.getvalue()}")
+            fr.write_text(keep, encoding="utf-8")
             both = vr.read_text(encoding="utf-8")
             vr.write_text(json.dumps({"collections": {"A": {"modes": ["PC", "SP"]}, "B": {"modes": ["Light", "Dark"]}}}), encoding="utf-8")
             ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, "食い違いが起こり得ない案件で止めた")
+            # 同じ名前のモードがあっても、どちらも1つだけなら食い違いようがない。片方が2つ以上なら起こり得る
+            vr.write_text(json.dumps({"collections": {"A": {"modes": ["PC"]}, "B": {"modes": ["PC"]}}}), encoding="utf-8")
+            ck(main(["--frames", str(fr), "--variables", str(vr)]) == 0, "モードが1つずつしか無い案件で止めた")
+            vr.write_text(json.dumps({"collections": {"A": {"modes": ["PC", "SP"]}, "B": {"modes": ["PC"]}}}), encoding="utf-8")
+            ck(main(["--frames", str(fr), "--variables", str(vr)]) == 2, "**片方だけモードが2つの案件で、起こり得ないと言った**")
             vr.write_text(both, encoding="utf-8")
             fr.write_text(json.dumps({"frames": {}}), encoding="utf-8")
             ck(main(["--frames", str(fr), "--variables", str(vr)]) == 2, "画面が無いのに 2 でない")

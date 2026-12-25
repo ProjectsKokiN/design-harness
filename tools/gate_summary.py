@@ -58,6 +58,9 @@ planttalk（2026-09-19）で、`design_check.py` 違反 0・`swiftc -parse` 全�
 渡すと、「確かめられなかった」の中身を言います——**未実施**（準備不足・前提の段が通っていない・
 この回に呼ばれなかった など）か、**中断**（時間切れ）か。渡さなければ今までどおりです。
 控えが読めないときは、そう言って中身を付けずに出します（判定も終了コードも変えません）。
+
+**2026-12-26 に変えたこと**: 控えを渡されていないとき・読めないときは、終了コード 0 の段を「測って合格」と言いません。
+担当でない機体で飛ばした段も 0 で終わり、控えの印でしか見分けられないためです。
 """
 from __future__ import annotations
 
@@ -78,6 +81,8 @@ COND_RX = _ny.COND_RX
 KEY = _ny.KEY
 #: 測って通った段の言い方。**これ以外の状態は、保証していない物に並べる**
 PASSED = "測って合格"
+#: 段の結果の控えが無い・読めないとき。担当でない機体で飛ばした段も終了コードは 0 なので、測ったとは言えない
+UNSURE = "落ちていない（測ったのか、この機体で飛ばしたのかは、控えが無く言えません）"
 #: 条件の意味（gate/production-gate.md の表から。**ここが正ではない。**表を読み替えたら直す）
 MEANING = {
     "1": "禁止パターン 0・静的解析 0・テスト全通過",
@@ -167,7 +172,7 @@ def wording(v: _ny.Verdict) -> str:
     return how + ("（**宣言はあるが、覆えない**）" if v.declared else "（宣言では覆えない）")
 
 
-def classify(rows, decl, details=None, conf_path=None, today=None, root=None, away=None):
+def classify(rows, decl, details=None, conf_path=None, today=None, root=None, away=None, passed=PASSED):
     """条件番号 → [(段, 状態, 判定)]。通過した段と、担当でない機体で飛ばした段（`away`）の判定は None。
 
     `details` があれば、確かめられなかった中身を添える。
@@ -180,7 +185,7 @@ def classify(rows, decl, details=None, conf_path=None, today=None, root=None, aw
         if rc == 0 and away and name in away:
             v, state = None, f"**{_sr.ELSE_JA}**（{away[name]}）"
         elif rc == 0:
-            v, state = None, PASSED
+            v, state = None, passed
         else:
             v = next(judged)
             state = wording(v)
@@ -218,7 +223,8 @@ def main(argv=None, today=None, root=None) -> int:
     if details is None:
         print(f"注意: 段の結果の控えを読めません: {a.result_file}。"
               f"「確かめられなかった」の中身（未実施か中断か）は付けずに出します", file=sys.stderr)
-    by = classify(rows, decl, details, a.config, today, root, read_elsewhere(a.result_file))
+    unsure = a.result_file is None or details is None
+    by = classify(rows, decl, details, a.config, today, root, read_elsewhere(a.result_file), UNSURE if unsure else PASSED)
     if not by:
         print("**関門の条件（条件N）を名前に持つ段が 1 つもありません。**"
               "Figma との照合は、この結果からは何も言えません")
@@ -229,12 +235,14 @@ def main(argv=None, today=None, root=None) -> int:
             short = COND_RX.sub("", name).replace("（:", "（").replace("（ ", "（")
             short = re.sub(r"（[^）]*）", "", short).strip() or name
             print(f"  条件{c}  {short:<18} {state}")
-            if state != PASSED:
+            if state not in (PASSED, UNSURE):
                 not_ok.append((c, state, v))
     print()
-    if not not_ok and details is None:
-        print("  落ちた条件はありません。**ただし段の結果の控えを読めないので、この機体で飛ばした段があるかは言えません。**")
-        return 0
+    if unsure:
+        why = "を渡されていない" if a.result_file is None else "を読めない"
+        print(f"  {'' if not_ok else '落ちた条件はありません。'}**{'' if not_ok else 'ただし'}段の結果の控え（--result-file）{why}ので、この機体で飛ばした段があるかは言えません。**")
+        if not not_ok:
+            return 0
     if not not_ok:
         print("  **Figma との照合: 関門の条件はすべて測って合格しています。**")
         return 0
@@ -279,6 +287,9 @@ def _test_same_as_gate(tmp: Path) -> bool:
     git("remote", "add", "origin", str(tmp / "remote.git"))
     git("push", "-q", "-u", "origin", "HEAD")
 
+    res = tmp / "one.jsonl"
+    res.write_text(json.dumps({"name": "ほかの段", "status": "pass"}, ensure_ascii=False) + "\n", encoding="utf-8")
+
     def both(line):
         """(関門の終了コード, 要約の終了コード, 要約の文)"""
         lst.write_text(line + "\n", encoding="utf-8", newline="\n")
@@ -286,7 +297,7 @@ def _test_same_as_gate(tmp: Path) -> bool:
         with contextlib.redirect_stdout(io.StringIO()):
             gate = _ny.run(lst, conf, today, root=repo)
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-            rc = main(["--gate-file", str(lst), "--config", str(conf)], today, repo)
+            rc = main(["--gate-file", str(lst), "--config", str(conf), "--result-file", str(res)], today, repo)
         return gate, rc, buf.getvalue()
 
     impl, fresh = "実装網羅（条件7: Figma にあるものは全部実装）", "鮮度（条件4: Figma 本体）"
@@ -395,12 +406,15 @@ def self_test() -> int:
         conf.write_text(json.dumps({KEY: {core: {"why": "x", "reviewBy": "2099-01-01"}}},
                                    ensure_ascii=False), encoding="utf-8")
 
-        def run(lines):
+        full = r / "full.jsonl"
+        full.write_text(json.dumps({"name": "ほかの段", "status": "pass"}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        def run(lines, more=("--result-file", str(full))):
             import io, contextlib
             gate.write_text("\n".join(lines) + "\n", encoding="utf-8")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = main(["--gate-file", str(gate), "--config", str(conf)])
+                rc = main(["--gate-file", str(gate), "--config", str(conf), *more])
             return rc, buf.getvalue()
 
         rc, out = run([core + "\t1"])
@@ -419,6 +433,11 @@ def self_test() -> int:
         rc, out = run([core + "\t0", "禁止パターン（全量・条件1）\t0"])
         if "すべて測って合格" not in out:
             print("self-test NG: 全部 0 なのに合格と言いません"); ok = False
+        # 控えを渡されていなければ、飛ばした段があるかは分からない。落ちた段が並んでいても言う
+        for lines in ([core + "\t0"], [core + "\t0", "鮮度（条件4: Figma 本体）\t2"]):
+            rc, out = run(lines, ())
+            if rc != 0 or PASSED in out or "飛ばした段があるかは言えません" not in out or UNSURE in out.split("飛ばした段があるか")[-1]:
+                print(f"self-test NG: **控えを渡されていないのに、測って合格と言いました**:\n{out}"); ok = False
         rc, out = run(["名前の照合（引いている名前）\t0"])
         if "1 つもありません" not in out:
             print("self-test NG: **中核の段が無いのに、何か保証したように見せています**"); ok = False
@@ -490,7 +509,7 @@ def self_test() -> int:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             main(["--gate-file", str(gate), "--result-file", str(res)])
-        if "すべて測って合格" in buf.getvalue():
+        if PASSED in buf.getvalue():
             print("self-test NG: 控えを読めないのに、すべて測って合格と言いました"); ok = False
         gate.write_text(core + "\t2\n", encoding="utf-8")
         buf = io.StringIO()

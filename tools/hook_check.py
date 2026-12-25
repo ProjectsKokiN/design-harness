@@ -25,7 +25,8 @@ Windows が `aub-familywalk` へ **`verify.sh` が rc=1 のまま push できた
 - そのフックが `verify.sh` を呼んでいるか（**在るだけで中身が空**を弾く）。
   注釈にした行・表示するだけの行（`echo`）・在るかを確かめるだけの行（`[ -f … ]`）は、呼んだと数えません
 
-**見ていないもの**: 呼ぶ行まで本当に進むか（前に `exit 0` がある・呼ばれない関数の中）
+**見ていないもの**: 呼ぶ行まで本当に進むか（前に `exit 0` がある・呼ばれない関数の中・比べる道具が無いときだけ
+`verify.sh` を呼ぶ `if … else` と `||`）。公開の判定の行で、`verify.sh` を変数に入れて呼ぶ形（ふつうの検査を呼ぶ行と見分けられません）
 
 ## 終了コード
 
@@ -120,11 +121,15 @@ def substituted(line):
     return "".join(out), inner
 
 
+def joined(body):
+    """注釈を除いてから、続きの行をつないだ行の一覧。先につなぐと、`\\` で終わる注釈が次の行（呼ぶ行）まで飲み込む。"""
+    return "\n".join(no_comment(x) for x in body.splitlines()).replace("\\\n", " ").splitlines()
+
+
 def called(body):
     """フックが回す検査の入口。(回す物, 在るかだけを確かめている物)。"""
     run, seen = set(), set()
-    # 注釈を除いてから、続きの行をつなぐ。先につなぐと、`\\` で終わる注釈が次の行（呼ぶ行）まで飲み込む
-    lines = "\n".join(no_comment(x) for x in body.splitlines()).replace("\\\n", " ").splitlines()
+    lines = joined(body)
     while lines:
         line = lines.pop(0)
         if not any(e in line for e in ENTRIES):
@@ -158,7 +163,7 @@ def called(body):
 
 def run_plain(body):
     """公開の判定（`verify.sh release …`）の行を除いて、回す物。"""
-    return called("\n".join(x for x in body.splitlines() if not re.search(r"verify\.sh[\"']?\s+release\b", x)))[0]
+    return called("\n".join(x for x in joined(body) if not re.search(r"verify\.sh[\"']?\s+release\b", x)))[0]
 
 
 def check(root: Path, want=".githooks", hook="pre-push"):
@@ -343,7 +348,9 @@ def _body(exe, ck):
                               # 似ているが、回らない形
                               (1, "echo '$(bash design/verify.sh)'\n"), (1, 'echo "$(ls design/verify.sh)"\n'), (1, 'echo "\\$(bash design/verify.sh)"\n'),
                               (1, "# x $(bash design/verify.sh)\n"),
-                              (1, "[ -f design/harness/tools/stage_compare.py ] || exit 1\nbash design/verify.sh release app\n")):
+                              (1, "[ -f design/harness/tools/stage_compare.py ] || exit 1\nbash design/verify.sh release app\n"),
+                              (1, "[ -f design/harness/tools/stage_compare.py ] || exit 1\nbash design/verify.sh \\\n  release app\n"),
+                              (0, "[ -f design/harness/tools/stage_compare.py ] || exit 1\nbash design/verify.sh \\\n  release app\nbash \\\n  design/verify.sh\n")):
             hk.write_text(body, encoding="utf-8")
             rc, lines = check(root)
             ck(rc == want_rc, f"**呼んでいるかの見分けが違う**（{want_rc} のはず）: {rc} {lines} {body[-120:]!r}")

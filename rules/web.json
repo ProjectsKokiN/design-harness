@@ -44,9 +44,10 @@
     },
     {
       "id": "no-raw-hex",
-      "_selftest": {"bad": ["color:#abcdef"], "good": ["color:var(--text-neutral-default)"]},
+      "番号と色の見分け": "日本語の字か句読点に続く・続かれる数字だけの3〜5桁（（#207）・#207 の指摘）と、issue・PR に続く番号は、課題の番号として通す。引用符や : に続く物（'#333'・color:#333）は色として止める",
+      "_selftest": {"bad": ["color:#abcdef", "color:#333;", "border:1px solid #000", "className=\"text-[#333]\"", "const c = '#207'", "color: #333333", "文字の色は #1a1a1a", "--line:#1234; /* 線 */", "linear-gradient(#000,#fff)"], "good": ["color:var(--text-neutral-default)", "'照らす設定（課題 #207・#234）'", "'#207 の指摘で足した'", "'色の表（#207）'", "'見て、#1024 を直す'", "'issue #207'", "'PR #15234'"]},
       "severity": "error",
-      "pattern": "#[0-9a-fA-F]{3,8}\\b",
+      "pattern": "#(?![0-9]{3,5}\\b)[0-9a-fA-F]{3,8}\\b|(?<![\\u3000-\\u30ff\\u4e00-\\u9fff\\uff01-\\uff60])(?<![\\u3000-\\u30ff\\u4e00-\\u9fff\\uff01-\\uff60]\\s)(?<![Ii]ssue\\s)(?<!\\bPR\\s)#[0-9]{3,5}\\b(?!\\s?[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff01-\\uff60])",
       "forbidden": "色の直値（#ffffff などの hex）。Figma の変数と対応が取れず、Figma を直しても追従しない。",
       "instead": "tokens.css の変数を使う。地の色は var(--frame-neutral-default)、文字は var(--text-neutral-default) / --text-neutral-subtle / --text-neutral-subtler、線は var(--stroke-neutral-default)。原始値が要るときは var(--c-gray-*) / var(--c-black-*) / var(--c-white-*)。",
       "soften_without_figma": true

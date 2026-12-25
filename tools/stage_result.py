@@ -140,6 +140,8 @@ def why_of(d):
         return said + (f'（予定 {p["total"]} 件のうち {p["measured"]} 件まで測りました）' if p else '')
     if reason == 'uncalled':
         return 'verify.sh に書いてありますが、この回に呼ばれていません（if で囲んで飛ばしていないか）'
+    if reason == 'killed':
+        return f'段が外からの合図（{d.get("signal") or "番号の控えなし"}）で止まりました。回し直してください'
     if reason == 'interrupted':
         if d.get('signal') == 'parent_gone':
             return '呼び出し元が居なくなったので止めました'
@@ -527,6 +529,7 @@ def self_test() -> int:
     check('予定 9 件のうち 4 件まで' in why_of({'reason': 'timeout', 'timeout': 5, 'progress': part})
           and '5 件は測っていません' in why_of({'reason': 'violation', 'exit_code': 1, 'progress': part}),
           '途中経過を、まとめに出していない')
+    check('SIGTERM' in why_of({'reason': 'killed', 'signal': 'SIGTERM'}), '外から止められた段の、合図の名前を言わない')
     check(why_of({'reason': 'interrupted'}) == '止める合図で止めました'
           and why_of({'reason': 'disk_low'}) == sr.REASON_JA['disk_low']
           and why_of({'reason': 'env_reported'}) == '理由が書かれていません'

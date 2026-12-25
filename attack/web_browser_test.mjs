@@ -26,6 +26,31 @@ test('両ブラウザでスクロールと描画を確認し、破壊すると�
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
+test('対象が遅れて出ても待ってから見て、いつまでも1件にならなければ件数つきで落ちる',{timeout:240000},async()=>{
+  const late=(ms,body)=>`<p>読み込み中</p><script>setTimeout(()=>{document.body.insertAdjacentHTML('beforeend',${JSON.stringify(body)})},${ms})</script>`;
+  const box=(id='scroll',inner='<div style="height:2000px">中身</div>')=>`<div id="${id}" style="height:150px;overflow:auto">${inner}</div>`,svg='<svg id="vector" width="32" height="32"><path d="M0 16H32" stroke="black" stroke-width="4"/></svg>';
+  const pages={
+    '/late':late(1500,box()+svg),
+    // 枠は先に出て、スクロールする中身が後から入る
+    '/empty':box('scroll','')+svg+`<script>setTimeout(()=>{document.querySelector('#scroll').innerHTML='<div style="height:2000px">中身</div>'},1500)</script>`,
+    '/none':'<p>何も出ない</p>','/two':box()+box()+svg+svg,
+  };
+  const server=createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(`<!doctype html><html><body>${pages[req.url]??''}</body></html>`);});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const run=async path=>(await check({chromiumChannel:process.env.HARNESS_TEST_CHROME_CHANNEL,pages:[{url:`http://127.0.0.1:${server.address().port}${path}`,scroll:['#scroll'],vectors:['#vector']}]})).results;
+    for(const path of ['/late','/empty']) {
+      const rows=await run(path);
+      assert.deepEqual(rows.map(r=>r.status),Array(4).fill('checked'),`${path} ${JSON.stringify(rows)}`);
+    }
+    for(const [path,n] of [['/none',0],['/two',2]]) {
+      const rows=await run(path);
+      assert.deepEqual(rows.map(r=>r.status),['failed','failed'],JSON.stringify(rows));
+      assert.ok(rows.every(r=>JSON.stringify(r).includes(`5 秒待って ${n} 件`)),JSON.stringify(rows));
+    }
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
 test('404と復旧の案内を、番号・最初のHTML・JavaScriptの有効と無効で確かめる（#217）',{timeout:360000},async()=>{
   const guide='<h1>ページが見つかりません</h1><a href="/">最初の画面へ</a>';
   const late="<div id=r></div><script>document.getElementById('r').innerHTML='<h1>ページが見つかりません</h1><a>最初の画面へ</a>'</script>";
