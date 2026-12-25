@@ -9,6 +9,30 @@ on:
   pull_request:
 
 jobs:
+  # 画面の試験だけ Mac で回す（2026-12-25 に決定）。書体とマウスの扱いが Linux と違い、案件の画面の検査も Linux では回していない。
+  # 下の attack と並んで回る。どちらかが落ちれば、この検査は落ちる
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: 部品の用意
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: WebKitとChromiumの操作・描画の試験
+        run: |
+          npx --no-install playwright install chromium webkit || exit 1
+          # 1つ落ちても残りを全部回し、落ちた物の名前を出してから落とす（1回の検査で全部の結果を見るため）
+          BAD=""
+          for t in attack/web_*_test.mjs; do
+            echo "=== $t ==="
+            node --test "$t" || BAD="$BAD $t"
+          done
+          [ -z "$BAD" ] || { echo "::error::落ちた試験:$BAD"; exit 1; }
+
   attack:
     runs-on: ubuntu-latest
     steps:
@@ -32,54 +56,60 @@ jobs:
           node --test attack/figma_audit_test.mjs
           python3 tools/seed_check.py --seeds seeds/web --rules rules/web.json
           python3 tools/rules_selftest.py rules/web.json
-      - name: WebKitとChromiumの操作・描画の試験
-        run: |
-          npx --no-install playwright install --with-deps chromium webkit
-          node --test attack/web_browser_test.mjs
-          node --test attack/web_render_test.mjs
-          node --test attack/web_layout_test.mjs
-          node --test attack/web_declared_test.mjs
-          node --test attack/web_style_test.mjs
-          node --test attack/web_contrast_test.mjs
+      # ここから下の段は、前の段が落ちても回す（if の行）。落ちた段があれば、検査の全体は落ちる
+      - name: ブラウザの試験を全部回してから落とすか
+        if: ${{ !cancelled() }}
+        run: python3 attack/browser_step_test.py
+
       - name: エンジンの妨害テスト
+        if: ${{ !cancelled() }}
         run: python3 attack/engine_attack_test.py
 
       - name: 関門の集計（飛ばした条件を緑にしないか）
+        if: ${{ !cancelled() }}
         run: python3 attack/gate_skip_test.py
 
       # 統合検査の元ファイルを、道具を全部作り物にした案件で丸ごと回す（2026-09-28）。
       # 段の判定・「これから直す段」の要約・出口を見る（#139 の取り込みで 3 つ抜けていた）
       - name: 統合検査の元ファイル（段の判定・予告・出口）
+        if: ${{ !cancelled() }}
         run: python3 attack/verify_template_test.py
 
       - name: push 前のフック（削除を飛ばすか・握り潰していないか）
+        if: ${{ !cancelled() }}
         run: python3 attack/prepush_test.py
 
       # 公開する成果物を選ぶ入口を、検査・push・公開前の確認まで通して回す（#194・#211）
       - name: 公開する成果物の選択と承認（入口から通して）
+        if: ${{ !cancelled() }}
         run: python3 attack/release_test.py
 
       # ハーネスの中身を守る段は**素の shell**（道具にすると、その道具を
       # 書き換えれば無効化できるため）。`--self-test` を持てないので、
       # 元ファイルから段を取り出して作り物のリポジトリに当てる（#98）
       - name: ハーネスの中身を守る段（書き換え・追加・別コミットで落ちるか）
+        if: ${{ !cancelled() }}
         run: python3 attack/engine_clean_test.py
 
       - name: 書き出し器のひな形（figma.mixed で落ちないか）
+        if: ${{ !cancelled() }}
         run: node attack/preamble_test.mjs
 
       - name: 設定が無い・壊れているときに全道具が止まるか
+        if: ${{ !cancelled() }}
         run: python3 attack/broken_input_test.py
 
       # git は worktree からの push で、フックに GIT_DIR などを渡す。自己試験の git がそれに従い、
       # 案件の本物のリポジトリに commit と設定が入っていた（2026-12-23）。**CI では普通この変数が渡らない**ので、
       # ここで渡して全部の自己試験を回し、捨てのリポジトリが1バイトも変わらないかを見る
       - name: 自己試験が、外のリポジトリを変えないか（GIT_DIR を渡して全道具）
+        if: ${{ !cancelled() }}
         run: python3 attack/selftest_git_env_test.py
 
       # 同じ変数があると、**submodule や隣のクローンを見る検査も、案件のほうを読む**（`-C` を付けても向きが変わる）。
       # 中身の合っているハーネスを「違うコミット」と言い、worktree からの push を止めていた（2026-12-23）
       - name: 別のリポジトリを見る検査が、案件のほうを読まないか（GIT_DIR を渡して・本物の push でも）
+        if: ${{ !cancelled() }}
         run: python3 attack/other_repo_git_env_test.py
 
       # **self-test があっても、その経路を試していなければ壊しても気づかない。**
@@ -89,26 +119,33 @@ jobs:
       # 判定そのもの（印の読み方・型・化石の印）を先に見る。**判定が壊れると、
       # 素通りを全部「許可」と読んで黙ります**（2026-09-06・#79 で判定を足したときに新設）
       - name: 変異試験の判定（印の読み方）
+        if: ${{ !cancelled() }}
         run: python3 attack/mutation_test.py --self-test
 
       - name: 変異試験（落とす帰り道を self-test が見ているか）
+        if: ${{ !cancelled() }}
         run: python3 attack/mutation_test.py
 
       - name: 発火ログの項目表（実装と合っているか）
+        if: ${{ !cancelled() }}
         run: python3 tools/readme_check.py --log-schema
 
       - name: 関門の条件（正本と生成物のズレ）
+        if: ${{ !cancelled() }}
         run: python3 tools/gen_gate.py --check
 
       # 読むべきプロパティの一覧（分母）に穴が無いか。**ハッシュの項目が足りなくてもハッシュは
       # 計算できる**ので、鮮度検査は緑のまま穴が開く（#86）。棚卸しの期限も見る
       - name: プロパティの一覧（分母に穴が無いか・棚卸しの期限）
+        if: ${{ !cancelled() }}
         run: python3 tools/figma_freshness.py --vocab-check
       - name: ツールの構文
+        if: ${{ !cancelled() }}
         run: python3 -m py_compile engine/design_check.py tools/*.py shims/*.py
 
       # hook のひな形は tools/ の外にあるので、下の「全道具の self-test」には入らない
       - name: 書きかけを守る hook のひな形（消す・隠す操作で確認が出るか）
+        if: ${{ !cancelled() }}
         run: python3 templates/git-wip-guard.py --self-test
 
       # **一覧を手で書かない**（2026-09-02）。それまで5本を手で並べており、
@@ -119,20 +156,24 @@ jobs:
       # 検査そのものが macOS でしか回っていなかったため、aub では3日で5件出た
       # （うち2件は「Windows 非互換を見つけるための検査」自身のバグ）。
       - name: 握りつぶし（溜めた指摘を早期 return で捨てていないか）
+        if: ${{ !cancelled() }}
         run: python3 tools/swallow_check.py --root tools engine build
 
       # **Figma の鍵を付ける通信は tools/figma_http.py だけ**（2026-12-23・#221）。
       # 2 か所が urlopen をそのまま呼んでいて、転送先にも鍵が付き、鍵の値が例外の文に出た。
       # 道具を足すたびに同じ形が入らないよう、外にある通信を落とす
       - name: Figma の鍵を付ける通信が、決まった道具の外に無いか
+        if: ${{ !cancelled() }}
         run: python3 tools/figma_http.py --check-callers
 
       # 鍵の守りは例外・文の中身・許可する先の表で出来ていて、変異試験（帰り道だけを潰す）には映らない。
       # 1つずつ壊して self-test が落ちることを見る（写しで行う。外への通信は塞ぐ）
       - name: 鍵の守りを壊したら、自己試験が落ちるか
+        if: ${{ !cancelled() }}
         run: python3 attack/figma_http_break_test.py
 
       - name: 移植性（Windows でだけ落ちる書き方）
+        if: ${{ !cancelled() }}
         run: python3 tools/portable_check.py --root tools build
 
       # **CI と他人のクローンには ~/.claude がありません。** 共有層の道具がそこを
@@ -140,11 +181,13 @@ jobs:
       # （この CI の gen_gate が「鮮度は見ていません」で exit 0 を返し続けていた）。
       # 2026-09-06 に正本を repo の中へ移して直したので、戻らないように段にします。
       - name: 到達性（共有層が ~/.claude を実行時に読んでいないか）
+        if: ${{ !cancelled() }}
         run: python3 tools/reachability_check.py
 
       # 決定論的な生成物は担当で縛らない（#78）。共有して安全なのは
       # 「どの機体でも同じバイトになる」ときだけなので、機体固有の文字列を落とす
       - name: 生成物の可搬性（機体固有の文字列が入っていないか）
+        if: ${{ !cancelled() }}
         # **`.` でリポジトリ全体を歩く。** 既定（design/）のままだと、design/ を持たない
         # このリポジトリでは必ず0件になり、段が空振りの緑になる（2026-09-06 実測）
         run: python3 tools/generated_check.py --root . --subdir .
@@ -152,6 +195,7 @@ jobs:
       # cp932 の端末を作って全道具を回す。**絵文字を print した瞬間に死ぬ**のを
       # Windows を用意せずに捕まえる（MacBook Air で再現を実測済み）。
       - name: 出力の文字コード（cp932 の端末で全道具）
+        if: ${{ !cancelled() }}
         env:
           PYTHONIOENCODING: cp932
         run: |
@@ -166,6 +210,7 @@ jobs:
           exit $FAILED
 
       - name: 検査自身の self-test（全道具）
+        if: ${{ !cancelled() }}
         run: |
           set -u
           FAILED=0; RAN=0; NONE=""
@@ -185,6 +230,7 @@ jobs:
       # （2026-09-02。fingerprint_parity が 11% で、main() を1行も
       #  通っていなかったのがこれで判明した）
       - name: self-test の中身の厚さ
+        if: ${{ !cancelled() }}
         run: |
           python3 tools/stage_check.py --verify ci/verify.sh.template \
             --tools tools --min-coverage 50
@@ -193,6 +239,7 @@ jobs:
       # 実測で 27本中5本が README に無かった。README は人が読む地図なので、
       # 古くなると「その道具は無い」と誤解される
       - name: README の一覧が実在と合っているか
+        if: ${{ !cancelled() }}
         run: python3 tools/readme_check.py
 
       # **課題は Issue に集める。** 宣言があるのに Issue が無いものを知らせる
@@ -202,22 +249,27 @@ jobs:
       # `generated_check` は印を持つ生成物だけ、`portable_check` は文字コードとパス区切りが
       # 対象で、**手で書く文書に当たる入り口が無かった**
       - name: 公開してよいものだけか（個人の情報）
+        if: ${{ !cancelled() }}
         run: python3 tools/privacy_check.py
 
       - name: 課題の台帳（Issue の無い課題）
+        if: ${{ !cancelled() }}
         run: python3 tools/issue_sync.py --check --root .
 
       # **既定の口（CI の workflow が参照するパス）も回す。** ここを回していなかったので、
       # `ci/verify.sh.template` を `ci/verify.sh` で切る誤検出が CI では緑のまま残っていた
       # （2026-09-06・Windows が手で回して見つけた）
       - name: CI が参照するパスが実在するか
+        if: ${{ !cancelled() }}
         run: python3 tools/ci_path_check.py
 
       - name: 案内しているパスが実在するか
+        if: ${{ !cancelled() }}
         # 上流なので design/ は「取り込む側」のパス。除外して自分のパスだけ見る
         run: python3 tools/ci_path_check.py --sources '**/*.py' '**/*.md' 'ci/*' --ignore 'design/' 'tools/ghost' 'tools/gone' 'tools/real'
 
       - name: __pycache__ が追跡されていないこと
+        if: ${{ !cancelled() }}
         run: |
           if git ls-files | grep -q '__pycache__'; then
             echo ".pyc が追跡されています（取り込む側の pull が止まります）" >&2
