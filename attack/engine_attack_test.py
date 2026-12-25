@@ -582,6 +582,36 @@ def main():
             FAILED.append(("exclude_files",
                            [f"除外できていない: {leaked or hits}"], r.stdout[-200:]))
 
+    # --- 指摘の一覧（#208）: 行がずれても・置き場が違っても同じ目印。値の数は件数に入る ---
+    def told(body, **conf):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "proj"
+            (d / "lib").mkdir(parents=True)
+            (d / "design").mkdir()
+            (d / "lib/a.dart").write_text(body, encoding="utf-8")
+            (d / "design/rules.json").write_text(json.dumps({"file_extensions": [".dart"], "rules": [
+                {"id": "x", "severity": "error", "pattern": "BAD\\w*", "message": "だめ"}], **conf}), encoding="utf-8")
+            subprocess.run([sys.executable, str(ENGINE), "--rules", str(d / "design/rules.json"), "--all"], capture_output=True, cwd=d,
+                           env={**os.environ, "HARNESS_SOURCE": "test", "HARNESS_STAGE_FINDINGS": str(d / "f.txt")})
+            f = d / "f.txt"
+            return [tuple(line.split("\t")) for line in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else None
+
+    def keys(rows):
+        return sorted(r[1] for r in rows or [])
+    a, b, c = told("var x = BAD1;\n"), told("\n\nvar x = BAD1;\n"), told("var x = BAD1;\nvar y = BAD2;\n")
+    grown = told("var x = BAD1;\n", expected_targets=5)
+    problems = [why for bad, why in (
+        (not a or a[0][0] != "finding", f"違反を書いていない: {a}"),
+        (keys(a) != keys(b), f"行がずれただけで別の指摘になる: {keys(a)} {keys(b)}"),
+        (len(set(keys(c))) != 2 or not set(keys(a)) < set(keys(c)), f"増えた違反を見分けられない: {keys(c)}"),
+        (any("proj" in k for k in keys(a)), f"目印に置き場が入っている: {keys(a)}"),
+        (len(grown or []) != 2 or any(r[0] == "partial" for r in grown), f"件数の異常と違反の両方が、指摘として出ていない: {grown}"),
+        (told("var x = 1;\n"), "違反が無いのに書いた")) if bad]
+    if problems:
+        FAILED.append(("指摘の一覧", problems, ""))
+    else:
+        PASSED.append("指摘の一覧: 行と置き場が変わっても同じ目印")
+
     # --- 結果 ---------------------------------------------------------------
     print(f"妨害テスト: {len(PASSED)} 件 通過 / {len(FAILED)} 件 失敗")
     for label, problems, tail in FAILED:

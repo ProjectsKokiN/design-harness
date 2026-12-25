@@ -68,6 +68,7 @@ def _harness_sibling(name, folder):
 
 react_web_check = _harness_sibling("react_web_check", Path(__file__).resolve().parent)
 _gitenv = _harness_sibling("_gitenv", _TOOLS)
+_findings = _harness_sibling("_findings", _TOOLS)
 
 # Windows の cp932 端末でも、UnicodeEncodeError で検査ごと落ちない・
 # 日本語が「?」に潰れない、の両方を満たす（FlashEnglish 2026-08-24 ＋
@@ -1114,6 +1115,17 @@ def ratchet(config, scanned=None):
     return errs, warns
 
 
+def finding_of(entry, project_root):
+    """違反の文1つから (目印, 説明, 件数)（#208）。**行番号は目印に入れない**（上に1行足すだけで、別の指摘になる）。"""
+    text = entry.replace(str(Path(project_root).resolve()) + os.sep, "").replace(str(project_root) + os.sep, "")
+    head = text.splitlines()[0]
+    line = re.search(r" 行(\d+)$", head)
+    hit = re.search(r"^ *該当: (.*)$", text, re.M)
+    many = re.search(r": (\d+)件", head)
+    key = re.sub(r" 行\d+$|(?<=: )\d+件.*$", "", head).removeprefix("- ") + (f" {hit[1]}" if hit else "")
+    return key, (f"行{line[1]}" if line else head.removeprefix("- ")), int(many[1]) if many else 1
+
+
 def run_all(config, rules_path, project_root, hooks, log_path):
     """全走査。読んだ数と対象外の数を必ず出す（空振り検知・QnD）。
 
@@ -1153,7 +1165,10 @@ def run_all(config, rules_path, project_root, hooks, log_path):
         print(growth_note(read, project_root), file=sys.stderr)
     if errs:
         print("\n".join(errs), file=sys.stderr)
+        # 件数の異常も指摘の1つ（件数は説明のほうに入れる）。違反の一覧は、このあと全部出る
+        _findings.tell([(re.sub(r"\d+", "N", e.strip().splitlines()[0]), e.strip().splitlines()[0]) for e in errs])
         if len(config.get("rules", [])) < (declared_count(config, "expected_rules")[0] or 0):
+            _findings.tell([], ["ルールが足りないので、違反を出していません"])
             return 2
     broken = bool(errs)      # 検査の土台の異常。違反を出し終えてから落とす
 
@@ -1178,6 +1193,9 @@ def run_all(config, rules_path, project_root, hooks, log_path):
         print("\n".join(dead), file=sys.stderr)
         broken = True
 
+    _findings.tell([finding_of(e, project_root) for e in errors_total],
+                   ["読んだファイルが 0 件か、読めないファイルか、走らないルールがあります"]
+                   if unread or dead or not scanned else [])
     counts = f"対象外 {skipped} ファイル"
     if ignored:
         counts += f" / git が無視しているので見ていない {len(ignored)} ファイル: " + "、".join(ignored[:5]) \

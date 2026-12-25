@@ -23,6 +23,7 @@ import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { tell } from './web_findings.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -435,6 +436,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     } else {
       const result = await check(config, base);
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      tell(result.results);
       process.exitCode = exitCode(result.results);
     }
   } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 2; }

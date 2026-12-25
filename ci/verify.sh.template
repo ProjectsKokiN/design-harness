@@ -16,6 +16,8 @@
 #                                    揃っていれば 0、足りなければ 2 で終わる
 #   bash design/verify.sh setup      **足りない物を用意する**（submodule・依存・元データ。在る物は触らない・#225）。
 #                                    用意する物は design/checkout.json に書く（tools/verify_copy.py の説明）
+#   bash design/verify.sh compare <基準> [候補]  2つの版を同じ検査で回し、**前からの不合格と今回の分を見分ける**（#208）。
+#                                            前からの分だけでも 1 で終わる
 #   bash design/verify.sh at <版> [引数]     **その版の写し**を依存つきで作り、そこで回す（#225・#248）
 #   bash design/verify.sh snapshot [引数]    **いまの中身（未コミットも）の写し**を作り、そこで回す。
 #                                    回している間に元を直しても、組み直しても、結果に影響しない
@@ -229,7 +231,7 @@ fi
 # した（2026-11-17・12-15・12-17）。検査の途中で別の担当が出力を組み直し、新旧どちらを測ったか
 # 分からなくなり、検査のあいだほかの担当が待った（2026-12-11〜12・12-16）。
 case "${1:-all}" in
-  setup|at|snapshot)
+  setup|at|snapshot|compare)
     _entry="$1"
     shift
     # 道具そのものが submodule の中にあるので、ここだけは先に取り込みます
@@ -243,6 +245,13 @@ case "${1:-all}" in
       exit 2
     fi
     case "$_entry" in
+      compare)
+        if [ -z "${1:-}" ]; then
+          echo "基準の版を書いてください: bash design/verify.sh compare <基準の commit か枝> [候補]" >&2
+          exit 2
+        fi
+        "$PY" "$HARNESS/tools/stage_compare.py" compare "$@"
+        exit $? ;;
       setup)
         "$PY" "$HARNESS/tools/verify_copy.py" setup "$@"
         exit $? ;;

@@ -56,10 +56,9 @@ if [ "$ANYREF" = 1 ] && [ "$ALLDEL" = 1 ]; then
   exit 0
 fi
 
-# 3) 統合検査（無い場合はその旨を言って落とす。黙って通さない）
 # --- 押す中身と、検査した中身が同じか ----------------------------------------
 #
-# **`verify.sh` は作業ツリーを見ます。押されるのはコミットの中身です。**
+# **手元で回す `verify.sh` は作業ツリーを見ます。押されるのはコミットの中身です。**
 # ここが違うと、**直していないものを緑のまま押せます。**
 #
 # 実害（2026-09-10・MacBook Air）: `git add` を忘れ、`git commit` が
@@ -76,16 +75,32 @@ if [ -n "$DIRTY" ]; then
   echo "**押す中身と、検査した中身が違います。**" >&2
   echo "$DIRTY" | sed 's/^/  /' >&2
   echo "  上のファイルに**未コミットの変更**があります。" >&2
-  echo "  `verify.sh` は作業ツリーを見るので**緑になりますが、押されるのはコミットの中身**です。" >&2
+  echo "  手元の verify.sh は作業ツリーを見るので**緑になりますが、押されるのはコミットの中身**です。" >&2
   echo "  **直しがコミットに入っていない状態で押すと、直っていないものが押されます**" >&2
   echo "  （2026-09-10 に実際に2案件で起きました）。" >&2
   echo "  git add してからコミットするか、git stash で外してください。" >&2
   exit 1
 fi
 
+# 3) ピンの遅れ（2026-09-04・#60）
+#
+# **時間のかかる検査より先に見ます**（#208・2026-12-25）。後に置くと、検査のあいだに動いたピンを見ます。
+#
+# **`2>/dev/null || true` で呼んでいた。** 出力を捨てて必ず成功する形で、
+# FlashEnglish のピンが枝の途中で 16 コミット遅れたまま誰も気づかなかった。
+# 落とすのは「ピンが既定ブランチに入っていない」ときだけ（直しようのない状態）。
+# 遅れそのものは知らせるだけで、上げる判断は人がする。
+if [ -f design/harness/tools/pin_check.py ]; then
+  python3 design/harness/tools/pin_check.py --root . || exit 1
+else
+  echo "pin_check.py がありません（submodule 未取得?）。ピンは**未確認**です。" >&2
+fi
+
+# 4) 統合検査（無い場合はその旨を言って落とす。黙って通さない）
+#
 # **公開の対象の設定がある案件**（#194・2026-12-25）は、押す先から成果物を決め、その成果物に要る段だけで判定します。
 # 配信していない旧版の不合格で、いまの版の公開を止めないためです。CI と同じ設定（design/release-targets.json）を読みます。
-# 公開の先でない push は、今までどおり全部を検査します
+# 公開の先でない push は、押す版の写しで全部を検査します
 RELEASES=""
 if [ -f design/release-targets.json ]; then
   if [ ! -f design/harness/tools/release_check.py ]; then
@@ -105,21 +120,18 @@ if [ -n "$RELEASES" ]; then
   printf '%s\n' "$RELEASES" | { while IFS='	' read -r _t _e _o; do
     python3 design/harness/tools/deploy_check.py --root . --target "$_t" --env "$_e" --operation "$_o" </dev/null || exit 1
   done; } || exit 1
-elif [ -x design/verify.sh ] || [ -f design/verify.sh ]; then
-  sh design/verify.sh || exit 1
+elif [ -f design/verify.sh ]; then
+  # **押す版の写しで回します**（#208・2026-12-25）。作業ツリーで回すと、検査の途中で中身が変わっても、
+  # 変わる前の結果で通ります。押すのが別の枝のときも、いまの作業ツリーではなく、押す版を検査します。
+  # 写しに要る物（依存・git に入れない元データ）は design/checkout.json に書きます。
+  # 不合格は、前からの分だけでも止めます（2026-12-25 ユーザー確定）。見分けは `bash design/verify.sh compare <基準>`
+  if [ ! -f design/harness/tools/stage_compare.py ]; then
+    echo "stage_compare.py がありません（submodule が古いか未取得）。検査せずに push はしません。" >&2
+    echo "  submodule が無いなら: bash design/verify.sh setup ／ 在るなら、ハーネスのピンを上げてください" >&2
+    exit 1
+  fi
+  printf '%s\n' "$REFS" | python3 design/harness/tools/stage_compare.py push --remote "${1:-origin}" || exit 1
 else
   echo "design/verify.sh がありません。検査せずに push はしません。" >&2
   exit 1
-fi
-
-# 4) ピンの遅れ（2026-09-04・#60）
-#
-# **`2>/dev/null || true` で呼んでいた。** 出力を捨てて必ず成功する形で、
-# FlashEnglish のピンが枝の途中で 16 コミット遅れたまま誰も気づかなかった。
-# 落とすのは「ピンが既定ブランチに入っていない」ときだけ（直しようのない状態）。
-# 遅れそのものは知らせるだけで、上げる判断は人がする。
-if [ -f design/harness/tools/pin_check.py ]; then
-  python3 design/harness/tools/pin_check.py --root . || exit 1
-else
-  echo "pin_check.py がありません（submodule 未取得?）。ピンは**未確認**です。" >&2
 fi

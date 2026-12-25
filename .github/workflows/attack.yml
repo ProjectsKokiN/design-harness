@@ -80,6 +80,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 attack/prepush_test.py
 
+      # 前からの不合格と今回の分を見分けるための一覧（#208）。ブラウザは要らない
+      - name: 画面の検査が、指摘を1件ずつ控えに書くか
+        if: ${{ !cancelled() }}
+        run: node attack/findings_test.mjs
+
       # 公開する成果物を選ぶ入口を、検査・push・公開前の確認まで通して回す（#194・#211）
       - name: 公開する成果物の選択と承認（入口から通して）
         if: ${{ !cancelled() }}

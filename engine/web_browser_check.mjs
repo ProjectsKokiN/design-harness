@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
 import { exitCode, LINUX, mouseAway, OnTop, read, visit } from './web_run.mjs';
 import { INIT } from './web_render_check.mjs';
+import { tell } from './web_findings.mjs';
 
 // 見えている文字だけを集める。集めた文字が本当に読める所にあるか（透明・画面の外・幕の下・枠の中で切れている）は、
 // 描画の点検と同じ測り方（INIT の S.unread）で見る。**描画の点検は JavaScript を有効にして測るので、
@@ -187,6 +188,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1]
   try {
     const result=await check(JSON.parse(await readFile(process.argv[2],'utf8')));
     process.stdout.write(JSON.stringify(result,null,2)+'\n');
+    tell(result.results);
     process.exitCode=exitCode(result.results);
   } catch(e) {process.stderr.write(String(e)+'\n');process.exitCode=2;}
 }

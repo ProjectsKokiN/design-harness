@@ -104,6 +104,13 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
     回したときに、1つの束が抜けても通過にしない）。`failed` があるのに 0 で終わったとき・
     予定に無い名前を測ったと書いたとき・読めない行があるときも同じです
 
+### 指摘を1件ずつ書く（前からの分と、今回増えた分を分けるため・#208）
+
+`HARNESS_STAGE_FINDINGS`（ファイルのパス）に `finding<TAB>目印<TAB>説明` を1件1行で書くと、控えの `findings` に
+残り、`stage_compare.py` が基準の版と1件ずつ比べます。目印には、行番号・ポート・絶対パスのように版や場所で変わる物を
+入れません。全部を挙げられなかったら `partial<TAB>理由` も書きます。書かなくても、段の合否は変わりません
+（python なら `_findings.tell()`、画面の検査は `engine/web_findings.mjs`）。**指摘を書いたのに 0 で終わった段は、未実施です。**
+
 **申告のファイルは消さないでください。**段のあとに読めなければ、何か書いてあったかもしれないので、
 終了コードが 0 でも未実施（bad_report）にします。
 
@@ -172,6 +179,7 @@ from collections import Counter
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: F401
+import _findings
 import stage_env
 
 DEFAULT_TIMEOUT = 600   # 秒。段ごとに --timeout か HARNESS_STAGE_TIMEOUT で変える
@@ -216,6 +224,7 @@ TARGET_ENV = 'HARNESS_TARGET'
 REPORT_ENV = 'HARNESS_STAGE_REPORT'
 STAGE_TMP_ENV = 'HARNESS_STAGE_TMP'
 PROGRESS_ENV = 'HARNESS_STAGE_PROGRESS'
+FINDINGS_ENV = _findings.ENV
 DEPTH_ENV = 'HARNESS_STAGE_DEPTH'      # この道具の中で、また この道具が段を回している深さ
 #: 段の申告の1行の先頭に書ける語（一部を確かめていない / 環境の理由で止めた）。
 #: **この語だけ。**大文字や別の語は、読めない行として扱う
@@ -224,7 +233,7 @@ ABORT_KINDS = ('aborted', '中断')
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
-SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, FINDINGS_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
 
 
 def exit_code_of(status, rc):
@@ -646,6 +655,42 @@ class Progress:
                 print(f'  - {label}: ほか {len(names) - limit} 件（全部は控えの progress にあります）', file=sys.stderr)
 
 
+class Findings:
+    """段が書く指摘の一覧（finding・partial の行・#208）。続けて回すときは、1回分の件数の多いほうを採る。"""
+
+    def __init__(self, path):
+        self.path, self.used, self.items, self.say, self.partial = Path(path), False, {}, {}, []
+
+    def reset(self):
+        self.collect()
+        self.path.write_text('', encoding='utf-8')
+
+    def collect(self):
+        try:
+            lines = self.path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError as e:
+            self.used = True
+            self.partial.append(f'指摘の一覧を読めません（{type(e).__name__}）')
+            return
+        seen = Counter()
+        for line in filter(str.strip, lines):
+            self.used = True
+            kind, _, rest = line.partition('\t')
+            key, _, say = rest.partition('\t')
+            if kind == 'finding' and key.strip():
+                seen[key.strip()] += 1
+                self.say.setdefault(key.strip(), say.strip())
+            elif kind == 'partial' and rest.strip():
+                self.partial.append(rest.strip())
+            else:       # 捨てると、増えた指摘が「前からの分だけ」に見える
+                self.partial.append(f'読めない行があります: {line.strip()[:120]!r}')
+        for key, n in seen.items():
+            self.items[key] = max(n, self.items.get(key, 0))
+
+    def record(self):
+        return {'items': [{'id': k, 'n': n, 'say': self.say[k]} for k, n in self.items.items()], 'partial': self.partial}
+
+
 def read_aborts(path):
     """段が自分で書いた「環境の理由で止めた」の理由の一覧。"""
     return read_report(path, ABORT_KINDS)[0]
@@ -805,6 +850,8 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         report.write_text('', encoding='utf-8')
         progress = Progress(work / 'progress.txt')
         progress.path.write_text('', encoding='utf-8')
+        found = Findings(work / 'findings.txt')
+        found.path.write_text('', encoding='utf-8')
     except OSError as e:
         full = e.errno == errno.ENOSPC
         return stop_here('aborted' if full else 'not_run', 'disk_full' if full else 'cannot_start',
@@ -814,11 +861,12 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     env[REPORT_ENV] = str(report)
     env[STAGE_TMP_ENV] = str(work / 'tmp')
     env[PROGRESS_ENV] = str(progress.path)
+    env[FINDINGS_ENV] = str(found.path)
     env[DEPTH_ENV] = str(stage_depth() + 1)
     server = None
     # 段とサーバーのプロセスを、一時フォルダの印に控える。この道具が強制終了されて段だけが残っても、
     # 次の検査が「使用中」と分かり、段が使っている作業フォルダを回収しない
-    info = {'on_start': lambda pid: stage_env.add_worker(work, pid), 'before_each': progress.reset}
+    info = {'on_start': lambda pid: stage_env.add_worker(work, pid), 'before_each': lambda: (progress.reset(), found.reset())}
     stopped = False
     lost = None
     start = time.monotonic()
@@ -878,11 +926,14 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         if server is not None:
             server.stop(_kill_tree)
         progress.collect()
+        found.collect()
         stage_env.remove_folder(work)
 
     seconds = round(time.monotonic() - start, 2)
     if progress.used:
         rec['progress'] = progress.record()
+    if found.used:
+        rec['findings'] = found.record()
     if stopped:
         why = stop.why()
         said = '呼び出し元が居なくなりました' if why == 'parent_gone' else f'止める合図（{why}）を受けました'
@@ -906,6 +957,9 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         if progress.failed:
             reports = reports + [f'終了コードは 0 なのに、違反があったと書いた件が {len(progress.failed)} 件あります: '
                                  + '、'.join(progress.failed[:5])]
+        if found.items:
+            reports = reports + [f'終了コードは 0 なのに、指摘を {sum(found.items.values())} 件書いています: '
+                                 + '、'.join(list(found.items)[:3])]
         if progress.bad:
             reports = reports + [f'途中経過に読めない行が {len(progress.bad)} 行あります: {progress.bad[0]!r}']
     status, reason = classify(rc, timed_out, started, reports, bad_reports, aborts, lost, progress.failed)
@@ -1312,6 +1366,21 @@ def _self_test_body():
         check(go('読めない行と違反', cmd=('-c', report_cmd('謎\n')[1] + 'raise SystemExit(1)\n')) == 1
               and last('読めない行と違反').get('status') == 'fail',
               '違反した段の申告に読めない行があったら、違反が消えた')
+
+        # 指摘の一覧（#208）: 同じ目印は数え、途中までなら印を付ける。合否は変えない。書いたのに 0 なら未実施
+        def tell_cmd(body, code):
+            return ('-c', f'import os\nopen(os.environ[{FINDINGS_ENV!r}], "a", encoding="utf-8").write({body!r})\nraise SystemExit({code})\n')
+        rows = 'finding\tx\tX 1\nfinding\tx\tX 2\nfinding\ty\tY\n'
+        rc = go('指摘を書く段', cmd=tell_cmd(rows, 1))
+        d = last('指摘を書く段')
+        check(rc == 1 and d.get('findings') == {'items': [{'id': 'x', 'n': 2, 'say': 'X 1'}, {'id': 'y', 'n': 1, 'say': 'Y'}], 'partial': []},
+              f'指摘の一覧を控えていない: rc={rc} {d}')
+        check(go('指摘は途中まで', cmd=tell_cmd(rows + 'partial\t読めない物\n謎\n', 1)) == 1
+              and len(last('指摘は途中まで')['findings']['partial']) == 2, '途中までの印か、読めない行を落とした')
+        check(go('指摘を書いて 0', cmd=tell_cmd(rows, 0)) == 2 and last('指摘を書いて 0').get('status') == 'not_run', '指摘を書いた段を、通過にした')
+        check(go('指摘なし') == 0 and 'findings' not in last('指摘なし'), '何も書かない段に、空の一覧を付けた')
+        go('続けて指摘', '--repeat', '2', cmd=tell_cmd(rows, 1))
+        check([i['n'] for i in last('続けて指摘')['findings']['items']] == [2, 1], '続けて回すと、指摘が回数ぶん増える')
 
         # 報せの段（note）と、続けて回す段
         check(go('報せ', '--note') == 0 and last('報せ').get('note') is True, '報せの段の印を控えていない')

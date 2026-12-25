@@ -28,6 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { citationError, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { exitCode, LINUX, mouseAway, named, OnTop, pickBrowsers, read, runPlan, visit } from './web_run.mjs';
+import { tell } from './web_findings.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
@@ -1332,6 +1333,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (values.jobs !== undefined) config.jobs = Number(values.jobs);
     const result = await check(config);
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    tell(result.results);
     process.exitCode = exitCode(result.results);
   } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 2; }
 }

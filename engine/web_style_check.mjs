@@ -18,6 +18,7 @@ import { parseArgs } from 'node:util';
 import { resolver } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { tell } from './web_findings.mjs';
 
 const NEAR = 0.1;                    // 計算後の値の端数
 const WEIGHTS = {thin: 100, hairline: 100, extralight: 200, ultralight: 200, light: 300, demilight: 350, regular: 400, normal: 400, book: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, black: 900, heavy: 900};
@@ -223,6 +224,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (values.jobs !== undefined) config.jobs = Number(values.jobs);
     const result = await check(config, values.root ?? '.');
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    tell(result.results);
     process.exitCode = exitCode(result.results);
   } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 2; }
 }

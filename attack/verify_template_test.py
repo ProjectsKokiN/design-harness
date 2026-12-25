@@ -158,7 +158,7 @@ def build(base: Path, git: str, more=()):
     # 段の判定そのものを試せなくなる
     # 段の結果をまとめる道具も本物（#240）。作り物にすると、未実施が関門に届くかを試せない
     for real in ("stage_run.py", "stage_result.py", "stage_env.py", "_utf8.py",
-                 "audit_target.py", "verify_copy.py", "_snapshot.py", "_gitenv.py", *more):
+                 "audit_target.py", "verify_copy.py", "_snapshot.py", "_gitenv.py", "_findings.py", "stage_compare.py", *more):
         shutil.copy(HERE.parent / "tools" / real, up / "tools" / real)
     (up / "engine" / "design_check.py").write_text(STUB, encoding="utf-8")
 
@@ -193,7 +193,7 @@ def build(base: Path, git: str, more=()):
 def run_env(home: Path, stub="", expected=None, extra=None):
     env = {k: v for k, v in os.environ.items()
            if k not in ("HARNESS_EXPECTED_FAILURES", "HARNESS_STAGE_TIMEOUT", "HARNESS_RUN_DIR",
-                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_PROGRESS", "HARNESS_STAGE_TMP",
+                        "HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_PROGRESS", "HARNESS_STAGE_FINDINGS", "HARNESS_STAGE_TMP",
                         "HARNESS_MIN_FREE", "HARNESS_PORT", "HARNESS_URL", "HARNESS_CONFIG",
                         "HARNESS_STAGE_DEPTH", "HARNESS_TARGET")}
     # **一時フォルダの置き場は、この試験だけの物にする**（#247）。検査は始めに、置き場に残った
@@ -729,7 +729,7 @@ def main(argv=None):
         #     見る道具は本物の stage_run.py と stage_result.py（stage_check.py だけ身代わり）
         real_tools = base / "real_tools"
         real_tools.mkdir()
-        for name in ("stage_run.py", "stage_env.py", "stage_result.py", "_utf8.py"):
+        for name in ("stage_run.py", "stage_env.py", "stage_result.py", "_utf8.py", "_findings.py"):
             shutil.copy(HERE.parent / "tools" / name, real_tools / name)
         (real_tools / "stage_check.py").write_text(CHECK_STANDIN, encoding="utf-8")
         tiny = base / "tiny_verify.sh"

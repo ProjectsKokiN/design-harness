@@ -19,6 +19,7 @@ import { parseArgs } from 'node:util';
 import { contrast, installColor, toHex } from './web_color.mjs';
 import { filled, isMap } from './web_declared.mjs';
 import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { tell } from './web_findings.mjs';
 
 const NEED = 3;
 
@@ -187,6 +188,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (values.jobs !== undefined) config.jobs = Number(values.jobs);
     const result = await check(config);
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    tell(result.results);
     process.exitCode = exitCode(result.results);
   } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 2; }
 }

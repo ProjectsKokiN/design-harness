@@ -463,7 +463,7 @@ python3 design/harness/tools/deploy_check.py --root .
 python3 design/harness/tools/deploy_check.py --root . --target app --env production --operation 公開
 ```
 
-- push がきっかけで公開される案件は、操作に `"ref": "refs/heads/main"` と書きます。`ci/app-pre-push` が、押す先から成果物を決めます。公開の先でない push は、今までどおり全部を検査します
+- push がきっかけで公開される案件は、操作に `"ref": "refs/heads/main"` と書きます。`ci/app-pre-push` が、押す先から成果物を決めます。公開の先でない push は、押す版の写しで全部を検査します（README「前からの不合格と、今回の分を見分ける」）
 - CI でも同じ設定を使います。`bash design/verify.sh release app` のあと、組み立てる前に次を回します。**CI には会話の記録が無いので、承認は見ません**。承認は push の前（この機体）で見ます
 
 ```sh

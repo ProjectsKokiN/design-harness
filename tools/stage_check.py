@@ -971,7 +971,7 @@ def self_test_stages():
 #: 渡すと、自己検査の作り物の段が**本物の検査の控えに書かれます**。2026-12-23 の監査で実測:
 #: 新しい雛形で全体の検査を回すと、`stage_run.py` の自己検査の段（止まる段・空・負・回数）が
 #: 控えに 20 行入り、全部の段が通っているのに未実施 3・中断 1 で落ちた
-SELFTEST_ENV_DROP = ("HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_PROGRESS", "HARNESS_RUN_DIR")
+SELFTEST_ENV_DROP = ("HARNESS_RESULT_FILE", "HARNESS_STAGE_REPORT", "HARNESS_STAGE_PROGRESS", "HARNESS_STAGE_FINDINGS", "HARNESS_RUN_DIR")
 #: 道具の自己検査を並べて回す数（2026-12-23）。1本ずつ回すと、段の健全性だけで 254 秒かかっていた
 #: （監査の実測）。**回す道具も、網羅の測り方も減らしていません。**並べるだけです
 JOBS_ENV = "HARNESS_SELFTEST_JOBS"

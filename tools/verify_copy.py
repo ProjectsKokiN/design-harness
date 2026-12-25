@@ -43,6 +43,9 @@
 - `data`: git に入れない元データ。手元の作業ツリーから複製します。**commit では決まらない物なので、
   ハッシュを記録に残します。**git に入っている物は書けません。中身が 0 件なら「無い」とみなします。`.env` の類は書けず、
   フォルダの中にあっても写しません（鍵を写しに残さない。写さなかった物は名前を出し、対象の表示に件数を付けます）
+- `checks`: 案件の検査そのもの（検査の道具と決まりのファイル）。`stage_compare.py` が前の版を検査するとき、
+  今回の版の物に差し替えます。`design/harness`・`design/verify.sh`・`design/design_check.py`・`design/rules.json`・
+  `design/checks/` は、書かなくても差し替えます
 - `beside`: 案件の隣に要るリポジトリ（レジストリなど）。同じ位置関係で写します。`run --commit` では隣の HEAD を写します
 
 足りない物は、**名前と直し方を並べて 2 で止まります。段は回しません。**ファイルが無い案件では submodule だけを
@@ -86,10 +89,12 @@ from _snapshot import SnapshotError, git, text
 CONFIG = 'design/checkout.json'
 PARTIAL = '.harness-partial'
 KEYS = {'dependencies': ({'path', 'lock', 'install'}, set()), 'data': ({'path'}, {'how', 'why'}),
-        'beside': ({'path'}, {'how', 'why'})}
+        'beside': ({'path'}, {'how', 'why'}), 'checks': ({'path'}, {'why'})}
+#: 前の版を検査するとき、今回の版から借りる物（検査そのもの。宣言の `checks` で足せる・#208）
+CHECKS = ('design/harness', 'design/verify.sh', 'design/design_check.py', 'design/rules.json', 'design/checks')
 LOCKS = re.compile(r'(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pubspec\.lock|Podfile\.lock)$')
 #: 外側の検査が持っている値。写しの検査に渡すと、外側の控えや作業フォルダに書く
-OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_PROGRESS', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
+OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_PROGRESS', 'HARNESS_STAGE_FINDINGS', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
              'HARNESS_PORT', 'HARNESS_URL', 'HARNESS_CONFIG', 'CLAUDE_PROJECT_DIR')
 
 
@@ -248,6 +253,29 @@ def fill_worktree(src, dst):
     os.unlink(index)
     git(dst, 'update-index', '-q', '--refresh', ok=(0, 1))
     return keys
+
+
+def checks_of(root, commit):
+    """その版の「検査そのもの」の (場所, `git ls-tree` の行)。submodule はピンの行になる。"""
+    raw = git(root, 'show', f'{commit}:{CONFIG}', ok=(0, 128))
+    try:
+        paths = (*CHECKS, *(row['path'] for row in (json.loads(raw).get('checks', []) if raw else [])))
+    except (ValueError, AttributeError, TypeError, KeyError) as e:
+        raise NotReady(f'{CONFIG} が読めません（{type(e).__name__}）') from e
+    rows = git(root, 'ls-tree', '-r', '-z', '--full-tree', commit).split(b'\0')
+    return paths, [r for r in rows if r and snap.under_any(os.fsdecode(r.partition(b'\t')[2]), paths)]
+
+
+def borrow_checks(root, tree, commit):
+    """写しの「検査そのもの」を、`commit` の物に差し替える。索引も替える（ピンの段が、替えたピンと照らすため）。"""
+    paths, rows = checks_of(root, commit)
+    old = [p for p in snap.names(git(tree, 'ls-files', '-z')) if snap.under_any(p, paths)]
+    for p in old:
+        drop(tree / p)
+    gone = [f'0 {"0" * len(commit)}\t'.encode() + os.fsencode(p) for p in old]
+    git(tree, 'update-index', '-z', '--index-info', stdin=b''.join(r + b'\0' for r in (*gone, *rows)))
+    git(tree, 'checkout-index', '-a', '-f', '-q')
+    git(tree, 'update-index', '-q', '--refresh', ok=(0, 1))
 
 
 def submodule_sources(roots, rel, name):
@@ -576,7 +604,7 @@ def note_config(tree, config):
 
 # ── 入口 ─────────────────────────────────────────────────────────────
 
-def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False):
+def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False, checks=None):
     """写しを `folder` の中に作る。(写しの場所, 中身, 記録) を返す。`commit` が None なら、いまの作業ツリー。"""
     tree = folder / root.name
     missing, left_out = [], []
@@ -595,6 +623,9 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
     else:
         set_head(root, tree, commit)
         fill_commit(tree, commit)
+        if checks:
+            borrow_checks(root, tree, checks)
+            say(f'検査そのもの（ハーネスのピン・verify.sh など）は、{checks[:12]} の物に差し替えました。')
     add_submodules(roots, tree, offline, missing)
     config = load_config(tree / CONFIG)
     if config is None and commit is not None and (root / CONFIG).is_file():
@@ -649,7 +680,7 @@ def not_ready(e):
     return 2
 
 
-def run(root, commit, worktree, command, out=None, keep=False, offline=False, fresh=False, results=None):
+def run(root, commit, worktree, command, out=None, keep=False, offline=False, fresh=False, results=None, checks=None):
     root = Path(text(root, 'rev-parse', '--show-toplevel')).resolve()
     sha = None
     if not worktree:
@@ -662,7 +693,7 @@ def run(root, commit, worktree, command, out=None, keep=False, offline=False, fr
     try:
         stage_env.write_mark(folder, kind='copy')
         with stage_run._Stop() as stop:
-            code = _run_in(root, folder, sha, command, out, offline, fresh, stop, results)
+            code = _run_in(root, folder, sha, command, out, offline, fresh, stop, results, checks)
             sig = stop.signum
     except NotReady as e:
         return not_ready(e)
@@ -680,9 +711,9 @@ def run(root, commit, worktree, command, out=None, keep=False, offline=False, fr
     return code
 
 
-def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=None):
+def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=None, checks=None):
     say('=== 検査する写しの用意 ===')
-    tree, before, record = prepare(root, folder, sha, offline, fresh, stop)
+    tree, before, record = prepare(root, folder, sha, offline, fresh, stop, checks)
     if sha is not None:
         left = len(snap.tree_state(root)['uncommitted'])
         if left:
@@ -1193,6 +1224,35 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
         sh('exit 0')
         check(len(kept) == 1 and kept[0].is_dir() and str(kept[0]) in out, '--keep の写しが残らない')
 
+        # 前の版を、今回の版の「検査そのもの」で回す（#208）: ピン・verify.sh・足した場所は今回、ほかは前の版。元は変わらない
+        two = base / 'two'
+        two.mkdir()
+        g('init', '-q', '-b', 'main', cwd=two)
+        g('submodule', 'add', '-q', str(up), 'design/harness', cwd=two)
+        for rel, body in (('design/verify.sh', 'old\n'), ('design/checks/gone', 'x\n'), ('design/stages.json', '{}'), ('mine/c', 'old\n'), ('page', 'old\n')):
+            put(two / rel, body)
+        g('add', '-A', cwd=two)
+        g('commit', '-qm', '1', cwd=two)
+        put(up / 'tool.txt', 'borrowed\n')
+        g('commit', '-qam', 'b', cwd=up)
+        g('pull', '-q', 'origin', 'HEAD', cwd=two / 'design/harness')
+        (two / 'design/checks/gone').unlink()
+        for rel, body in (('design/verify.sh', 'new\n'), ('design/checks/日本', 'x\n'), ('design/stages.json', '{"a": 1}'), ('mine/c', 'new\n'), ('page', 'new\n'),
+                          (CONFIG, {'checks': [{'path': 'mine', 'why': '案件の検査'}]})):
+            put(two / rel, body)
+        g('add', '-A', cwd=two)
+        g('commit', '-qm', '2', cwd=two)
+        was = snap.files_state(two)
+        look = f'{{ cat design/verify.sh design/harness/tool.txt mine/c page design/stages.json; echo; ls design/checks; git diff --name-only; git ls-files -o --exclude-standard; }} > "{see}"'
+        for checks, want in (('HEAD', ['new', 'borrowed', 'new', 'old', '{}', '日本']), (None, ['old', 'gone'])):
+            o = io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+                rc = run(two, 'HEAD~1', False, ['bash', '-c', look], checks=checks and text(two, 'rev-parse', checks))
+            got = see.read_text(encoding='utf-8').splitlines()
+            check(rc == 0 and (got == want if checks else (got[0], got[-1]) == tuple(want)), f'検査の差し替えが違う（{checks}）: {rc} {got} {o.getvalue()}')
+        check(snap.files_state(two) == was, '検査を差し替えた写しが、元を変えた')
+        see.write_text('', encoding='utf-8')
+
     tempfile.tempdir = None
     os.environ.pop('TMPDIR', None)
     for k in ('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'):
@@ -1200,7 +1260,7 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
     os.environ.update({**outer, **({'TMPDIR': old_tmp} if old_tmp is not None else {})})
     if bad:
         return 1
-    print('self-test: OK（版と未コミットの写し・依存・元データ・submodule・隣・並べて回す・止める・強制終了・宣言の間違い）')
+    print('self-test: OK（版と未コミットの写し・依存・元データ・submodule・隣・並べて回す・止める・強制終了・宣言の間違い・検査の差し替え）')
     return 0
 
 
