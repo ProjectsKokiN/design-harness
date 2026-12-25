@@ -18,6 +18,8 @@
 #   bash design/verify.sh snapshot [引数]    **いまの中身（未コミットも）の写し**を作り、そこで回す。
 #                                    回している間に元を直しても、組み直しても、結果に影響しない
 set -uo pipefail
+# **`… | grep -q` は書きません。**grep は見つけたらすぐ終わるので、前の命令が書き込み先を失って落ち、pipefail で
+# 「見つからなかった」に化けます（機械の速さで出たり出なかったりする。GitHub の Linux で起きた）。ファイルか <<< から読ませます
 # **自分の場所を、cd の前に控えます**（#240）。最後に「このファイルに書いてあるのに、
 # この回に呼ばれなかった段」を数えるために読み直します
 HARNESS_VERIFY_SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -374,7 +376,7 @@ step() {  # step <名前> <コマンド...>
   # なりました（予告は関門を通すので、**書き間違いで本物の失敗が通ります**）。
   _expected=0
   if [ -n "${HARNESS_EXPECTED_FAILURES:-}" ] \
-     && printf '%s\n' "$HARNESS_EXPECTED_FAILURES" | tr -d '\r' | grep -Fxq -- "$_name"; then
+     && grep -Fxq -- "$_name" <<< "${HARNESS_EXPECTED_FAILURES//$'\r'/}"; then
     _expected=1
   fi
   case "$_rc" in
@@ -419,7 +421,7 @@ expected_summary() {
   if [ -n "${HARNESS_EXPECTED_FAILURES:-}" ]; then
     _unmatched="$(printf '%s\n' "$HARNESS_EXPECTED_FAILURES" | tr -d '\r' | while IFS= read -r _w; do
       [ -n "$_w" ] || continue
-      cut -f1 "$GATE_LIST" | grep -Fxq -- "$_w" || printf '%s\n' "$_w"
+      grep -Fxq -- "$_w" <<< "$(cut -f1 "$GATE_LIST")" || printf '%s\n' "$_w"
     done)"
   fi
   if [ -s "$EXPECTED_LIST" ] || [ -s "$EXPECTED_OK_LIST" ] || [ -n "$_unmatched" ]; then
@@ -477,7 +479,7 @@ settle_results() {  # settle_results [quick など、途中の出口の名前]
     while IFS= read -r _sr_line; do
       [ -n "$_sr_line" ] || continue
       _sr_name="${_sr_line%$'\t'*}"
-      if ! cut -f1 "$FAILED_LIST" | grep -Fxq -- "$_sr_name"; then
+      if ! grep -Fxq -- "$_sr_name" <<< "$(cut -f1 "$FAILED_LIST")"; then
         printf '%s\n' "$_sr_line" >> "$FAILED_LIST"
         printf '%s\n' "$_sr_line" >> "$GATE_LIST"
         FAILED=1
@@ -682,7 +684,7 @@ note "変数のモードの食い違い（同じ画面で SP と PC が混ざる
 # 2026-12-24 からの export_variables.js で変数を取り直し、`--update` で控えを作ってから、下の # を外す
 # step "変数の既定のモード（替わると、モードを明示していない画面が一斉に変わる）" \
 #   "$PY" "$HARNESS/tools/mode_consistency_check.py" --defaults design/figma-modes.json --frames design/figma/frames.json --variables design/figma/variables.json
-if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/mode_consistency_check[.]py" --defaults'; then
+if ! grep -q '^[[:space:]]*[^#[:space:]].*/mode_consistency_check[.]py" --defaults' "$HARNESS_VERIFY_SELF"; then
   echo "=== 変数の既定のモード ==="
   if [ -f design/figma-modes.json ]; then
     echo "**design/figma-modes.json があるのに、変数の既定のモードの段が有効になっていません。**このファイルの step の行の頭の # を外してください。" >&2
@@ -695,7 +697,7 @@ fi
 # 手順は docs/figma-audit.md。design/figma-audit.json を書き、1回読み取ってから、下の # を外す
 # step "Figma 側の点検（消した部品の残り・効かない切り替え・仮の文字・状態の列）" \
 #   "$PY" "$HARNESS/tools/figma_audit.py" check --config design/figma-audit.json
-if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/figma_audit[.]py" check'; then
+if ! grep -q '^[[:space:]]*[^#[:space:]].*/figma_audit[.]py" check' "$HARNESS_VERIFY_SELF"; then
   echo "=== Figma 側の点検 ==="
   if [ -f design/figma-audit.json ]; then
     echo "**design/figma-audit.json があるのに、Figma 側の点検の段が有効になっていません。**このファイルの step の行の頭の # を外してください。" >&2
@@ -763,7 +765,7 @@ step "鮮度（条件4: Figma 本体 → 書き出し。design/ の担当機の�
 # step "画面の台帳（確定・退役の区画と、残っている参照）" \
 #   "$PY" "$HARNESS/tools/machine_scope.py" --config design/machine-scope.json --owns design/ -- \
 #   "$PY" "$HARNESS/tools/screen_ledger.py" check --config design/screen-ledger.json
-if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/screen_ledger[.]py" check'; then
+if ! grep -q '^[[:space:]]*[^#[:space:]].*/screen_ledger[.]py" check' "$HARNESS_VERIFY_SELF"; then
   echo "=== 画面の台帳 ==="
   if [ -f design/screen-ledger.json ] || grep -qs '"screenLedger"' "$FRESHNESS_CONFIG"; then
     echo "**台帳（design/screen-ledger.json か、設定の screenLedger）があるのに、台帳の段が有効になっていません。**" \
@@ -808,7 +810,7 @@ step "外のサイトから取る前の確認（robots.txt・利用規約）" \
 # **設定（design/full-match.json）を作ったら、次の2行の頭の # を外します。**外し忘れていたら、下で落とします。
 # step "原本との全量の照合（頁ごと・完全一致）" \
 #   "$PY" "$HARNESS/tools/full_match_check.py" --config design/full-match.json
-if ! grep -v '^[[:space:]]*#' "$HARNESS_VERIFY_SELF" | grep -q '/full_match_check[.]py" --config'; then
+if ! grep -q '^[[:space:]]*[^#[:space:]].*/full_match_check[.]py" --config' "$HARNESS_VERIFY_SELF"; then
   echo "=== 原本との全量の照合 ==="
   if [ -f design/full-match.json ]; then
     echo "**設定（design/full-match.json）があるのに、原本との全量の照合の段が有効になっていません。**" \

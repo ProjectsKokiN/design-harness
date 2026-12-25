@@ -16,7 +16,8 @@ import { atCorner, everyCorner } from './mouse_corner.mjs';
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#888"/></svg>');
 
 function html(broken) {
-  const anim = broken === 'flash'
+  // cancel は 100ms 後に止める。動きが短いと、遅い機械では止める前に終わってしまい、打ち切りにならない
+  const anim = broken === 'cancel' ? '@keyframes fadein{from{opacity:0}to{opacity:1}} #img{animation:fadein 20s linear both}' : broken === 'flash'
     ? '@keyframes fadein{0%{opacity:1}50%{opacity:0}100%{opacity:1}} #img{animation:fadein .6s linear both}'
     : '@keyframes fadein{from{opacity:0}to{opacity:1}} #img{animation:fadein .3s ease-out both}';
   const gaugeTop = broken === 'height' ? 'calc(100vh - 600px)' : '200px';
@@ -161,6 +162,45 @@ test('正常なページは違反0、壊し方ごとにその種類で落ちる'
     await assert.rejects(check({pages: [{...page(url), viewports: [{width: 800, height: 900}]}]}), /viewports/);
     await assert.rejects(check({pages: [{...page(url), allow: [{check: 'hidden', selector: '#cap'}]}]}), /理由/);
   } finally { await new Promise(r => server.close(r)); }
+});
+
+// 遅い機械の見逃し（GitHub の Mac で落ちた件）。画面の書き換えを控える間を、わざと空ける
+test('画面の書き換えが遅くても、一瞬消えた物を見逃したまま合格にしない', {timeout: 360000}, async () => {
+  const slow = '<script>{const raf = requestAnimationFrame; window.requestAnimationFrame = f => raf(() => setTimeout(() => raf(f), 400));}</script>';
+  // 本当に処理が詰まる形。動きが 200ms まで進んだら、消えて戻る所をまたいで 200ms 止める
+  const stall = "<script>{const go = () => { const a = document.getElementById('img').getAnimations()[0]; if (a && a.currentTime >= 200) { const end = performance.now() + 200; while (performance.now() < end); } else requestAnimationFrame(go); }; requestAnimationFrame(go);}</script>";
+  const img = (css, more = '') => `<style>${css}</style><p>本文</p><div id="wrap"><img id="img" src="${IMG}" alt=""></div>${more}`;
+  const blink = '@keyframes k{0%{opacity:1}50%{opacity:0}100%{opacity:1}}';
+  const short = '@keyframes k{0%{opacity:1}20%,80%{opacity:0}100%{opacity:1}}';
+  const toggle = ms => `<script>addEventListener('load', () => { const s = document.getElementById('img').style; setTimeout(() => { s.opacity = 0; setTimeout(() => { s.opacity = 1; }, ${ms}); }, 600); });</script>`;
+  const late = (css, ms = 300) => `<script>addEventListener('load', () => setTimeout(() => { document.getElementById('img').style.animation = '${css}'; }, ${ms}));</script>`;
+  const pages = {
+    '処理が詰まる間に消える': ['flash', img(`${blink} #img{animation:k .6s linear both}`, stall)],
+    '控えの間に消える': ['flash', img(`${blink} #img{animation:k .6s linear .1s both}`, slow)],
+    '親が消える': ['flash', img(`${blink} #wrap{animation:k .6s ease-in-out .1s both}`, slow)],
+    '控えの間に始まって終わる': ['flash', img(`${short} #img{animation:k .15s linear .5s}`, slow)],
+    '控えのあとに足されて、次の控えの前に終わる': ['flash', img(short, slow + late('k .15s linear both', 60))],
+    '見えなくする指定で消える': ['flash', img('@keyframes k{0%,40%{visibility:visible}41%,60%{visibility:hidden}61%,100%{visibility:visible}} #img{animation:k .6s linear .1s both}', slow)],
+    'タイマーで消して戻す': ['unsure', img('', slow + toggle(80))],
+    'ふつうに出てくる': ['ok', img('@keyframes k{from{opacity:0}to{opacity:1}} #img{animation:k .3s ease-out both}', slow)],
+    '薄くなるだけ': ['ok', img('@keyframes k{0%{opacity:1}50%{opacity:.3}100%{opacity:1}} #img{animation:k .6s linear both}', slow)],
+    '消えたまま待ってから出る': ['ok', img('@keyframes k{0%,60%{opacity:0}100%{opacity:1}} #img{animation:k .6s linear both}', slow)],
+    '濃さの変わらない動き': ['ok', img('@keyframes k{to{transform:translateX(20px)}} #img{animation:k .6s linear both}', slow + late('k .1s linear'))],
+  };
+  const names = Object.keys(pages);
+  await serve(Object.fromEntries(names.map((n, i) => ['/' + i, pages[n][1]])), async url => {
+    const run = allow => check({...common, jobs: 2, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two, allow}))});
+    const wrong = [];
+    each(await run(), (rows, browser) => {
+      for (const name of names) {
+        const mine = rows.filter(r => r.name === name), flash = mine.filter(r => r.check === 'flash').length, unsure = mine.filter(r => r.status === 'unverified' && /^一瞬消えたかを確かめられません: #img/.test(r.why)).length;
+        const want = {flash: [2, 0], unsure: [0, 2], ok: [0, 0]}[pages[name][0]], other = mine.filter(r => r.status === 'failed' && r.check !== 'flash').length;
+        if (flash !== want[0] || unsure !== want[1] || other || mine.filter(r => r.status === 'checked').length !== 2) wrong.push(`${browser} ${name}: ${JSON.stringify(mine)}`);
+      }
+    });
+    each(await run([{check: 'flash', selector: '#img', why: '点滅する見本'}]), (rows, browser) => wrong.push(...rows.filter(r => r.status !== 'checked').map(r => `${browser} 許したのに止まった: ${JSON.stringify(r)}`)));
+    assert.deepEqual(wrong, []);
+  });
 });
 
 // ── #233・#218・#232・#217 ──
@@ -420,8 +460,9 @@ const ALLOWED = (() => {
       more: {'幅0の枠': '<div style="display:flex;width:300px"><div style="flex:1 1 0;min-width:0;overflow:auto;white-space:nowrap"><p id="t">表の文字の列です</p></div><div style="flex:none;width:300px">右の列の文字</div></div>'},
     },
     '行の高さによる縦のはみ出し': {
-      stop: {'行どうしが重なる': low('line-height:8px;height:12px'), '単位の書き間違い': low('line-height:1.6px;margin:20px 0;height:3px'), '枠より行が多い': low('line-height:16px;height:16px;font-size:20px'), '横にもはみ出す': '<p id="t" style="font-size:40px;line-height:30px;width:100px;white-space:nowrap">見出しの大きな字</p>'},
-      why: {'詰めた見出し': ['<p id="t" style="width:300px;font-size:40px;line-height:30px;margin:20px 0">行の高さ</p>', '字の箱だけが行より高い。描かれた字は重ならない']},
+      stop: {'行どうしが重なる': low('line-height:8px;height:12px'), '単位の書き間違い': low('line-height:1.6px;margin:20px 0;height:3px'), '枠より行が多い': low('line-height:16px;height:16px;font-size:20px'), '横にもはみ出す': '<p id="t" style="font-size:40px;line-height:30px;width:100px;white-space:nowrap">見出しの大きな字</p>',
+        '縦書きで、縦にもはみ出す': '<p id="t" style="writing-mode:vertical-rl;font-size:40px;line-height:30px;height:100px;white-space:nowrap">見出しの大きな字</p>', '縦書きで、枠より行が多い': '<p id="t" style="writing-mode:vertical-rl;font-size:20px;line-height:24px;height:60px;width:24px;margin:0 200px">縦に書いた文字の列</p>'},
+      why: {'詰めた縦書きの見出し': ['<p id="t" style="writing-mode:vertical-rl;height:300px;font-size:40px;line-height:30px;margin:0 60px">行の高さ</p>', '縦書きでは、字の箱が行より左右に広い'], '詰めた見出し': ['<p id="t" style="width:300px;font-size:40px;line-height:30px;margin:20px 0">行の高さ</p>', '字の箱だけが行より高い。描かれた字は重ならない']},
     },
     'hover・focus で出る物': {
       stop: {
@@ -458,11 +499,16 @@ const LINES = (() => {
   const based = css => `<style>#v::after{content:"";box-sizing:border-box;position:absolute;left:0;top:0;width:20px;height:20px;${ring}}</style>` + box(`<b id="v" style="display:block;width:20px;height:20px;margin:-24px 0 0 70px;${css}"></b>`);
   // 字の並びの線（ベースライン）から y px 下に、上の端をそろえた 2px の線。書体の寸法によらず同じ位置に引ける
   const rule = (y, size, text) => `<div style="margin-top:20px;font-size:${size}px;line-height:1;white-space:nowrap"><span id="t">${text}</span><b id="v" style="display:inline-block;width:160px;height:2px;margin-left:-160px;position:relative;top:${y + 2}px;background:#d00"></b></div>`;
+  // 字の右の端から、内側へ in px の所に、箱の外の線（3px）の内側のふちを置く。幅を px で決めると、書体の幅の違い（Mac の PingFang は
+  // 10字で 1.9px 広い）で、線が字にかかったり離れたりする（GitHub の Mac で落ちた件）。字の間を変えて、幅の違う書体の代わりにする
+  const atEnd = (deep, gap) => `<div style="position:relative;display:inline-block;height:40px;margin:8px"><p id="t" style="white-space:nowrap;display:inline-block;letter-spacing:${gap}">選ぶ欄の長い文字の列</p><a id="v" href="#x" style="position:absolute;left:0;top:0;right:${deep}px;height:40px;outline:3px solid #333"></a></div>`;
+  const EDGES = ['0', '.2px', '-.5px'];
   const card = (css, inner = '<p id="t">札の中の文です</p>') => `<style>.card{position:relative;margin:4px;padding:16px;width:260px}.card::after{content:"";position:absolute;pointer-events:none;${css}}</style><div class="card">${inner}</div>`;
   return {
     bad: {
       '輪': box(at(70, 2, 20, ring)), '回した山形': box(at(74, 4, 12, chev)), '山形が字の端': box(at(130, 6, 12, chev)), '細い丸': box(at(70, 0, 24, 'border:1.5px solid #000;border-radius:50%')), '押せない輪': box(at(70, 2, 20, ring + ';pointer-events:none')),
       '大きな丸の斜めの所': box(at(62, -6, 120, 'border:3px solid #000;border-radius:50%')), '二重線の丸': box(at(70, 0, 24, 'border:4px double #000;border-radius:50%')), '別々の丸みの枠': box(at(60, 3, 30, 'border:2px solid #000;border-radius:12px 2px 40% 0')), '三角': box(at(74, 8, 0, 'border:6px solid transparent;border-top-color:#000')),
+      ...Object.fromEntries(EDGES.map(gap => [`最後の字を縦に切る箱の外の線（字の間 ${gap}）`, atEnd(8, gap)])),
       '字の真ん中を横切る1pxの枠線': box('<i id="v" style="position:absolute;left:30px;top:9px;width:120px;height:28px;border:1px solid #d00;box-sizing:border-box"></i>'), '字の途中の縦の枠線': box('<a id="v" href="#x" style="position:absolute;left:60px;top:0;width:200px;height:40px;border-left:3px solid #333"></a>'), '字の真ん中の2pxの棒': box('<i id="v" style="position:absolute;left:0;top:14px;width:150px;height:2px;background:#000"></i>'),
       '傾いた親の中の輪': box(`<div style="position:absolute;left:60px;top:0;width:30px;height:24px;transform:rotate(30deg)">${at(5, 2, 20, ring)}</div>`), '縮小した親の中の輪': box(`<div style="position:absolute;left:60px;top:0;width:60px;height:48px;transform:scale(.5);transform-origin:0 0">${at(10, 4, 40, 'border:6px solid #000;border-radius:50%')}</div>`),
       '箱の外の線の丸': box(at(72, 4, 16, 'outline:2px solid #000;border-radius:50%')), '箱の内の線': box(at(60, 0, 34, 'outline:2px solid #000;outline-offset:-10px')), '影で描いた丸': box(at(72, 4, 16, 'box-shadow:0 0 0 2px #000;border-radius:50%')), '内側の影の線': box(at(70, 2, 20, 'box-shadow:inset 0 0 0 2px #000')),
@@ -502,7 +548,7 @@ const LINES = (() => {
       '縦書き・行の高さ1': '<p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1">縦に書いた長い文章が何行にも折り返しても重ならない文です</p>', '縦書き・英字まじり': '<p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1.1">縦書きの English gypsy words が混ざる文章がつづく例です</p>', '縦書きの2列': '<div style="display:flex"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;line-height:1;height:100px">二列目の字</p></div>',
       '行の高さ1の下線': box('<i id="v" style="position:absolute;left:0;top:14px;width:160px;height:2px;background:#d00"></i>', '圧縮した表の gypq 文字', 'font-size:14px;line-height:1;margin-top:20px'), '短い赤い下線': box('<i id="v" style="position:absolute;left:0;top:14px;width:80px;height:2px;background:#d00"></i>', '選んだ見出しの文字の列', 'font-size:14px;line-height:1;margin-top:20px'),
       '疑似要素の罫線（行の高さ1.2）': '<style>#v{position:relative;width:200px;font-size:13px;line-height:1.2}#v::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:1px;background:#999}</style><div id="v"><p id="t">Type gypq 1,234</p></div>', '真下の札の上の枠（行の高さ1）': '<p id="t" style="font-size:16px;line-height:1;margin-top:20px">Type gypq 札の文</p><div style="border-top:2px solid #06c;height:20px;position:relative"></div>', '影で描いた下線': box('<i id="v" style="position:absolute;left:0;top:12px;width:160px;height:2px;box-shadow:0 2px 0 0 #d00"></i>', '選んだ見出しの文字の列', 'font-size:14px;line-height:1;margin-top:20px'),
-      '字の端に触れる箱の外の線': box('<a id="v" href="#x" style="position:absolute;left:0;top:0;width:157px;height:40px;outline:3px solid #333"></a>'), '縦書きの、となりが大きな字の列': '<div style="display:flex;margin-left:20px"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;font-size:200px;line-height:1.4;height:220px;margin-left:-41px">大</p></div>', '足の長い字の、足だけを横切る下線': rule(1, 40, 'gypq gypq'), '足の無い字の、下の端に触れる線': rule(-3, 40, 'HEADING'),
+      ...Object.fromEntries(EDGES.map(gap => [`字の端に触れる箱の外の線（字の間 ${gap}）`, atEnd(3, gap)])), '縦書きの、となりが大きな字の列': '<div style="display:flex;margin-left:20px"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;font-size:200px;line-height:1.4;height:220px;margin-left:-41px">大</p></div>', '足の長い字の、足だけを横切る下線': rule(1, 40, 'gypq gypq'), '足の無い字の、下の端に触れる線': rule(-3, 40, 'HEADING'),
       '縦書きの傍線': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;line-height:1;white-space:nowrap">縦に書いた長い文字の列</p><i id="v" style="position:absolute;left:14px;top:0;width:2px;height:180px;background:#d00"></i></div>`,
       // 位置を計算できない疑似要素（流れに並べて、少し上げた下線）
       ...Object.fromEntries([[14, 2], [28, 4]].map(([size, h]) => [`流れに並べた下線（${size}px）`, `<style>#v{font-size:${size}px;line-height:1;display:inline-block;margin:20px}#v::after{content:"";display:block;position:relative;top:-${h}px;height:${h}px;background:#06c}</style><div id="v"><span id="t">Settings page</span></div>`])),
@@ -849,7 +895,7 @@ test('束に分けた合計が予定の全件と合い、欠けたら確かめ�
       assert.deepEqual(names('plan'), names('done'));
 
       rmSync(log);
-      const lost = await check({...common, settleMs: 700, jobs: 2, browsers: ['chromium'], pages: of('/a', '/move', '/c')});
+      const lost = await check({...common, settleMs: 2500, jobs: 2, browsers: ['chromium'], pages: of('/a', '/move', '/c')});
       assert.deepEqual([lost.plan.total, lost.plan.measured, lost.plan.left.length], [6, 4, 2], JSON.stringify(lost.results));
       assert.ok(lost.plan.left.every(id => id.includes('/move')));
       assert.ok(lost.results.some(r => r.status === 'unverified' && r.left?.length === 2 && r.why.includes('6 件のうち 2 件')));
