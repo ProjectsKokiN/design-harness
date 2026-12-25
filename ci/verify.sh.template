@@ -9,6 +9,8 @@
 # 使い方:
 #   bash design/verify.sh            全部
 #   bash design/verify.sh quick      禁止パターンだけ（保存時の hook と同じ検査を全量で）
+#   bash design/verify.sh release <成果物>  **公開する成果物に要る段だけ**を回し、公開の判定の控えを残す（#194）。
+#                                    成果物と段は design/release-targets.json に書く（tools/release_check.py の冒頭）
 #   bash design/verify.sh preflight  **段を回さずに、準備が揃っているかだけ見る**（#225）。
 #                                    依存・原本・submodule のうち足りない物を全部並べて、
 #                                    揃っていれば 0、足りなければ 2 で終わる
@@ -357,6 +359,13 @@ step() {  # step <名前> <コマンド...>
     echo
     return 0
   fi
+  # **`release` のときは、ほかの成果物の段を回しません**（#194）。黙って抜かず、名前を出します
+  if [ -n "${RELEASE_SKIP:-}" ] && grep -Fxq -- "$_name" "$RELEASE_SKIP"; then
+    echo "回していません（公開する成果物「${RELEASE_TARGET}」の段ではありません）"
+    echo
+    _STAGE_OPTS=()
+    return 0
+  fi
   set +e; run_stage "$_name" "$@"; _rc=$?; set -e
   printf '%s\t%s\n' "$_name" "$_rc" >> "$GATE_LIST"
   # **「これから直す段」は分けて出します**（design-harness #139・2026-09-24）。
@@ -490,7 +499,7 @@ settle_results() {  # settle_results [quick など、途中の出口の名前]
   rm -f "$_sr_list"
 }
 
-finish() {  # finish [quick | preflight]
+finish() {  # finish [quick | preflight | release]
   # **準備だけ見る入口**（#225）。段は回していないので、結果のまとめも関門の判定もしません。
   # ハーネスの中身の段（上の素の shell）が落ちていれば、準備が揃っていても 2 にします
   if [ "${1:-}" = "preflight" ]; then
@@ -509,6 +518,14 @@ finish() {  # finish [quick | preflight]
   echo
   expected_summary
   check_target
+  # **公開の判定**（#194）。「まだ測れない」の宣言や予告では通しません。控えは .git の中に残り、deploy_check.py が読みます
+  if [ "${1:-}" = "release" ]; then
+    echo "=== 公開の判定（${RELEASE_TARGET}）==="
+    _rl_rc=0
+    "$PY" "$HARNESS/tools/release_check.py" record --target "$RELEASE_TARGET" --start "$RELEASE_START" \
+      --results "$HARNESS_RESULT_FILE" --failed "$FAILED_LIST" --before "$RELEASE_BEFORE" || _rl_rc=$?
+    exit "$_rl_rc"
+  fi
   if [ "$FAILED" -ne 0 ]; then
     echo "検証に失敗しました。上の NG を直してから再実行してください。"
     [ -z "$TARGET_MOVED" ] || echo "$TARGET_MOVED"
@@ -625,6 +642,26 @@ if [ ! -f "$HARNESS/engine/design_check.py" ]; then
 fi
 
 TARGET="${1:-all}"
+# --- 公開する成果物を1つ選ぶ入口（#194・2026-12-25）--------------------------
+# 前の控えを消し、変更の無い作業ツリーかを確かめ、この成果物の段ではない物を書き出します。
+# どの成果物にも書いていない段は共通の段なので、必ず回ります
+RELEASE_SKIP=""
+if [ "$TARGET" = "release" ]; then
+  RELEASE_TARGET="${2:-}"
+  RELEASE_BEFORE="$FAILED"      # 段より前の確かめ（ハーネスの中身）が落ちていれば、控えに残す
+  RELEASE_START="$HARNESS_RUN_DIR/.harness/release_start"
+  RELEASE_SKIP="$HARNESS_RUN_DIR/.harness/release_skip"
+  if [ ! -f "$HARNESS/tools/release_check.py" ]; then
+    echo "公開の判定をする道具（$HARNESS/tools/release_check.py）がありません。submodule が古いままです。**確かめていません。**" >&2
+    exit 2
+  fi
+  echo "=== 公開する成果物 ==="
+  _rl_rc=0
+  "$PY" "$HARNESS/tools/release_check.py" plan --target "$RELEASE_TARGET" \
+    --start "$RELEASE_START" --skip-file "$RELEASE_SKIP" || _rl_rc=$?
+  [ "$_rl_rc" -eq 0 ] || exit "$_rl_rc"
+  echo
+fi
 
 # --- 必須段（減らさない）----------------------------------------------------
 step "禁止パターン（全量・条件1）"   "$PY" design/design_check.py --all
@@ -1020,6 +1057,9 @@ step "テスト"          {{flutter test / npm test / xcodebuild test -scheme <�
 # **準備だけ見る入口はここで終わります**（段を回していないので、下の照合の要約は出しません）
 if [ "$TARGET" = "preflight" ]; then
   finish preflight
+fi
+if [ "$TARGET" = "release" ]; then
+  finish release
 fi
 # **呼ばれなかった段を先に数えます。**下の要約が、呼ばれなかった条件の段を「確かめられなかった」と言えるように
 settle_results

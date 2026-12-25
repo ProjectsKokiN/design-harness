@@ -145,7 +145,7 @@ PREV_STAGE = "個人の情報（公開に切り替える前に直すもの）"  
 PIN_STAGE = "ハーネスの中身（記録されたピンと同じか）"
 
 
-def build(base: Path, git: str):
+def build(base: Path, git: str, more=()):
     """作り物のハーネス（submodule）と案件を作り、案件の場所を返す。"""
     src = TEMPLATE.read_text(encoding="utf-8")
     tools = sorted(set(re.findall(r"\$HARNESS/tools/([A-Za-z0-9_]+)\.py", src)))
@@ -158,7 +158,7 @@ def build(base: Path, git: str):
     # 段の判定そのものを試せなくなる
     # 段の結果をまとめる道具も本物（#240）。作り物にすると、未実施が関門に届くかを試せない
     for real in ("stage_run.py", "stage_result.py", "stage_env.py", "_utf8.py",
-                 "audit_target.py", "verify_copy.py", "_snapshot.py", "_gitenv.py"):
+                 "audit_target.py", "verify_copy.py", "_snapshot.py", "_gitenv.py", *more):
         shutil.copy(HERE.parent / "tools" / real, up / "tools" / real)
     (up / "engine" / "design_check.py").write_text(STUB, encoding="utf-8")
 

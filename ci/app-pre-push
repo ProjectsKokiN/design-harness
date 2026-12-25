@@ -83,7 +83,29 @@ if [ -n "$DIRTY" ]; then
   exit 1
 fi
 
-if [ -x design/verify.sh ] || [ -f design/verify.sh ]; then
+# **公開の対象の設定がある案件**（#194・2026-12-25）は、押す先から成果物を決め、その成果物に要る段だけで判定します。
+# 配信していない旧版の不合格で、いまの版の公開を止めないためです。CI と同じ設定（design/release-targets.json）を読みます。
+# 公開の先でない push は、今までどおり全部を検査します
+RELEASES=""
+if [ -f design/release-targets.json ]; then
+  if [ ! -f design/harness/tools/release_check.py ]; then
+    echo "design/release-targets.json がありますが、release_check.py がありません（submodule が古いか未取得）。検査せずに push はしません。" >&2
+    exit 1
+  fi
+  RELEASES=$(printf '%s\n' "$REFS" | python3 design/harness/tools/release_check.py push) || exit 1
+fi
+
+if [ -n "$RELEASES" ]; then
+  # 検査の終わり方では決めません。控えと本人の承認を、deploy_check.py が合わせて判定します
+  # （控えは上の push が消しているので、検査が途中で止まれば「回していない」になります）
+  for _t in $(printf '%s\n' "$RELEASES" | cut -f1 | sort -u); do
+    echo "公開する成果物: $_t"
+    bash design/verify.sh release "$_t" || true
+  done
+  printf '%s\n' "$RELEASES" | { while IFS='	' read -r _t _e _o; do
+    python3 design/harness/tools/deploy_check.py --root . --target "$_t" --env "$_e" --operation "$_o" </dev/null || exit 1
+  done; } || exit 1
+elif [ -x design/verify.sh ] || [ -f design/verify.sh ]; then
   sh design/verify.sh || exit 1
 else
   echo "design/verify.sh がありません。検査せずに push はしません。" >&2

@@ -449,6 +449,44 @@ python3 design/harness/tools/deploy_check.py --root .
 
 未コミット・未追跡・確認不能であれば公開を止めます。自動でadd・commit・pushはしません。ビルドが追跡ファイルを書き換える案件は、送信の直前にも確認します。Gitで無視されるビルド出力の正しさは、ビルドと生成物照合が担当します。
 
+## 10.5 公開する成果物を選ぶ（#194・#211）
+
+同じリポジトリに、配信していない旧版などがある案件だけが使います。`design/release-targets.json` が無ければ、何も変わりません。書き方の全体と限界は `tools/release_check.py` の冒頭にあります。
+
+### 成果物と段
+
+1. `design/release-targets.json` に、成果物（`targets`）と、材料（`inputs`）、**その成果物だけに要る段**（`stages`）を書きます。**どの成果物にも書いていない段は、全部の成果物に要ります。**新しい段を書き忘れても、黙って外れません
+2. `bash design/verify.sh release app` で、app に要る段だけを回します。変更の無い作業ツリーで回します。回さなかった段は、名前と持ち主が毎回出ます
+3. 公開の入口の先頭を、次の1行にします。`--target` を書かないと止まります
+
+```sh
+python3 design/harness/tools/deploy_check.py --root . --target app --env production --operation 公開
+```
+
+- push がきっかけで公開される案件は、操作に `"ref": "refs/heads/main"` と書きます。`ci/app-pre-push` が、押す先から成果物を決めます。公開の先でない push は、今までどおり全部を検査します
+- CI でも同じ設定を使います。`bash design/verify.sh release app` のあと、組み立てる前に次を回します。**CI には会話の記録が無いので、承認は見ません**。承認は push の前（この機体）で見ます
+
+```sh
+python3 design/harness/tools/release_check.py judge --target app --expected-commit "$GITHUB_SHA"
+```
+
+- `design/stages.json` の「まだ測れない」と、失敗の予告は、公開の判定では効きません。確かめていない段が残っていれば止まります
+- 自分で書いた `verify.sh` の案件は、段を `stage_run.py` で回して控えを残し、始めに `release_check.py plan`、終わりに `release_check.py record` を呼びます（雛形の `release` の所が見本です）。`step "名前"` の形で段を読めなければ、必須の段の名前を `allStages` に全部並べます
+
+### 本人の承認
+
+承認は、**成果物・出し先・操作・版が全部同じとき**だけ効きます。どれかが違えば、その操作だけが止まります。
+
+1. `release_check.py ask --target app --env production --operation 公開` を回します。技術の残り（聞かずに直す物）と、本人に聞く文が分かれて出ます
+2. 出た文を**そのまま**見せます。もう承認済みか、答えが届いていれば、そう出るので聞き直しません
+3. 答えが来たら、同じ引数で `approve` を回します。言葉は、会話の記録から取り出します。`design/release-approvals.json` だけを commit します（版が変わったとは数えません）
+
+確かめられない段を、代わりの照合で進めたいときは、1 と 3 に `--instead '段の名前=代わりの照合の根拠=2027-01-31'` を足します。**補えるのは、未実施か中断の段だけです。**違反は補えません。補っても合格とは出ません。
+
+毎回は聞かないと決まっている操作は、`approval` に `"ask"` ではなく、その決定を引用します（書き方は 8.9 と同じ）。
+
+**AI が承認の記録を書いただけでは通りません**が、会話の記録や検査の控えはこの機体のファイルなので、作り替えまでは防げません。公開を AI だけで進められない形にしたいときは、GitHub の Environments の承認を使います。
+
 ## 11. 完了を報告する
 
 検証できた範囲、未解析件数、未検証範囲、実行した試験と失敗、案件への取り込み状況を報告します。共有側の固定具が通っただけで、案件の本番・Figma実データ・iOS実機まで確認済みと報告しません。
