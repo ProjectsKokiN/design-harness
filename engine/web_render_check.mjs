@@ -842,25 +842,109 @@ export const INIT = () => {
       S.hittable(false);
     }
   };
-  const state = new WeakMap();
+  // 一度見えてから消えて、また見えた物（flash）。画面の書き換えごとに濃さを控える。
+  // **遅い機械では、書き換えの間が 100ms 以上空き、その間に消えて戻ると控えに残らない**（GitHub の Mac で、約30ms の消えを見逃した）。
+  // CSS と Web Animations の動きは、間の濃さをキーフレームから計算して埋める。計算できない物（タイマーの書き換えなど）は、
+  // 消えたとも消えなかったとも言わず、確かめられなかったとする（S.unsure）
+  const state = new WeakMap(), STEP = 16, SLOW = 20;         // STEP: 画面の書き換え1回ぶん。これより短い消えは、速い機械でも出るとは限らない
+  let last = performance.now();
+  const moving = new Map(), known = new WeakMap();
+  S.unsure = new Set();
+  const watched = () => [...document.querySelectorAll('img, svg, [data-render-watch]')].slice(0, 400).filter(el => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom >= 0 && r.top <= innerHeight;
+  });
+  const shade = el => opacity(el) * (getComputedStyle(el).visibility === 'hidden' ? 0 : 1);
+  const feel = (el, o) => {
+    const s = state.get(el) || {seen: false, dipped: false};
+    if (o > 0.5) { if (s.dipped) S.flashes.push(desc(el)); s.seen = true; s.dipped = false; }
+    else if (o < 0.05 && s.seen) s.dipped = true;
+    state.set(el, s);
+  };
+  const lerp = (a, b, x) => a + (b - a) * x;
+  const FADES = {
+    opacity: [parseFloat, lerp],
+    visibility: [v => v === 'visible' ? 1 : 0, (a, b, x) => x <= 0 ? a : x >= 1 ? b : Math.max(a, b)],       // 途中は、片方が見えていれば見える
+    filter: [v => { const f = /opacity\(([\d.]+)(%?)\)/.exec(v); return f ? parseFloat(f[1]) / (f[2] ? 100 : 1) : 1; }, lerp],
+  };
+  // 動きの、時刻 ms のときの濃さ {性質: 値}。ページの動きには触らず、対象の無い写しに計算させる
+  const clock = timing => { const a = new Animation(new KeyframeEffect(null, null, timing)); return ms => { a.currentTime = ms; return a.effect.getComputedTiming().progress; }; };
+  const track = effect => {
+    const frames = effect.getKeyframes(), at = clock(effect.getTiming()), props = [];
+    for (const [name, [read, mix]] of Object.entries(FADES)) {
+      const keys = frames.filter(k => k[name] !== undefined).map(k => ({at: k.computedOffset, v: read(String(k[name])), ease: clock({duration: 1000, easing: k.easing, fill: 'both'})}));
+      if (!keys.length) continue;
+      const plain = {v: 1, ease: x => x / 1000};
+      if (keys[0].at > 0) keys.unshift({at: 0, ...plain});
+      if (keys.at(-1).at < 1) keys.push({at: 1, ...plain});
+      props.push([name, p => {
+        const n = Math.max(1, keys.findIndex((k, i) => i && p <= k.at)), [from, to] = [keys[n - 1], keys[n]], wide = to.at - from.at;
+        return wide > 0 ? mix(from.v, to.v, from.ease(Math.min(1, Math.max(0, (p - from.at) / wide)) * 1000)) : to.v;
+      }]);
+    }
+    return props.length ? ms => { const p = at(ms); return p === null ? null : props.map(([name, f]) => [name, f(p)]); } : null;   // null: 始まる前・終わった後で、動きの値が当たっていない
+  };
+  // いま動いている物と、その時刻を控える。控えた後に終わって消える動きも、これで計算できる。
+  // 相手も控える（WebKit は、終わった動きの相手を消す）。fresh なら、まだ控えていない物だけを足す（時刻を後ろへ進めると、間の動きを飛ばす）
+  const hold = fresh => {
+    for (const a of document.getAnimations()) {
+      const target = a.effect?.target, was = known.get(a);
+      if (!target || a.effect.pseudoElement || typeof a.startTime !== 'number' && typeof a.currentTime !== 'number' || a.playState === 'paused' || a.playState === 'idle') continue;
+      if (was && (fresh || a.playState !== 'running')) continue;
+      // 終わった動きの currentTime は終わりで止まるので、始まった時刻から数える
+      const ms = typeof a.startTime === 'number' && typeof a.timeline?.currentTime === 'number' ? (a.timeline.currentTime - a.startTime) * a.playbackRate : a.currentTime;
+      const m = {ms, since: performance.now(), rate: a.playbackRate, target, name: a.animationName, at: was ? was.at : track(a.effect)};
+      known.set(a, m); moving.set(a, m);
+    }
+  };
+  const fill = (els, now) => {
+    const runs = [...moving.values()].filter(m => m.at);
+    for (const el of els) {
+      const mine = runs.filter(m => m.target.contains(el));
+      if (!mine.length) continue;
+      const own = new Map();
+      for (const {target} of mine) { const cs = getComputedStyle(target); own.set(target, Object.fromEntries(Object.entries(FADES).map(([name, [read]]) => [name, read(cs[name])]))); }
+      const all = map => [...map.values()].reduce((x, v) => x * v.opacity * v.visibility * v.filter, 1), still = all(own);
+      const base = still > 0.001 ? shade(el) / still : 1;         // 動いていない祖先の濃さ。いま動きのせいで 0 なら割れないので、1 とみなす
+      for (let t = last + STEP; t < now; t += STEP) {
+        const then = new Map([...own].map(([k, v]) => [k, {...v}]));
+        for (const m of mine) for (const [name, v] of m.at(m.ms + (t - m.since) * m.rate) ?? []) then.get(m.target)[name] = v;
+        feel(el, all(then) * base);
+      }
+    }
+  };
+  // いまの濃さを控える。画面の書き換えごとと、**結果を読む直前**に呼ぶ（次の書き換えを待つ間に動きが終わっていると、控えに残らない）
+  S.sample = () => {
+    const els = watched(), now = performance.now();
+    hold(true);                                                 // 前の控えのあとに始まった動きも、始まりから計算する
+    if (now - last > SLOW) fill(els, now);
+    for (const el of els) feel(el, shade(el));
+    last = now;
+    for (const a of [...moving.keys()]) if (a.playState !== 'running') moving.delete(a);
+    hold(false);
+  };
+  const after = new MessageChannel();
+  after.port1.onmessage = () => { if (S.sampling) hold(true); };       // ほかの書き換えの処理が始めた動きも、進む前に控える
   const tick = () => {
     if (!S.sampling) return;
     S.frames++;
-    const els = document.querySelectorAll('img, svg, [data-render-watch]');
-    let i = 0;
-    for (const el of els) {
-      if (++i > 400) break;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || r.bottom < 0 || r.top > innerHeight) continue;
-      const o = opacity(el) * (getComputedStyle(el).visibility === 'hidden' ? 0 : 1);
-      const s = state.get(el) || {seen: false, dipped: false};
-      if (o > 0.5) { if (s.dipped) S.flashes.push(desc(el)); s.seen = true; s.dipped = false; }
-      else if (o < 0.05 && s.seen) s.dipped = true;
-      state.set(el, s);
-    }
+    S.sample();
+    after.port2.postMessage(0);
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
+  // 書き換えの間に、タイマーなどで消して戻した物。速い機械なら画面に出るが、この機械で出たかは分からない
+  const gone = new WeakMap();
+  new MutationObserver(() => {
+    const now = performance.now();
+    if (!S.sampling || now - last <= SLOW) return;
+    hold(true);
+    for (const el of watched()) {
+      const o = shade(el), from = gone.get(el), s = state.get(el);
+      if (o < 0.05 && s?.seen && !s.dipped) { if (from?.last !== last) gone.set(el, {now, last}); }
+      else if (o > 0.5 && from) { if (from.last === last && now - from.now >= STEP) S.unsure.add(desc(el)); gone.delete(el); }
+    }
+  }).observe(document, {subtree: true, childList: true, attributes: true});
 };
 
 // 画面の中で集める。allow は {check, selector, by} の配列、ignore は selector の配列（#192）
@@ -974,13 +1058,15 @@ function collect({allow, ignore}) {
     // 自分の枠からはみ出す（自分では切っていない）
     if (cs.display !== 'inline' && cs.overflowX === 'visible' && cs.overflowY === 'visible'
         && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) && el.clientWidth > 0) {
-      // 行の高さが字の高さより低いと、字の上下が行からはみ出る（行の高さ 100% など）。その分だけの縦のはみ出しは数えない
+      // 行の高さが字の高さより低いと、字の上下が行からはみ出る（行の高さ 100% など）。その分だけのはみ出しは数えない。縦書きでは左右に出る
+      const tate = /^(vertical|sideways)/.test(cs.writingMode);
+      const wide = el.scrollWidth - el.clientWidth, tall = el.scrollHeight - el.clientHeight;
       const own = document.createRange();
       const glyph = Math.max(0, ...[...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim())
-        .flatMap(n => { own.selectNodeContents(n); return [...own.getClientRects()].map(q => q.height); }));
+        .flatMap(n => { own.selectNodeContents(n); return [...own.getClientRects()].map(q => tate ? q.width : q.height); }));
       const lineHeight = parseFloat(cs.lineHeight);
-      if (el.scrollWidth <= el.clientWidth + 1 && lineHeight < glyph
-          && el.scrollHeight - el.clientHeight <= Math.ceil((glyph - lineHeight) / 2) + 1) S.pass('行の高さによる縦のはみ出し', el);
+      if ((tate ? tall : wide) <= 1 && lineHeight < glyph
+          && (tate ? wide : tall) <= Math.ceil((glyph - lineHeight) / 2) + 1) S.pass('行の高さによる縦のはみ出し', el);
       else push('spill', el, `中身 ${el.scrollWidth}×${el.scrollHeight} / 枠 ${el.clientWidth}×${el.clientHeight}`);
     }
     const ancestors = [];
@@ -1102,9 +1188,11 @@ function collect({allow, ignore}) {
   const named = (sel, d) => [...document.querySelectorAll(sel)].some(el => desc(el) === d);
   const allowedName = (check, d) => ignore.some(sel => named(sel, d))
     || allow.map((a, i) => a.check === check && named(a.selector, d) && hit(i, d)).some(Boolean);
+  S.sample();
   for (const c of S.cancels) if (!allowedName('cancel', c.target)) out.push({check: 'cancel', target: c.target, detail: `${c.type} ${c.name}`});
   for (const t of new Set(S.flashes)) if (!allowedName('flash', t)) out.push({check: 'flash', target: t, detail: '一度見えてから消えた'});
-  S.cancels = []; S.flashes = [];
+  S.lost = [...new Set([...(S.lost ?? []), ...[...S.unsure].filter(t => !allowedName('flash', t))])];
+  S.cancels = []; S.flashes = []; S.unsure.clear();
   return out;
 }
 
@@ -1277,6 +1365,8 @@ export async function check(config, base = '.') {
       }
       for (const [sel, n] of Object.entries(await page.evaluate(l => Object.fromEntries(l.map(s => [s, document.querySelectorAll(s).length])), ignore))) skipped.set(sel, Math.max(skipped.get(sel) ?? 0, n));
       for (const f of findings) results.push({...where, status: 'failed', ...f});
+      const lost = (await page.evaluate(() => window.__hr.lost ?? [])).filter(t => !findings.some(f => f.check === 'flash' && f.target === t));
+      if (lost.length) results.push({...where, status: 'unverified', why: `一瞬消えたかを確かめられません: ${lost.join('、')}（画面の書き換えが遅く、消えて戻るまでの間が画面に出たか分かりません。並べる数 jobs を減らすか、速い機械で測り直してください）`});
       const saw = await page.evaluate(() => {
         const S = window.__hr, rest = [...S.known].filter(el => !S.looked.has(el));
         return {drew: S.drew, texts: {seen: S.looked.size, notSeen: rest.length, names: [...new Set(rest.map(S.desc))]}};

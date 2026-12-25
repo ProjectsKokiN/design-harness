@@ -131,6 +131,9 @@ sys.argv[0] = str(Path(__file__).with_name("stage_result_real.py"))
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
 
+#: 止まる段（60秒眠る）を打ち切る秒数。ほかの段にも同じ上限がかかるので、遅い機械で python の起動に数秒かかっても足りる長さにする
+STOP = "10"
+
 #: 本物の stage_check.py に見せる、身代わりの stage_check.py（自己検査を持つだけ）
 CHECK_STANDIN = '''import sys
 def self_test():
@@ -511,7 +514,7 @@ def main(argv=None):
 
         # 11) **止まった段は時間切れで「確かめられなかった」にして、検査全体を落とす**（#174）
         rc, out = run(prj, home, target="quick", stub="config_schema_check=sleep",
-                      extra={"HARNESS_STAGE_TIMEOUT": "2"})
+                      extra={"HARNESS_STAGE_TIMEOUT": STOP})
         ck(rc == 1 and "時間切れ" in out and "NG（確かめられなかった）" in out,
            f"止まった段を時間切れにしない（rc={rc}）", out)
 
@@ -589,7 +592,7 @@ def main(argv=None):
 
         # 17) 時間切れ: 中断（aborted）。未実施とも違反とも分ける
         rc, out = run(prj, home, target="quick", stub="config_schema_check=sleep",
-                      extra=dict(keep, HARNESS_STAGE_TIMEOUT="2"))
+                      extra=dict(keep, HARNESS_STAGE_TIMEOUT=STOP))
         r = results(res)
         ck(rc == 1 and r[QUICK_STAGE]["status"] == "aborted" and r[QUICK_STAGE]["reason"] == "timeout",
            f"時間切れを aborted（timeout）と控えない（rc={rc}）", out)
@@ -1151,6 +1154,9 @@ def main(argv=None):
             ck(rc == 1 and "台帳の段が有効になっていません" in out, f"台帳があるのに段が無効（{name}）でも落ちない（rc={rc}）", out)
             for p, was in keep.items():
                 p.unlink() if was is None else p.write_bytes(was)
+        piped = [n for n, x in enumerate(TEMPLATE.read_text(encoding="utf-8").splitlines(), 1)
+                 if not x.lstrip().startswith("#") and re.search(r"(?<!\|)\|(?!\|)[^|]*\bgrep\s+-[A-Za-z]*q", x)]
+        ck(not piped, f"ひな形に、前の命令を落とす `| grep -q` があります（{piped} 行）")
         # 既定のモード・Figma 側の点検も同じ（#235・#227）。使っていなければ「見ていません」、設定があるのに # のままなら落とす
         for title, conf in (("変数の既定のモード", "figma-modes.json"), ("Figma 側の点検", "figma-audit.json")):
             rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
@@ -1163,6 +1169,11 @@ def main(argv=None):
             v.write_text(on, encoding="utf-8")
             rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
             ck(rc == 0 and f"（{title}の段" not in out and f"{title}の段が有効になっていません" not in out, f"{title}の段が有効なのに、見ていないと言った（rc={rc}）", out)
+            # 有効な段の後ろに行がたくさんあっても、見つけられる。`… | grep -q` と書くと、見つけた grep が先に終わって前の命令が落ち、
+            # pipefail で「無い」に化ける（GitHub の Linux で起きた件）。書き込み先のあふれる長さにすると、速さによらず必ず起きる
+            v.write_text(on + "\n" + ": 'あとに続く行'\n" * 20000, encoding="utf-8")
+            rc, out = run(prj, home, stub="machine_scope=through;figma_freshness=args0", extra=dict(tmp_env, FIGMA_TOKEN="", STUB_OUT=str(said)))
+            ck(rc == 0 and f"{title}の段が有効になっていません" not in out, f"長いひな形で、有効な{title}の段を見落とした（rc={rc}）", out)
             v.write_text(plain, encoding="utf-8")
             (prj / "design" / conf).unlink()
         (prj / "design" / "screen-ledger.json").write_text("{}", encoding="utf-8")
