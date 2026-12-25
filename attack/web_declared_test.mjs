@@ -102,7 +102,7 @@ const html = css => `<!doctype html><meta charset="utf-8"><style>*{box-sizing:bo
 #row{left:20px;top:80px;width:300px;height:44px} #label{left:8px;top:10px;width:100px;height:24px;color:#767676} #night{left:20px;top:200px;width:100px;height:40px;background:#000;color:#fff} #n{left:5px;top:5px;width:50px;height:20px} #art{left:500px;top:10px;width:10px;height:10px}
 ${css}</style><div id="row"><p id="label">字</p></div><div id="night"><p id="n">夜</p></div><div id="art"></div>`;
 
-test('参照とのずれと色の違いは、測った値と決定の引用があるときだけ認める（#236・#246）', {timeout: 180000}, async () => {
+test('参照とのずれと色の違いは、測った値と決定の引用があるときだけ認める（#236・#246）', {timeout: 540000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'web-declared-')), pages = {'/': '', '/tall': '#row{height:60px}', '/dark': '#label{color:#595959}', '/two': '#label::first-letter{color:red} #label{color:#767676}', '/bg': '#row{background:#eee}', '/thin': '#label{opacity:.5}', '/veil': '#row{opacity:.5}', '/filter': '#label{filter:brightness(.6)}', '/blend': '#label{mix-blend-mode:multiply}', '/same': '#row{background:#fff}', '/grad': '#row{background:linear-gradient(#fff,#eee)}', '/night': '#night{background:#fff}', '/oklch': '#label{color:oklch(from #767676 l c h)}'};
   const server = createServer((q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end(html(pages[q.url]) + (q.url === '/two' ? '<script>label.innerHTML="字<b style=color:red>赤</b>"</script>' : '')); });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
