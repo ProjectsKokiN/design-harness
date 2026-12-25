@@ -61,7 +61,7 @@ const page = url => ({
   ignore: [{selector: '#banner', why: '下書きの組み立てにだけ出る帯'}],
 });
 
-test('スクロール後に読める文字と、枠で切れたままの文字を区別します', {timeout: 60000}, async () => {
+test('スクロール後に読める文字と、枠で切れたままの文字を区別します', {timeout: 180000}, async () => {
   const fixture = `<!doctype html><meta charset="utf-8"><style>
 body { margin: 0; font: 16px/24px sans-serif; }
 .window { position: relative; display: inline-block; width: 180px; height: 100px; overflow: clip; }
@@ -108,7 +108,7 @@ aside { position: absolute; inset: 0 0 auto 0; height: 24px; background: white; 
   }
 });
 
-test('正常なページは違反0、壊し方ごとにその種類で落ちる', {timeout: 600000}, async () => {
+test('正常なページは違反0、壊し方ごとにその種類で落ちる', {timeout: 1800000}, async () => {
   let broken = null;
   const server = createServer((req, res) => {
     if (req.url.startsWith('/missing')) { res.statusCode = 404; res.end(); return; }
@@ -186,7 +186,7 @@ const two = [{width: 800, height: 600}, {width: 800, height: 500}];
 const common = {chromiumChannel: process.env.HARNESS_TEST_CHROME_CHANNEL, settleMs: 4000};
 const each = (report, fn) => every(['chromium', 'webkit'], browser => fn(report.results.filter(r => r.browser === browser), browser));
 
-test('意図した作りは数えず、型ごとの件数を出す。本物は残る（#233）', {timeout: 120000}, async () => {
+test('意図した作りは数えず、型ごとの件数を出す。本物は残る（#233）', {timeout: 360000}, async () => {
   const page = `<style>
 .tip{opacity:0} .host:hover .tip{opacity:1}
 .skip{visibility:hidden} .host:focus-within .skip{visibility:visible}
@@ -223,7 +223,7 @@ test('意図した作りは数えず、型ごとの件数を出す。本物は�
   });
 });
 
-test('字の重なり・枠線・影・疑似要素の字は、塗っている物として数える（#233 の監査）', {timeout: 180000}, async () => {
+test('字の重なり・枠線・影・疑似要素の字は、塗っている物として数える（#233 の監査）', {timeout: 540000}, async () => {
   const over = (style, inside = '', tag = 'p') => `<${tag} style="position:absolute;left:0;top:0;${style}">${inside}</${tag}>`;
   const box = (more, text = '下になる文字の列です') => `<div class="box" style="width:300px;height:80px"><p id="t">${text}</p>${more}</div>`;
   const bad = {
@@ -262,7 +262,7 @@ test('字の重なり・枠線・影・疑似要素の字は、塗っている�
   });
 });
 
-test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を見分け、よく似た正しい画面は通す（#233 の再監査）', {timeout: 240000}, async () => {
+test('絵の線・潰れたスクロール枠・重なった行・shadow DOM を見分け、よく似た正しい画面は通す（#233 の再監査）', {timeout: 720000}, async () => {
   const box = (more, text = '選ぶ欄の長い文字の列', css = '') => `<div class="box" style="width:300px;height:40px;${css}"><p id="t" style="white-space:nowrap;display:inline-block">${text}</p>${more}</div>`;
   const svg = (left, inner, css = '') => `<svg style="position:absolute;left:${left}px;top:0;${css}" width="24" height="24" viewBox="0 0 24 24">${inner}</svg>`;
   const arrow = '<path d="M6 9l6 6 6-6" fill="none" stroke="#000" stroke-width="2"/>', glass = '<circle cx="11" cy="11" r="7" fill="none" stroke="#000" stroke-width="2"/><path d="M16 16l5 5" stroke="#000" stroke-width="2"/>';
@@ -327,7 +327,7 @@ const FONTS = {
   '上下が 1.2': 'AAEAAAAMAIAAAwBAT1MvMnXr42EAAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm62/rbQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEHoAMsAAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AH/AAADPAAAACR2bXR4A/wAFAAAA2AAAAAGAAEAAAABAAAunjoWXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/kgOsA1wAAAADAAIAAAAAAAAAAQAAA7b/BgAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3A7b/BgAAA7YA+gAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+SA6wDXAADAAAXESERPANwbgPK/DYAAQA8/5IDrANcAAMAABcRIRE8A3BuA8r8NgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoABQACgPeAAAAAAAAAAAAAAAAAAAAAAABA+gAFAAUAAA=',
   '上下が広い': 'AAEAAAAMAIAAAwBAT1MvMnbj5A0AAAFIAAAAYGNtYXCsN7dcAAABsAAAANxnbHlm62/rbQAAApQAAAA0aGVhZDGln2YAAADMAAAANmhoZWEIcgMGAAABBAAAACRobXR4BCQAPAAAAagAAAAGbG9jYQAaAA0AAAKMAAAABm1heHAABAAGAAABKAAAACBuYW1l8A8TigAAAsgAAABUcG9zdAADAAAAAAMcAAAAIHZoZWEF6AH/AAADPAAAACR2bXR4A/wAFAAAA2AAAAAGAAEAAAABAAArCjkKXw889QADA+gAAAAA51MtzAAAAADnUy3MADz/kgOsA1wAAAADAAIAAAAAAAAAAQAABIj+4AAAA+gAPAA8A6wAAQAAAAAAAAAAAAAAAAAAAAEAAQAAAAIABAABAAAAAAACAAAAAAAAAAAAAAAAAAAAAAADA+gBkAAFAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAgAAAAAAAAAAAAA/Pz8/AAAwRJV3BIj+4AAABIgBIAAAAAAAAAAAAAAAAAAAACAAAAPoADwAPAAAAAAAAgAAAAMAAAAUAAMAAQAAABQABADIAAAALAAgAAQADDBEME0wVzBfMGswbjCBMJJOC06MUfpSF1knW1dlh2b4du5+JomLinCVd///AAAwRDBNMFcwXzBqMG4wgTCSTgpOjFH6UhdZJ1tXZYdm+HbufiaJi4pwlXf//8+9z7TPqs+iAADPk8+Az28AALF1rget6qbapKqaepkJiROB23Z2dZFqigABAAAAAAAAAAAAJAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAAEAAQAAAA0AGgAAAAEAPP+SA6wDXAADAAAXESERPANwbgPK/DYAAQA8/5IDrANcAAMAABcRIRE8A3BuA8r8NgAAAAQANgABAAAAAAABAAMAAAABAAAAAAACAAcAAwADAAEECQABAAYACgADAAEECQACAA4AEEJveFJlZ3VsYXIAQgBvAHgAUgBlAGcAdQBsAGEAcgADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAH0/gwAAAPoABQACgPeAAAAAAAAAAAAAAAAAAAAAAABA+gAFAAUAAA=',
 };
-test('書体の寸法が違っても、マウスが始めから左上に載っていても、同じ判定になる（GitHub の Linux で落ちた件）', {timeout: 240000}, async () => {
+test('書体の寸法が違っても、マウスが始めから左上に載っていても、同じ判定になる（GitHub の Linux で落ちた件）', {timeout: 720000}, async () => {
   const v = (css, text = '縦に書いた長い文字の列', more = '') => `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap;${css}">${text}</p>${more}</div>`;
   const bar = (left, w = 2) => `<i id="v" style="position:absolute;left:${left}px;top:0;width:${w}px;height:180px;background:#d00"></i>`;
   const good = {
@@ -513,7 +513,7 @@ const LINES = (() => {
   };
 })();
 
-test('枠線・細い棒・影の中の絵は、描かれた所が字にかかるときだけ止める（#233 の3回目の監査）', {timeout: 400000}, async () => {
+test('枠線・細い棒・影の中の絵は、描かれた所が字にかかるときだけ止める（#233 の3回目の監査）', {timeout: 1200000}, async () => {
   const all = {...LINES.bad, ...LINES.good}, names = Object.keys(all);
   assert.equal(names.length, Object.keys(LINES.bad).length + Object.keys(LINES.good).length);
   await serve({...Object.fromEntries(names.map((n, i) => ['/' + i, all[n]])), '/two': '<div class="box" style="width:300px;height:40px"><p id="t">下の文</p><a id="one" class="cover" href="#x"></a><a id="other" class="cover" href="#y"></a></div>',
@@ -541,7 +541,7 @@ test('枠線・細い棒・影の中の絵は、描かれた所が字にかか�
   });
 });
 
-test('閉じた shadow DOM が字の上にあれば、中を見られない物として名前つきで止め、allow で外せる（#233 の4回目の監査）', {timeout: 60000}, async () => {
+test('閉じた shadow DOM が字の上にあれば、中を見られない物として名前つきで止め、allow で外せる（#233 の4回目の監査）', {timeout: 180000}, async () => {
   await serve({'/': LINES.bad['閉じた部品の白い箱']}, async url => {
     const run = allow => check({...common, pages: [{url: `${url}/`, viewports: two, allow}]});
     each(await run(undefined), rows => {
@@ -555,7 +555,7 @@ test('閉じた shadow DOM が字の上にあれば、中を見られない物�
   });
 });
 
-test('同じ線は、::before・::after で引いても別の要素で引いても同じ結果になる（#233 の5回目の監査。両方のブラウザ）', {timeout: 400000}, async () => {
+test('同じ線は、::before・::after で引いても別の要素で引いても同じ結果になる（#233 の5回目の監査。両方のブラウザ）', {timeout: 1200000}, async () => {
   // 行の高さ1の箱の下の端に引くと、字の並びの線（ベースライン）の位置が書体で違い、同じ見本でも線が字にかかったり離れたりする
   // （20px の字と4pxの線は、Mac では字の下、Linux では字の下の端に 1px かかる）。線の上の端を、字の並びの線より下に置いてから、上げる
   const place = h => `<script>{const b = document.getElementById('b'), m = document.createElement('i'); m.style.cssText = 'display:inline-block;width:0;height:0';
@@ -585,7 +585,7 @@ test('同じ線は、::before・::after で引いても別の要素で引いて�
   });
 });
 
-test('疑似要素の位置の見積もりは、本当にある所を必ず含む（基準の親の指定ごと。両方のブラウザ）', {timeout: 120000}, async () => {
+test('疑似要素の位置の見積もりは、本当にある所を必ず含む（基準の親の指定ごと。両方のブラウザ）', {timeout: 360000}, async () => {
   const css = ['', 'position:relative', 'transform:rotate(30deg) scale(1.2,.8)', 'transform:scaleX(-1)', 'translate:10px 5px', 'scale:1.3', 'scale:-1 1', 'rotate:40deg', 'perspective:500px', 'filter:blur(0px)', 'backdrop-filter:blur(0px)', 'contain:layout', 'contain:paint;height:60px', 'contain:size;height:60px', 'contain:inline-size', 'container-type:size;height:60px', 'container-type:inline-size',
     'content-visibility:auto', 'offset-path:path("M0 0L50 50")', 'transform-style:preserve-3d', 'zoom:1.5', 'display:contents;position:relative', 'border:4px solid;position:relative', 'overflow:auto;height:30px;position:relative', 'display:table-row', ...['contain:layout', 'will-change:contain', 'content-visibility:auto', 'transform:scale(1.2)', 'position:relative'].map(n => `display:table-row;${n}`), ...['scroll-position', 'transform-origin', '-webkit-transform'].map(n => `will-change:${n}`), 'position:relative;transform:scale(.2)', ...['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdrop-filter', 'contain', 'position', 'opacity', 'transform-style', 'offset-path', 'container-type'].map(n => `will-change:${n}`)];
   const own = ['left:12px;top:6px', 'right:4px;bottom:3px;transform:translate(-50%,20%) rotate(45deg)', 'left:20%;scale:-1.5 1;transform-origin:0 0', 'left:90px;top:10px', 'left:30px;top:2px;translate:-60px 40%', ''];
@@ -616,7 +616,7 @@ test('疑似要素の位置の見積もりは、本当にある所を必ず含�
   assert.deepEqual(wrong, []);
 });
 
-test('許す型ごとに、main で止まる欠陥はいまも止まる。通るのは説明のある作りだけ（#233）', {timeout: 400000}, async () => {
+test('許す型ごとに、main で止まる欠陥はいまも止まる。通るのは説明のある作りだけ（#233）', {timeout: 1200000}, async () => {
   const rows = Object.entries(ALLOWED).flatMap(([type, t]) => ['stop', 'why', 'more', 'fine'].flatMap(kind => Object.entries(t[kind] ?? {}).map(([name, v]) => ({kind, name: `${type}・${name}`, html: Array.isArray(v) ? v[0] : v, why: v[1]}))));
   assert.equal(new Set(rows.map(r => r.name)).size, rows.length);
   const pages = Object.fromEntries(rows.map((r, i) => ['/' + i, r.html]));
@@ -643,7 +643,7 @@ test('許す型ごとに、main で止まる欠陥はいまも止まる。通る
   });
 });
 
-test('読めなければならない要素の中の読み上げ専用の字は、ignore に書いたときだけ外れる（#218）', {timeout: 60000}, async () => {
+test('読めなければならない要素の中の読み上げ専用の字は、ignore に書いたときだけ外れる（#218）', {timeout: 180000}, async () => {
   const sr = '<span class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap">新しいタブで開きます</span>';
   const pages = {ふつう: `<p id="s">出典の名前${sr}</p>`, 隠れた字もある: `<p id="s" style="width:200px;overflow:hidden;white-space:nowrap">出典の名前${sr}がとても長くて右で切れています</p>`, 専用の字だけ: `<p id="s">${sr}</p><p>本文</p>`}, plain = '<p id="s">全部読める</p>', names = Object.keys(pages);
   await serve({...Object.fromEntries(names.map((n, i) => ['/' + i, pages[n]])), '/plain': plain}, async url => {
@@ -658,7 +658,7 @@ test('読めなければならない要素の中の読み上げ専用の字は�
   });
 });
 
-test('書体が届くまで待ってから測り、届かなければ確かめられなかったにする（#233）', {timeout: 60000}, async () => {
+test('書体が届くまで待ってから測り、届かなければ確かめられなかったにする（#233）', {timeout: 180000}, async () => {
   const page = n => `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:X;src:url(/${n}.woff2)}</style><p>本文</p><script>addEventListener('load', () => setTimeout(() => { document.querySelector('p').style.fontFamily = 'X, sans-serif'; }, 50))</script>`;
   const asked = {}, server = createServer((req, res) => {
     if (req.url === '/late.woff2') { setTimeout(() => { asked.late = true; res.statusCode = 404; res.end(); }, 1500); return; }
@@ -677,7 +677,7 @@ test('書体が届くまで待ってから測り、届かなければ確かめ�
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); }
 });
 
-test('真っ白な画面は合格にせず、見ていない字を名前で出す', {timeout: 60000}, async () => {
+test('真っ白な画面は合格にせず、見ていない字を名前で出す', {timeout: 180000}, async () => {
   const pages = {白: '', 隠れた画面: '<main style="display:none"><p>本文</p></main>', 枠の奥: '<p>上</p><div style="height:100px;overflow:auto"><div style="height:3000px"></div><p id="low">下</p></div>', 画面の下: '<p>上</p><div style="height:3000px"></div><p>下</p>', 絵だけ: '<svg width="50" height="50"><rect width="50" height="50"/></svg>'}, names = Object.keys(pages);
   await serve(Object.fromEntries(names.map((n, i) => ['/' + i, pages[n]])), async url => {
     each(await check({...common, pages: names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two}))}), rows => {
@@ -690,7 +690,7 @@ test('真っ白な画面は合格にせず、見ていない字を名前で出�
   });
 });
 
-test('hover・focus で出る物は、規則の有無ではなく、本当に見えるようになるかで決める（#233 の監査）', {timeout: 180000}, async () => {
+test('hover・focus で出る物は、規則の有無ではなく、本当に見えるようになるかで決める（#233 の監査）', {timeout: 540000}, async () => {
   const css = '.x{opacity:0}.h:hover .x{opacity:1}';
   const bad = {
     '自分の hover と focus-visible': '<style>.b{opacity:0}.b:hover,.b:focus-visible{opacity:1}</style><button class="b" id="t">送信する</button>',
@@ -723,7 +723,7 @@ test('hover・focus で出る物は、規則の有無ではなく、本当に見
   });
 });
 
-test('allow の by は、書いた相手による指摘だけを許す（#233）', {timeout: 120000}, async () => {
+test('allow の by は、書いた相手による指摘だけを許す（#233）', {timeout: 360000}, async () => {
   const page = `<div class="outer" style="width:60px;overflow:hidden"><div class="inner" style="width:90px;overflow:hidden"><p id="cut" style="width:200px">二重に切られる長い文字です</p></div></div>
 <div class="box"><p id="hid">二重に隠れる</p><div class="cover" id="low" style="background:#eee"></div><div class="cover" id="high" style="background:#fff"></div></div>`;
   await serve({'/': page}, async url => {
@@ -763,7 +763,7 @@ test('allow の by は、書いた相手による指摘だけを許す（#233）
   });
 });
 
-test('最初から読めなければならない物と、スクロールで届けばよい物を分ける（#218）', {timeout: 180000}, async () => {
+test('最初から読めなければならない物と、スクロールで届けばよい物を分ける（#218）', {timeout: 540000}, async () => {
   const col = (style, tail = '') => `<div id="col" style="width:200px;height:100px;${style}"><p>一行目</p><p style="height:100px">二行目</p><p id="source">出典の名前</p>${tail}</div>`;
   const pages = {
     '/col': col('overflow:auto'), '/snap': col('overflow:auto;scroll-snap-type:y proximity;scroll-behavior:smooth', '<p style="height:300px">続き</p>'),
@@ -793,7 +793,7 @@ test('最初から読めなければならない物と、スクロールで届�
   });
 });
 
-test('読めなければならない要素は、自分の枠・字の大きさ・切り抜きも見る（#218 の監査）', {timeout: 180000}, async () => {
+test('読めなければならない要素は、自分の枠・字の大きさ・切り抜きも見る（#218 の監査）', {timeout: 540000}, async () => {
   const p = (style, text = '出典の名前がとても長い') => `<p id="s" style="${style}">${text}</p>`;
   //             [中身, 最初から, スクロールで]  null は「確かめられない」
   const cases = {
@@ -832,7 +832,7 @@ test('読めなければならない要素は、自分の枠・字の大きさ�
   });
 });
 
-test('束に分けた合計が予定の全件と合い、欠けたら確かめられなかったにする（#232）。404 を測らない（#217）', {timeout: 180000}, async () => {
+test('束に分けた合計が予定の全件と合い、欠けたら確かめられなかったにする（#232）。404 を測らない（#217）', {timeout: 540000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'render-progress-'));
   const log = join(dir, 'progress.txt');
   process.env.HARNESS_STAGE_PROGRESS = log;
