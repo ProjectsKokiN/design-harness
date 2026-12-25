@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { check } from '../engine/web_browser_check.mjs';
+import { atCorner } from './mouse_corner.mjs';
 
 test('両ブラウザでスクロールと描画を確認し、破壊すると落ちる',async()=>{
   let broken=null;
@@ -100,5 +101,14 @@ test('JavaScript が無効のとき、案内が透明・画面の外・幕の下
       if(want===null) assert.equal(off.status,'checked',JSON.stringify(off));
       else {assert.equal(off.status,'failed',JSON.stringify(off));assert.match(off.why,want);}
     }
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test('マウスが始めから左上に載っていても、重ねていないときの字と絵を見る（GitHub の Linux で見つかった件）',{timeout:60000},async()=>{
+  const server=createServer((req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end('<!doctype html><style>html{height:100%}html:hover .x{display:none}</style><body style="margin:0"><h1 class="x">最初の画面</h1></body>');});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const config={chromiumChannel:process.env.HARNESS_TEST_CHROME_CHANNEL,responses:[{url:`http://127.0.0.1:${server.address().port}/`,status:200,text:['最初の画面']}]};
+    for(const report of [await check(config),await atCorner(()=>check(config))]) assert.ok(report.results.length>=4&&report.results.every(r=>r.status==='checked'),JSON.stringify(report));
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
