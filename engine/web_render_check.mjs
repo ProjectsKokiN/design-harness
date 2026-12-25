@@ -27,7 +27,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { citationError, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
-import { exitCode, named, pickBrowsers, runPlan } from './web_run.mjs';
+import { exitCode, mouseAway, named, pickBrowsers, runPlan, visit } from './web_run.mjs';
 
 const CHECKS=['clipped','occluded','spill','unitWrap','brokenImage','hidden','flash','cancel','gap','overlap'];
 const BY_CHECKS = ['clipped', 'occluded'];   // 相手（切った要素・上の要素）がある違反だけ、allow の by を書ける
@@ -268,7 +268,11 @@ export const INIT = () => {
       // 縦書きの字は、列の中心に、字の大きさの幅で描かれる。列の箱は書体の上下の余白の分だけ広く、行の高さ1の正しい列どうしでも重なる
       const em = parseFloat(cs.fontSize) * (node.parentElement.offsetWidth ? node.parentElement.getBoundingClientRect().width / node.parentElement.offsetWidth : 1), mid = (q.left + q.right) / 2;
       const half = Math.min(q.width, em > 0 ? em : q.width) / 2;
-      return {...all, l: mid - half, r: mid + half, size: half * 2};
+      // Chromium は、書体の上下の合計を整数にした箱を、整数の位置に置く。行の幅との差が割り切れないと、箱だけが字の列から
+      // 最大 0.75px ずれる（2026-12-25 に6書体 × 6つの大きさ × 5つの行の高さで実測）。その分は、端が分からないとする
+      const zoom = em > 0 ? em / parseFloat(cs.fontSize) : 1, wide = q.width / zoom, odd = (wide - parseFloat(cs.lineHeight)) / 2;
+      const slip = Math.abs(wide - Math.round(wide)) < 0.01 && Math.abs(odd - Math.round(odd)) > 0.01 ? 0.75 * zoom : 0;
+      return {...all, l: mid - half, r: mid + half, size: half * 2, slip};
     }
     brush ??= document.createElement('canvas').getContext('2d');
     brush.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
@@ -278,7 +282,7 @@ export const INIT = () => {
     return {...all, base: at(m.fontBoundingBoxAscent), t: at(m.fontBoundingBoxAscent - m.actualBoundingBoxAscent), b: at(m.fontBoundingBoxAscent + m.actualBoundingBoxDescent)};
   };
   // 枠に切られた残り。切られて塗られない所は重ならない
-  const clip = (k, el) => {
+  const clip = S.clip = (k, el) => {
     for (const {el: p, cs} of S.clippers(el)) {
       const q = p.getBoundingClientRect(), l = q.left + p.clientLeft, t = q.top + p.clientTop;
       if (cs.overflowX !== 'visible') { k.l = Math.max(k.l, l); k.r = Math.min(k.r, l + p.clientWidth); }
@@ -533,7 +537,7 @@ export const INIT = () => {
     if (spots.length) {
       const at = spots.map(p => p[1 - flat]), lo = Math.min(...at), hi = Math.max(...at), half = step[1 - flat] / 2;
       const straight = side => wide(spots.filter(p => Math.abs(p[1 - flat] - side) < 0.01), flat) >= 0.75 * wide(spots, flat);
-      if (flat ? (lo - half >= k.r - need && straight(lo)) || (hi + half <= k.l + need && straight(hi)) : lo - half >= Math.min(k.base ?? Infinity, k.b - need) - 0.5 && straight(lo)) return 0;
+      if (flat ? (lo - half >= k.r - need - k.slip && straight(lo)) || (hi + half <= k.l + need + k.slip && straight(hi)) : lo - half >= Math.min(k.base ?? Infinity, k.b - need) - 0.5 && straight(lo)) return 0;
     }
     // 字の高さの15%以上にかかる絵。細くても、字の真ん中の半分を横切る線と、字の高さの半分以上を縦に切る線は、字を消している
     const core = spots.filter(p => p[1 - flat] >= from + size / 4 && p[1 - flat] <= from + size * 3 / 4), along = wide(spots, flat), across = wide(spots, 1 - flat);
@@ -768,7 +772,8 @@ export const INIT = () => {
   S.why = ([n, q, node], skip) => {
     const cs = getComputedStyle(n), no = why => ({why, sure: true});
     // 縦書きは、列の箱ではなく字の幅で見る（端の列の箱は、字が全部見えていても枠や画面の外へ出る）
-    if (node && cs.writingMode !== 'horizontal-tb') { const v = S.ink(node, cs, q); q = {left: v.l, top: v.t, right: v.r, bottom: v.b, width: v.r - v.l, height: v.b - v.t}; }
+    const box = q, k = node ? S.ink(node, cs, q) : {l: q.left, t: q.top, r: q.right, b: q.bottom};
+    if (node && cs.writingMode !== 'horizontal-tb') { const l = k.l + k.slip, r = k.r - k.slip; q = {left: l, top: k.t, right: r, bottom: k.b, width: r - l, height: k.b - k.t}; }
     if (q.width <= 0 || q.height <= 0 || !S.rendered(n)) return no('大きさがありません（表示されていません）');
     if (node && (q.height < 5 || parseFloat(cs.fontSize) < 1)) return no(`字が小さすぎます（高さ ${q.height.toFixed(1)}px）`);
     if (opacity(n) < 0.05 || cs.visibility === 'hidden') return no('見えません（不透明度か visibility）');
@@ -789,7 +794,6 @@ export const INIT = () => {
     }
     const side = beyond(q, {l: 0, t: 0, r: innerWidth, b: innerHeight}, true, true);
     if (side) return no(`画面の${NAME[side]}に出ています`);
-    const k = node ? S.ink(node, cs, q) : {l: q.left, t: q.top, r: q.right, b: q.bottom};
     // 行の一部だけを覆う物も見つけるため、字の高さごとに1点を取る
     const count = Math.min(120, Math.max(5, Math.ceil(q.width / Math.max(6, k.b - k.t))));
     const spots = [0.03, ...Array.from({length: count}, (_, i) => (i + 0.5) / count), 0.97];
@@ -799,8 +803,11 @@ export const INIT = () => {
     const points = tall ? [0.25, 0.5, 0.75].flatMap(f => down.map(y => [Math.min(innerWidth - 1, Math.max(0, k.l + (k.r - k.l) * f)), Math.min(innerHeight - 1, Math.max(0, k.t + (k.b - k.t) * y))])) : at(0.5);
     if (n.closest('[inert]')) return null;                  // 当たり判定に出てこないので、ここから先は見られない
     const host = S.host(n);
-    // clip・clip-path で切られた所は、当たり判定にも出てこない
-    if ([...points, ...at(0.15), ...at(0.85)].some(([x, y]) => !document.elementsFromPoint(x, y).some(h => host.contains(h)))) return no('その場所に描かれていません（clip-path などで切られています）');
+    // clip・clip-path で切られた所は、当たり判定にも出てこない。行の高さより背の高い字は、行の外にも描かれるのに、当たり判定は
+    // 行の中にしか無い（どこまで出るかは書体で違う）。横書きは、行の高さの中の点だけで見る
+    const line = parseFloat(cs.lineHeight) * (n.offsetHeight ? n.getBoundingClientRect().height / n.offsetHeight : 1), out = node && !tall && line < box.height ? Math.max(0, line / 2 - 1) : Infinity, mid = (box.top + box.bottom) / 2;
+    const row = ([x, y]) => [x, Math.min(mid + out, Math.max(mid - out, y))];
+    if ([...points, ...at(0.15), ...at(0.85)].map(row).some(([x, y]) => !document.elementsFromPoint(x, y).some(h => host.contains(h)))) return no('その場所に描かれていません（clip-path などで切られています）');
     const over = S.covers(host, k, points, skip, S.scan());
     for (const [h, v] of over) if (v > 0.05) return no(over.sealed.has(h) ? `中を見られない物（閉じた shadow DOM の ${desc(h)}）が上にあります` : `${desc(h)} の下になっています`);
     return null;
@@ -1026,7 +1033,10 @@ function collect({allow, ignore}) {
         if (x < cl || x > cr || y < ct || y > cb) { S.pass('枠に切られて描かれない行', el); continue; }
         if (x < sl || x > sr || y < st || y > sb) { S.pass('スクロール枠の外', el); continue; }
         // ignore に書いた要素は、上に重なっていても無いものとして、その下の要素を相手にする（#192）
-        const over = S.covers(S.host(el), line.ink, [[x, y]], ignored, page);
+        // 枠の下の端で切れている行は、見えている高さだけで比べる（切れて描かれない所に、枠の外の次の文がある）
+        const part = S.clip({...line.ink}, el), cutRow = part.b > part.t && (part.t > line.ink.t || part.b < line.ink.b);
+        const ink = cutRow ? {...line.ink, t: part.t, b: part.b} : line.ink;
+        const over = S.covers(S.host(el), ink, [[x, cutRow ? (part.t + part.b) / 2 : y]], ignored, page);
         let clear = 1;                                       // 重なった薄い飾りは、濃さを合わせて見る
         const cover = [...over].find(([h, v]) => {
           if (v === 0) { S.pass('何も塗っていない物の下', el, `（上にある物 ${desc(h)}）`); return false; }
@@ -1193,7 +1203,7 @@ export async function check(config, base = '.') {
     const page = await ctx.newPage();
     try {
       await page.addInitScript(INIT);
-      const response = await page.goto(p.url, {waitUntil: 'load'});
+      const response = await visit(page, p.url);
       // 404 などの画面を、ふつうの画面として測らない（#217）。その番号が正しい画面は status に書く
       const code = response && /^https?:/.test(p.url) ? response.status() : null;
       if (code !== null && (p.status !== undefined ? code !== p.status : code >= 400)) {
@@ -1208,6 +1218,8 @@ export async function check(config, base = '.') {
       await page.waitForFunction(n => window.__hr.frames >= n, MIN_FRAMES, {timeout: 2000}).catch(() => {});
       const frames = await page.evaluate(() => window.__hr.frames);
       if (frames < MIN_FRAMES) { results.push({...where, status: 'unverified', why: `動きの記録が ${frames} 枚しかありません（見ていません）`}); return; }
+      // どこかに重なったままなら「重ねると出る」物が見えてしまうので、測ったことにしない
+      if (await page.evaluate(() => !!document.querySelector(':hover'))) { results.push({...where, status: 'unverified', why: 'マウスが画面の上に載ったままで、重ねていないときの見え方を測れません'}); return; }
       const findings = [];
       const add = (phase, list) => findings.push(...list.map(f => ({...f, phase})));
       add('読み込み直後', await page.evaluate(collect, scope));
@@ -1239,7 +1251,7 @@ export async function check(config, base = '.') {
         await node.scrollIntoViewIfNeeded();
         await node.hover();
         await settle(page, settleMs);
-        await page.mouse.move(0, 0);
+        await mouseAway(page);
         await settle(page, settleMs);
         add(`ホバーの後（${sel}）`, await page.evaluate(collect, scope));
       }
