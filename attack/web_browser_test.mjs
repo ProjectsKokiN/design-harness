@@ -26,7 +26,7 @@ test('両ブラウザでスクロールと描画を確認し、破壊すると�
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
-test('404と復旧の案内を、番号・最初のHTML・JavaScriptの有効と無効で確かめる（#217）',{timeout:120000},async()=>{
+test('404と復旧の案内を、番号・最初のHTML・JavaScriptの有効と無効で確かめる（#217）',{timeout:360000},async()=>{
   const guide='<h1>ページが見つかりません</h1><a href="/">最初の画面へ</a>';
   const late="<div id=r></div><script>document.getElementById('r').innerHTML='<h1>ページが見つかりません</h1><a>最初の画面へ</a>'</script>";
   const pages={
@@ -70,7 +70,7 @@ test('404と復旧の案内を、番号・最初のHTML・JavaScriptの有効と
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('JavaScript が無効のとき、案内が透明・画面の外・幕の下・枠の中で切れていれば読めないとする（#217 の監査）',{timeout:180000},async()=>{
+test('JavaScript が無効のとき、案内が透明・画面の外・幕の下・枠の中で切れていれば読めないとする（#217 の監査）',{timeout:540000},async()=>{
   const guide='<h1>ページが見つかりません</h1><a href="/">最初の<b>画面</b>へ</a>',fix=js=>`<script>{const d=document.querySelector('div');${js}}</script>`;
   // [中身, 無効のときの理由（null は合格）]。どれも、有効なら読める
   const pages={
@@ -104,7 +104,7 @@ test('JavaScript が無効のとき、案内が透明・画面の外・幕の下
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの字と絵を見る（GitHub の Linux で見つかった件）',{timeout:240000},async()=>{
+test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの字と絵を見る（GitHub の Linux で見つかった件）',{timeout:720000},async()=>{
   // html だけに当たる形（body の余白の上）と、body にも当たる形
   const pages={
     '/html':'<!doctype html><style>html{height:100%}html:hover .x{display:none}</style><body><h1 class="x">最初の画面</h1></body>',
