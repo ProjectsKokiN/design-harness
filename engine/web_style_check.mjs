@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolver } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const NEAR = 0.1;                    // 計算後の値の端数
 const WEIGHTS = {thin: 100, hairline: 100, extralight: 200, ultralight: 200, light: 300, demilight: 350, regular: 400, normal: 400, book: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, black: 900, heavy: 900};
@@ -210,6 +210,7 @@ export async function check(config, base = '.') {
     '::before・::after の字、iframe の中、絵の中の字は見ていません。開いた画面の、いまの状態だけです（操作の後は steps に書く）',
     'page を書かない known は、全部のページの合計で数えます。あるページで減って別のページで増えると、合計が同じなら分かりません',
     `見たブラウザは ${browsers.join('・')} だけです`,
+    LINUX,
   ]};
 }
 

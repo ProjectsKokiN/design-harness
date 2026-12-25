@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fromHex, installColor, measureColors, resolver, sameColor, toHex } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, waiting } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const DIMS = ['x', 'y', 'w', 'h'];
 const JA = {x: '横の位置', y: '縦の位置', w: '幅', h: '高さ'};
@@ -394,6 +394,7 @@ export async function check(config, base = '.') {
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
     `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しと、疑似要素・影・上に重ねた別の要素で塗った色は見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
+    LINUX,
   ]};
 }
 

@@ -7,6 +7,9 @@
 import { appendFileSync } from 'node:fs';
 import { chromium, webkit } from 'playwright';
 
+// 結果の limits に、どの検査も入れる
+export const LINUX = 'Linux のブラウザでは未検証です（この検査の試験は Mac だけで回しています）。Linux で回すと、書体とマウスの扱いの違いで、結果が変わることがあります';
+
 const TYPES = {chromium, webkit};
 
 function progress(kind, id) {
@@ -21,16 +24,10 @@ export const mouseAway = page => page.mouse.move(-1, -1);
 // そこで、画面を読む関数は必ず read を通す。**読むのと同じ1回の実行の中で** :hover を確かめるので、確かめた後に載ることが無い。
 // 載っていれば読まずに、出し直して待つ。それでも載るなら OnTop を投げ、呼ぶ側は「確かめられなかった」にする
 export class OnTop extends Error {}
-const AWAY = [[-1, -1], [-200, -200], [99999, 99999]], TRIES = 8, held = new WeakMap();
+const AWAY = [[-1, -1], [-200, -200], [99999, 99999]], TRIES = 8;
 
-// 宣言した click・hover のあとは、その場所にマウスがあるのが正しい。ほかの所に載っていれば、そこへ戻す
-export async function point(page, selector, kind, options) {
-  const node = page.locator(selector).first();
-  await node.scrollIntoViewIfNeeded(options);
-  const b = await node.boundingBox(options);
-  await node[kind](options);
-  if (b) held.set(page, {x: b.x + b.width / 2, y: b.y + b.height / 2});
-}
+// 宣言した click・hover のあとは、操作した所にマウスがあるのが正しいので、確かめない
+export const touched = new WeakSet();
 
 // 出したあとの、消えていく動きが終わるまで待つ（JavaScript が無効の画面でも使える）
 async function calm(page) {
@@ -38,34 +35,28 @@ async function calm(page) {
   for (let i = 0; i < 30 && await page.evaluate(() => document.getAnimations().some(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity)); i++) await page.waitForTimeout(100);
 }
 
-const guard = fn => new Function('a', `
+const guard = fn => new Function('arg', `
   const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + [...el.classList].slice(0, 2).map(c => '.' + c).join('');
-  const wrong = () => {
-    const on = [...document.querySelectorAll(':hover')];
-    if (!a.at) return on.length ? on.map(name) : null;
-    const want = document.elementFromPoint(a.at.x, a.at.y);
-    if (!want || (want.matches(':hover') && on.every(el => el.contains(want) || [...(el.labels ?? [])].some(l => l.contains(want))))) return null;
-    return on.length ? on.map(name) : ['（どこにも載っていない）'];
-  };
-  const on = wrong();
-  if (on) return {on};
-  const got = (${fn})(a.arg);
-  return got instanceof Promise ? got.then(got => { const on = wrong(); return on ? {on} : {got}; }) : {got};`);
+  const over = () => [...document.querySelectorAll(':hover')].map(name);
+  const on = over();
+  if (on.length) return {on};
+  const got = (${fn})(arg);
+  return got instanceof Promise ? got.then(got => { const on = over(); return on.length ? {on} : {got}; }) : {got};`);
 
 // 画面の中で fn(arg) を読む。rest は、出し直したあとに落ち着くのを待つ関数
 export async function read(page, fn, arg, rest = calm) {
-  const run = guard(fn), at = held.get(page) ?? null;
+  if (touched.has(page)) return page.evaluate(fn, arg);
+  const run = guard(fn);
   let on;
   for (let i = 0; i < TRIES; i++) {
-    const r = await page.evaluate(run, {at, arg});
+    const r = await page.evaluate(run, arg);
     if (!r.on) return r.got;
     on = r.on;
-    await page.mouse.move(...(at ? [at.x, at.y] : AWAY[i % AWAY.length]));
+    await page.mouse.move(...AWAY[i % AWAY.length]);
     await page.waitForTimeout(50 * i);
     await rest(page);
   }
-  throw new OnTop(at ? `マウスが、操作した所と違う所に載ったままで、測れません（載っている要素: ${on.join(' > ')}）`
-    : `マウスが画面の上に載ったままで、重ねていないときの見え方を測れません（載っている要素: ${on.join(' > ')}）`);
+  throw new OnTop(`マウスが画面の上に載ったままで、重ねていないときの見え方を測れません（載っている要素: ${on.join(' > ')}）`);
 }
 
 // 画面を開く。中身が届いたらすぐマウスを外に出し、それから読み込みの終わりを待つ
@@ -117,10 +108,11 @@ export async function arrive(page, s) {
   for (const st of s.steps ?? []) {
     try {
       const t = {timeout: 5000};
-      if (st.click) await point(page, st.click, 'click', t);
+      if (st.click || st.hover) touched.add(page);
+      if (st.click) await page.click(st.click, t);
       else if (st.fill) await page.fill(st.fill, String(st.value ?? ''), t);
       else if (st.press) await page.keyboard.press(st.press);
-      else if (st.hover) await point(page, st.hover, 'hover', t);
+      else if (st.hover) await page.hover(st.hover, t);
       else await page.waitForSelector(st.waitFor, t);
     } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
   }

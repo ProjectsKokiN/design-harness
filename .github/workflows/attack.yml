@@ -9,6 +9,30 @@ on:
   pull_request:
 
 jobs:
+  # 画面の試験だけ Mac で回す（2026-12-25 に決定）。書体とマウスの扱いが Linux と違い、案件の画面の検査も Linux では回していない。
+  # 下の attack と並んで回る。どちらかが落ちれば、この検査は落ちる
+  browser:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: 部品の用意
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: WebKitとChromiumの操作・描画の試験
+        run: |
+          npx --no-install playwright install chromium webkit || exit 1
+          # 1つ落ちても残りを全部回し、落ちた物の名前を出してから落とす（1回の検査で全部の結果を見るため）
+          BAD=""
+          for t in attack/web_*_test.mjs; do
+            echo "=== $t ==="
+            node --test "$t" || BAD="$BAD $t"
+          done
+          [ -z "$BAD" ] || { echo "::error::落ちた試験:$BAD"; exit 1; }
+
   attack:
     runs-on: ubuntu-latest
     steps:
@@ -31,16 +55,6 @@ jobs:
           node --test attack/figma_audit_test.mjs
           python3 tools/seed_check.py --seeds seeds/web --rules rules/web.json
           python3 tools/rules_selftest.py rules/web.json
-      - name: WebKitとChromiumの操作・描画の試験
-        run: |
-          npx --no-install playwright install --with-deps chromium webkit || exit 1
-          # 1つ落ちても残りを全部回し、落ちた物の名前を出してから落とす（1回の検査で全部の結果を見るため）
-          BAD=""
-          for t in attack/web_*_test.mjs; do
-            echo "=== $t ==="
-            node --test "$t" || BAD="$BAD $t"
-          done
-          [ -z "$BAD" ] || { echo "::error::落ちた試験:$BAD"; exit 1; }
       # ここから下の段は、前の段が落ちても回す（if の行）。落ちた段があれば、検査の全体は落ちる
       - name: ブラウザの試験を全部回してから落とすか
         if: ${{ !cancelled() }}

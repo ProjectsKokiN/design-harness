@@ -24,6 +24,12 @@ def main():
     script = re.sub(r'(?m)^ {10}', '', found[1])
     want = sorted(f'attack/{p.name}' for p in (ROOT / 'attack').glob('web_*_test.mjs'))
     ng = [] if want else ['ブラウザの試験が1つもありません']
+    # 画面の試験は Mac の job だけで回す。前の job を待つ書き方（needs）や、落ちても通す書き方は使わない
+    jobs = dict(re.findall(r'(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)', text.split('\njobs:\n', 1)[-1]))
+    where = [n for n, body in jobs.items() if re.search(r'attack/web_\S*_test\.mjs', body)]
+    if where != ['browser'] or 'runs-on: macos-latest' not in jobs['browser'] or 'runs-on: ubuntu-latest' not in jobs.get('attack', ''):
+        ng.append(f'画面の試験を回す job が違います: {where}・全部の job {list(jobs)}')
+    ng += ['needs があります（2つの job は並んで回す）'] if re.search(r'(?m)^\s*needs\s*:', text) else []
     # 印を付けた後ろの段も、落ちた検査を通したことにしない（continue-on-error は使わない）
     ng += ['continue-on-error があります'] if re.search(r'(?m)^\s*continue-on-error\s*:', text) else []
     with tempfile.TemporaryDirectory() as td:

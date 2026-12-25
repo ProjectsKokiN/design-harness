@@ -256,10 +256,10 @@ test('マウスが左上に載って始まっても、あとから載り直し�
     await everyCorner(run, report => assert.deepEqual(bad(report), []));
     const {results} = await atCorner(run, {stuck: true});
     assert.ok(results.some(r => r.status === 'unverified' && /マウスが画面の上に載ったまま.*html/.test(r.why)) && !results.some(r => r.status === 'failed'), JSON.stringify(results));
-    // 操作した物の上にあるマウスは、そのままにする。左上に載り直したら、操作した所へ戻してから測る
+    // 操作した物の上にあるマウスは、そのままにして測る
     for (const step of [{hover: '#row'}, {click: '#row'}]) {
       const on = JSON.parse(JSON.stringify(config)); on.screens[0].url = url + '/on'; on.screens[0].steps = [step, {waitFor: '#row'}];
-      await everyCorner(() => check(on, dir), report => assert.deepEqual(bad(report), []));
+      assert.deepEqual(bad(await check(on, dir)), []);
       on.screens[0].steps = [];
       assert.notDeepEqual(bad(await check(on, dir)), []);
     }

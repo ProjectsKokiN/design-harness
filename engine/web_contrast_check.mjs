@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { contrast, installColor, toHex } from './web_color.mjs';
 import { filled, isMap } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const NEED = 3;
 
@@ -175,6 +175,7 @@ export async function check(config) {
     'iframe と shadow DOM の中は見ていません',
     'ブラウザが描く既定のチェックボックスとラジオは対象外です',
     `見たブラウザは ${browsers.join('・')} だけです`,
+    LINUX,
   ]};
 }
 

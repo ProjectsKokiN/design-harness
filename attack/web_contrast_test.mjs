@@ -40,6 +40,7 @@ test('枠・フォーカス・選択の印が 3:1 に届かないと知らせ、
 
     const good = await none('/good');
     assert.ok(!good.results.some(zero), '照らしたのに0件と言った');
+    assert.ok(good.limits.some(s => s.includes('Linux のブラウザでは未検証')));
     // マウスが左上に載って始まっても、載り直しても、重ねていないときの枠を見る（GitHub の Linux で見つかった件）
     for (const path of ['/corner', '/fade']) await everyCorner(() => run(path), r => assert.deepEqual(low(r), [], path));
     const stuck = await atCorner(() => run('/corner'), {stuck: true});

@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, webkit } from 'playwright';
-import { exitCode, mouseAway, OnTop, read, visit } from './web_run.mjs';
+import { exitCode, LINUX, mouseAway, OnTop, read, visit } from './web_run.mjs';
 import { INIT } from './web_render_check.mjs';
 
 // 見えている文字だけを集める。集めた文字が本当に読める所にあるか（透明・画面の外・幕の下・枠の中で切れている）は、
@@ -180,7 +180,7 @@ export async function check(config) {
       results.push({browser:name,status:'unverified',why:String(e)});
     } finally {if(browser)await browser.close();}
   }
-  return {results,limits:['Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?['案内の文字と背景の色の差（白い背景の白い字など）は見ていません']:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
+  return {results,limits:[LINUX,'Safariの操作バー・iOS実機・ネイティブSafariは未検証です','指定した画面・スクロール対象・VECTOR以外は未検証です',...(config.responses?['案内の文字と背景の色の差（白い背景の白い字など）は見ていません']:['HTTPの番号とJavaScript無効のときの案内は見ていません（responsesの宣言がありません）'])]};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href) {
