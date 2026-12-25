@@ -8,6 +8,48 @@
 
 案件の `design/harness` はdesign-harnessのsubmoduleです。`design/design_check.py` は共有エンジンへ委譲するシムです。
 
+## 1.5 見た目の正を選び、手順の済み・未済を並べる（#165）
+
+始めに、見た目の正を1つ決めて `design/web-setup.json` に書きます。
+
+| `source` | 正 | 違う所 |
+|---|---|---|
+| `figma` | 案件の Figma | 4〜7 で書き出し、生成物と画面をその値と照らします |
+| `design-system` | 公開デザインシステムの配布物（npm のトークン・部品のリポジトリ） | 4〜6 の代わりに、下の `design/design-source.json` で版と中身を固定します。案件の画面の Figma もあるなら、8.6 で枠を照らします |
+
+```json
+{"source": "figma", "notNeeded": {}, "leftovers": [], "prototypes": []}
+```
+
+```sh
+python3 design/harness/tools/web_setup_check.py
+```
+
+手順ごとに「済み・まだ」が出ます。1つでも「まだ」なら 1 で終わります。要らない手順は `notNeeded` に理由を書きます。
+見るのは、ファイルがあることと、`design/verify.sh` から呼んでいることまでです。中身の正しさは、それぞれの検査が見ます。
+
+### 公開デザインシステムを正にするとき
+
+```json
+{
+  "packages": [{"name": "@example/design-tokens", "files": ["dist/tokens.css"]}],
+  "files": [{"path": "design/upstream/tokens.json", "from": "https://example.com/tokens.json（配布元の書き出し）"}],
+  "copies": [{"path": "vendor/design-system", "from": "https://example.com/design-system", "localChanges": []}]
+}
+```
+
+```sh
+python3 design/harness/tools/design_source_check.py --record packages --why "1.2.3 を入れた（最初の記録）"
+python3 design/harness/tools/design_source_check.py --record files --why "配布元から取った（最初の記録）"
+python3 design/harness/tools/design_source_check.py --record vendor/design-system --from <写し元のフォルダ> --commit <写し元の版> --why "最初に写した記録"
+python3 design/harness/tools/design_source_check.py
+```
+
+- `package.json` の版は、`^` や `~` を付けずに固定します。黙って上がると、見た目が変わった理由が分からなくなるためです
+- 写した部品は、なるべく直しません。直したら `localChanges` に `file`・`why`・`date` を書きます。書いていない直し・足した物・消した物と、要らなくなった宣言は落とします
+- 版を上げるときは、変わった点を読んでから `--record` で記録し直します
+- **配布物の名前だけを使うことは、この検査では分かりません。**直値は 3 の禁止ルール、無いクラス名は 3.5 が見ます
+
 ## 2. 検査器を準備する
 
 Python 3.12以降とNode 22以降を使います。React対象があるときは、ハーネスのディレクトリで実行します。
@@ -65,7 +107,29 @@ TSX/JSXでは、色・余白・角丸を構文から読みます。解析でき�
 - 部品と**別のファイル**で、部品や `createElement` を別の名前・計算した名前・オブジェクトを通して使って渡す値
 - `style` と別の名前の props が同じ物を指しているときに、部品の中でその別の名前から書き換える形（`props.self.style = …`）。ref を通した要素の書き換えと形で見分けられないため、止めません
 
-意味付きTailwindクラスとトークンの対応、CSS変数の存在・用途・Figmaとの対応は、この検査では照合していません。対応表と数値照合で別に検証してください。React Native、字体・線幅など色・余白・角丸以外のReact属性は対応済みと扱いません。
+意味付きTailwindクラスとトークンの対応、CSS変数の存在・用途・Figmaとの対応は、この検査では照合していません。クラスが在るかは 3.5、値の対応は対応表と数値照合で別に検証してください。React Native、字体・線幅など色・余白・角丸以外のReact属性は対応済みと扱いません。
+
+## 3.5 書いたクラスが CSS に在るかを見る（#165）
+
+Tailwind は、知らないクラス（綴りの誤り・テーマに無いトークンの名前）を何も言わずに捨てます。組み立てた CSS と照らします。
+
+```json
+{
+  "css": [".next/static/**/*.css"],
+  "sources": ["src/app", "src/components"],
+  "exclude": ["src/components/vendor"],
+  "allow": [{"class": "js-open", "why": "動きを付ける目印。見た目は無い"}]
+}
+```
+
+`design/verify.sh` には、組み立ての段のあとに書きます（古い CSS と照らさないため）。
+
+```sh
+after "組み立て"
+step "クラスの実在" python3 design/harness/tools/class_exists_check.py --config design/class-exists.json
+```
+
+変数・CSS Modules・`` `bg-${色}` `` のように組み立てる名前は見ていません。場所の数が毎回出ます。CSS に在るクラスの使い間違いも分かりません。
 
 ## 4. Figmaを機械で書き出す
 
@@ -138,6 +202,8 @@ python3 design/harness/tools/expectation_source_check.py --config design/expecta
 npx --no-install playwright install chromium webkit
 node --test attack/web_browser_test.mjs
 ```
+
+**案件でも Playwright を使うなら、版をハーネスの `package.json` と同じ数字（いまは 1.63.0）に固定します。**版ごとに別のブラウザが要るので、違うと、片方だけ入れた機体で画面の段が落ちます。ハーネスのピンを上げたら、案件の版も見直します。`web_setup_check.py` が照らします。
 
 案件側はローカルプレビューのURLと対象を `design/web-browser.json` に指定します。scrollとvectorsは両方必須です。ブラウザはホイール操作でスクロール位置が変わるか、VECTORを隠すと画素が変わるかを測ります。
 
@@ -488,6 +554,64 @@ python3 design/harness/tools/release_check.py judge --target app --expected-comm
 毎回は聞かないと決まっている操作は、`approval` に `"ask"` ではなく、その決定を引用します（書き方は 8.9 と同じ）。
 
 **AI が承認の記録を書いただけでは通りません**が、会話の記録や検査の控えはこの機体のファイルなので、作り替えまでは防げません。公開を AI だけで進められない形にしたいときは、GitHub の Environments の承認を使います。
+
+## 10.6 既存の案件を Figma 正へ載せ替える（#165）
+
+いまのコードの値を、正解として残しません。コードの骨格と処理は残し、見た目の値は Figma から作り直します。
+
+1. **止める**: 作業の枝を作り、いまの全体の検査の結果を控えます（`bash design/verify.sh at HEAD`）。あとで `compare` の基準にします
+2. **並べる**: `design/web-setup.json` の `source` を `figma` にし、`web_setup_check.py` で未済の手順を出します。消す物（手書きのトークン・古い部品・古い書き出し）を `leftovers` に書きます
+3. **書き出す**: 4〜6 の手順で、変数・スタイル・部品・画面を書き出します
+4. **つなぐ**: 対応表（Figma の部品と実装）を作り、トークンを生成物に替えます。**同じ値が無いとき、近い値で代用しません**
+5. **置き換える**: 画面を1つずつ、直値と古いクラスを消して作り直し、8.6 で枠を照らします。1画面ごとに commit します
+6. **消す**: `leftovers` の物を消します。残っていれば `web_setup_check.py` が落とします
+7. **確かめる**: `bash design/verify.sh compare <1 の版>` で、前からの不合格と今回の分を見分けます。前からの分も直すまで、push は通りません
+
+```json
+{
+  "source": "figma",
+  "notNeeded": {"browser": "共通の部品だけの案件で、開くページが無い"},
+  "leftovers": [
+    {"what": "手書きのトークン", "paths": ["src/styles/tokens-old.css"]},
+    {"what": "置き換え前の部品", "paths": ["src/components/legacy/**/*"]}
+  ]
+}
+```
+
+## 10.7 既存の案件に、ローカル試作を足す（#165）
+
+本番の画面と同じリポジトリで試作するときは、**着手の前に**次を決めて `prototypes` に書きます。
+
+```json
+{
+  "source": "figma",
+  "prototypes": [{
+    "path": "src/app/(proto)/list",
+    "figma": "https://www.figma.com/design/<ファイル>?node-id=12-34",
+    "parts": "design/component-map.json",
+    "tokens": "src/styles/tokens.css",
+    "data": "design/fixtures/list.json（実データから、個人の情報を除いた写し）",
+    "checks": ["layout", "interaction"],
+    "skip": {"accessibility": "文言が決まってから見る"},
+    "build": "out",
+    "absent": ["out/list*"]
+  }]
+}
+```
+
+| 項目 | 決めること |
+|---|---|
+| `figma` | 参照する画面。まだ無ければ「無い。本人の指示だけで作る」と書く |
+| `parts`・`tokens` | 使い回す部品の対応表と、トークンの置き場。試作のために新しい値を作らない |
+| `data` | 実データか見本か、どこから取ったか。見本のままの所を、実データのように見せない |
+| `checks`・`skip` | 配置（`layout`・8.6）・操作（`interaction`・8）・アクセシビリティ（`accessibility`・8.5 の点検と 8.8）を見るか。見ない物には理由を書く |
+| `build`・`absent` | 組み立てた出力の場所と、そこに在ってはいけない物 |
+
+試作を公開から外すのは、案件の組み立ての設定です（書き出しの対象から外す・手元の環境変数があるときだけ画面を作る、など）。
+`web_setup_check.py` は、組み立てたあとの出力に `absent` の物が無いかを見ます。出力が無ければ「未確認」（2）です。公開する成果物を
+選ぶ案件（10.5）では、試作だけの段を、公開する成果物の `stages` に入れません。
+
+試作を本番に上げるときは、試作で決めた値を正解にせず、10.6 の 4 と 5 をその画面に当てます。
 
 ## 11. 完了を報告する
 
