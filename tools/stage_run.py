@@ -109,7 +109,8 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
 `HARNESS_STAGE_FINDINGS`（ファイルのパス）に `finding<TAB>目印<TAB>説明` を1件1行で書くと、控えの `findings` に
 残り、`stage_compare.py` が基準の版と1件ずつ比べます。目印には、行番号・ポート・絶対パスのように版や場所で変わる物を
 入れません。全部を挙げられなかったら `partial<TAB>理由` も書きます。書かなくても、段の合否は変わりません
-（python なら `_findings.tell()`、画面の検査は `engine/web_findings.mjs`）。**指摘を書いたのに 0 で終わった段は、未実施です。**
+（python なら `_findings.tell()`、画面の検査は `engine/web_findings.mjs`。この2つは、段が直に起こしたときだけ書きます。
+試験の段の中で、違反の見本に当てた道具の指摘を、段の指摘にしないためです）。**指摘を書いたのに 0 で終わった段は、未実施です。**
 
 **申告のファイルは消さないでください。**段のあとに読めなければ、何か書いてあったかもしれないので、
 終了コードが 0 でも未実施（bad_report）にします。
@@ -233,7 +234,7 @@ ABORT_KINDS = ('aborted', '中断')
 #: **自己検査のあいだ外す環境変数**（呼び出し元の検査の物）。外さないと、自己検査の作り物の段
 #: （止まる段・空・負・回数 など）が**本物の控えに書かれ**、全部通っている検査が落ちる
 #: （2026-12-23 の監査で実測: 未実施 3・中断 1 が関門に届いた）
-SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, FINDINGS_ENV, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
+SELFTEST_ENV_DROP = (RESULT_ENV, REPORT_ENV, PROGRESS_ENV, FINDINGS_ENV, _findings.PARENT, 'HARNESS_RUN_DIR', STAGE_TMP_ENV, DEPTH_ENV, TARGET_ENV)
 
 
 def exit_code_of(status, rc):
@@ -862,6 +863,7 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
     env[STAGE_TMP_ENV] = str(work / 'tmp')
     env[PROGRESS_ENV] = str(progress.path)
     env[FINDINGS_ENV] = str(found.path)
+    env[_findings.PARENT] = f'{os.getpid()} {found.path}'
     env[DEPTH_ENV] = str(stage_depth() + 1)
     server = None
     # 段とサーバーのプロセスを、一時フォルダの印に控える。この道具が強制終了されて段だけが残っても、
@@ -1379,6 +1381,11 @@ def _self_test_body():
               and len(last('指摘は途中まで')['findings']['partial']) == 2, '途中までの印か、読めない行を落とした')
         check(go('指摘を書いて 0', cmd=tell_cmd(rows, 0)) == 2 and last('指摘を書いて 0').get('status') == 'not_run', '指摘を書いた段を、通過にした')
         check(go('指摘なし') == 0 and 'findings' not in last('指摘なし'), '何も書かない段に、空の一覧を付けた')
+        # 試験の段が、違反の見本に道具を当てる形。中の道具の指摘は、段の指摘ではない。段が直に起こした道具の指摘は残す
+        inner = f'import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); import _findings; _findings.tell([("k", "K")])'
+        check(go('違反の見本を使う試験', cmd=('-c', f'import subprocess, sys; subprocess.run([sys.executable, "-c", {inner!r}], check=True)')) == 0
+              and 'findings' not in last('違反の見本を使う試験'), '見本の違反を、段の指摘に数えた')
+        check(go('直に起こした道具', cmd=('-c', inner + '; raise SystemExit(1)')) == 1 and last('直に起こした道具')['findings']['items'][0]['id'] == 'k', '直に起こした道具の指摘を控えていない')
         go('続けて指摘', '--repeat', '2', cmd=tell_cmd(rows, 1))
         check([i['n'] for i in last('続けて指摘')['findings']['items']] == [2, 1], '続けて回すと、指摘が回数ぶん増える')
 

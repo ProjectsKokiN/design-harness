@@ -34,7 +34,7 @@ SHA = "a" * 40
 TOOLS = ("stage_compare", "stage_result", "stage_run", "stage_env", "verify_copy", "_snapshot", "_gitenv", "_utf8", "_findings")
 
 
-def run_case(refs, uname="Darwin", verify=True, body="echo '検査を回しました'\n", tool=True, stale="", dirty=False, later=""):
+def run_case(refs, uname="Darwin", verify=True, body="echo '検査を回しました'\n", tool=True, stale="", dirty=False, later="", raw="", conf="", lock=False):
     """作り物の案件に commit を作り、フックを回す。refs の @ は押す版、% は1つ前の版。`stale` は commit のあとで作業ツリーに足す行"""
     with tempfile.TemporaryDirectory() as td:
         d = Path(td).resolve() / "prj"
@@ -56,6 +56,14 @@ def run_case(refs, uname="Darwin", verify=True, body="echo '検査を回しま�
         def g(*a):
             return subprocess.run(["git", *a], cwd=d, env=env, check=True, capture_output=True, text=True).stdout.strip()
         g("init", "-q", "-b", "main")
+        if raw:             # git に入れない元データ（違反の見本）
+            (d / ".gitignore").write_text("design/raw/\n", encoding="utf-8")
+            (d / "design/raw").mkdir()
+            (d / "design/raw/a").write_text(raw, encoding="utf-8")
+        if conf:
+            (d / "design/checkout.json").write_text(conf, encoding="utf-8")
+        if lock:
+            (d / "package-lock.json").write_text("{}", encoding="utf-8")
         (d / "page").write_text("old\n", encoding="utf-8")
         g("add", "-A")
         g("commit", "-qm", "1")
@@ -118,6 +126,14 @@ COPIES = [
      dict(body='echo fixed > "@WORK@/page"\necho "中身: $(cat page)"\ngrep -q fixed page\n')),
     ("いまの枝ではなく、押す版を検査する", PUSH, 0, "中身: new", "中身: later", dict(body='echo "中身: $(cat page)"\ngrep -q new page\n', later="later\n")),
     ("未コミットの変更があれば、回す前に止める", PUSH, 1, "未コミットの変更", "検査を回しました", dict(stale="x\n")),
+    ("**git に入れない元データの宣言を忘れたら、名前を出して止める**（違反が黙って通らない・#208）", PUSH, 1, "design/raw", "検査を回しました",
+     dict(raw="NG\n", body="echo '検査を回しました'\n! grep -rq NG design/raw\n")),
+    ("元データを要ると書けば、中の違反で止まる", PUSH, 1, "検査を回しました", None,
+     dict(raw="NG\n", conf='{"data": [{"path": "design/raw"}]}', body="echo '検査を回しました'\n! grep -rq NG design/raw\n")),
+    ("要らないと書けば、写しに入れずに回す", PUSH, 0, "検査を回しました", None,
+     dict(raw="NG\n", conf='{"notNeeded": [{"path": "design/raw", "why": "見本"}]}', body="echo '検査を回しました'\n! test -e design/raw\n")),
+    ("宣言の無い lock があって落ちたら、最後に書き方を出す", PUSH, 1, '"lock": "package-lock.json"', None,
+     dict(lock=True, body="echo 'npm ci をしてください'\nexit 2\n")),
     ("写しで回す道具が無ければ落とす", PUSH, 1, "検査せずに push はしません", "検査を回しました", dict(tool=False)),
 ]
 

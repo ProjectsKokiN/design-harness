@@ -18,5 +18,7 @@ export function findings(results) {
 }
 
 export function tell(results) {
-  if (process.env.HARNESS_STAGE_FINDINGS) appendFileSync(process.env.HARNESS_STAGE_FINDINGS, findings(results).join(''));
+  // 段が直に起こしたときだけ書く（tools/_findings.py の PARENT）
+  const path = process.env.HARNESS_STAGE_FINDINGS, [, pid, own] = /^(\d+) (.*)$/s.exec(process.env.HARNESS_STAGE_PARENT ?? '') ?? [];
+  if (path && (own !== path || pid === String(process.ppid))) appendFileSync(process.env.HARNESS_STAGE_FINDINGS, findings(results).join(''));
 }

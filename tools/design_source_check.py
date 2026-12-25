@@ -25,7 +25,8 @@
 
 ## 見ていないもの
 
-配布物の中身が正しいか・配布物と Figma のどちらが新しいか・画面がそのトークンを使っているか（使い方は `rules.json` と `class_exists_check.py`）。
+**`package.json` に書いた版と、入っている版が同じか**（`package.json` だけ上げて入れ直していない形。見るのは固定した書き方かと、
+入っている物が記録と同じか）・配布物の中身が正しいか・配布物と Figma のどちらが新しいか・画面がそのトークンを使っているか（使い方は `rules.json` と `class_exists_check.py`）。
 
 終了コード: 0 = 記録と同じ / 1 = 違う / 2 = 確かめられない（設定・記録・入っているパッケージが無い）
 """
@@ -204,7 +205,8 @@ def main(argv=None):
         print(f'NG: {say}')
     _findings.tell(rows)
     told = sum(len(r.get('localChanges', [])) for r in conf['copies'])
-    print(f'配布物: パッケージ {len(conf["packages"])}・ファイル {len(conf["files"])}・写し {len(conf["copies"])}（宣言した直し {told} 件）・違い {len(rows)} 件')
+    print(f'配布物: パッケージ {len(conf["packages"])}・ファイル {len(conf["files"])}・写し {len(conf["copies"])}（宣言した直し {told} 件）・違い {len(rows)} 件'
+          + ('。package.json に書いた版と、入っている版が同じかは見ていません' if conf['packages'] else ''))
     return 1 if rows else 0
 
 

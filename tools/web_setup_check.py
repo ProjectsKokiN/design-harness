@@ -25,7 +25,8 @@
 
 ## 見ていないもの
 
-手順の中身が正しいか（ファイルがあることと、段が呼ばれることまで）。試作の検査を本当に回したか。
+手順の中身が正しいか（ファイルがあることと、`verify.sh` の注釈でない行に道具の名前があることまで。`echo` の中の名前も
+「呼んでいる」と数えます）。試作の検査を本当に回したか。要るときだけ行う手順（`BY_CASE`。結果に名前を出します）。
 
 終了コード: 0 = 全部済み / 1 = まだの手順か違反がある / 2 = 確かめられない（設定の間違い・組み立てた出力が無い）
 """
@@ -39,15 +40,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _findings
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
+import hook_check
 
 HARNESS = Path(__file__).resolve().parent.parent
 SOURCES = ('figma', 'design-system')
 CHECKS = ('layout', 'interaction', 'accessibility')
 SKIP = {'node_modules', '.git', '.next', 'out', 'dist', 'build'}
+#: 段の呼び出し。関数の名前は案件で違う（step・stage・note）
+GATE = r'''(?m)^\s*(?:(?:step|stage|note)\s+["'$]|(?!echo\b).*\bstage_run\.py\b)'''
 #: (名前, 何をするか, 要る物 [(ファイル, 中に要る文字の正規表現)], どの正のときか, 手順書の節)
 STEPS = (
     ('engine', '検査器を入れる', [('design/harness/engine/design_check.py', ''), ('design/design_check.py', '')], SOURCES, '2'),
     ('rules', '案件の禁止ルールを作る', [('design/rules.json', r'web\.json')], SOURCES, '3'),
+    ('targets', '検査するファイル数の床を書く', [('design/rules.json', '"expected_targets"')], SOURCES, '3'),
+    ('tokens', 'トークンを定義したファイルを書く', [('design/rules.json', '"token_sources"')], SOURCES, '3'),
     ('seeds', '種を置く', [('design/seeds/*', '')], SOURCES, '3'),
     ('export', 'Figma を機械で書き出す', [('design/figma/**/variables*.json', ''), ('design/figma/**/frames*.json', '')], ('figma',), '4'),
     ('source', '配布物の版と中身を記録する', [('design/design-source.json', '"recorded"')], ('design-system',), '1.5'),
@@ -56,9 +62,13 @@ STEPS = (
     ('browser', 'ブラウザで操作と描画を見る', [('design/web-browser.json', ''), ('design/verify.sh', r'web_browser_check\.mjs')], SOURCES, '8'),
     ('render', '表示した画面を数値で点検する', [('design/web-render.json', ''), ('design/verify.sh', r'web_render_check\.mjs')], SOURCES, '8.5'),
     ('layout', '画面の枠を参照と照らす', [('design/web-layout.json', ''), ('design/verify.sh', r'web_layout_check\.mjs')], SOURCES, '8.6'),
-    ('gate', '関門へつなぐ', [('design/verify.sh', r'(?m)^\s*step\s+"')], SOURCES, '9'),
-    ('push', 'push の前に検査する', [('.githooks/pre-push', r'verify\.sh|stage_compare\.py')], SOURCES, '9'),
+    ('styles', '文字スタイル表に無い字を止める', [('design/web-style.json', ''), ('design/verify.sh', r'web_style_check\.mjs')], SOURCES, '8.7'),
+    ('contrast', '文字以外の色の対比を知らせる', [('design/web-contrast.json', ''), ('design/verify.sh', r'web_contrast_check\.mjs')], SOURCES, '8.8'),
+    ('gate', '関門へつなぐ', [('design/verify.sh', GATE)], SOURCES, '9'),
+    ('push', 'push の前に検査する', [('.githooks/pre-push', r'verify\.sh')], SOURCES, '9'),
 )
+#: 要るときだけ行うので、済んだかを見られない手順
+BY_CASE = '5（大きい画面の分割）・6（Figma の改名と鮮度の更新）'
 
 
 class CannotTell(Exception):
@@ -108,15 +118,23 @@ def lacking(root, needs):
     """足りない物。無ければ空。"""
     out = []
     for pattern, want in needs:
-        found = [p for p in root.glob(pattern) if p.is_file()]
+        # 画面のコードが1つ下のフォルダにある案件は、設定を web/design/ に置くことがある
+        found = [p for g in (pattern, f'*/{pattern}') for p in root.glob(g) if p.is_file() and not SKIP & set(p.relative_to(root).parts)]
         if not found:
             out.append(f'{pattern} がありません')
             continue
         # 注釈の中の例を、つないだ物と数えない
         texts = ('\n'.join(x for x in p.read_text(encoding='utf-8', errors='replace').splitlines() if not x.lstrip().startswith('#')) for p in found)
         if want and not any(re.search(want, t) for t in texts):
-            out.append(f'{pattern} に {want.replace(chr(92), "")} がありません')
+            out.append(f'{pattern} に、段の呼び出し（step "…" など）がありません' if want == GATE else f'{pattern} に {want.replace(chr(92), "")} がありません')
     return out
+
+
+def hook(root):
+    """push の前の検査が、このクローンで効いているか。(足りない物, 確かめられない理由)。"""
+    code, lines = hook_check.check(root)
+    say = ' '.join(x.strip().replace('**', '') for x in lines if '実害' not in x)
+    return ([say], []) if code == 1 else ([], [f'push の前の検査: {say}'] if code else [])
 
 
 def playwright(root):
@@ -144,6 +162,12 @@ def check(conf, root):
         if conf['source'] not in when:
             continue
         lack = lacking(root, needs)
+        if key == 'push' and key not in skip and not hook_check.in_ci():
+            told, odd = hook(root)
+            lack = lack if odd else told            # 置き場は案件で違ってよい（効いていれば足りる）
+            if odd and not lack:
+                unsure += odd
+                continue
         if key in skip:
             rows.append((True, key, f'{what} — 要らない（{skip[key]}）'))
         else:
@@ -188,6 +212,7 @@ def main(argv=None):
         print(f'{"済み" if done else "まだ"}: {say}')
     for say in unsure:
         print(f'未確認: {say}')
+    print(f'この一覧で見ていない手順: {BY_CASE}。要るときだけ行います')
     todo = [r for r in rows if not r[0]]
     _findings.tell([(key, say) for _, key, say in todo], unsure)
     print(f'手順 {len(rows)} 件のうち、済み {len(rows) - len(todo)}・まだ {len(todo)}・未確認 {len(unsure)}')
@@ -197,7 +222,13 @@ def main(argv=None):
 def self_test():
     import contextlib
     import io
+    import os
     import shutil
+    import subprocess
+    from _gitenv import isolate
+    isolate()
+    for k in ('CI', 'HARNESS_MACHINE'):         # 案件の CI でも、手元と同じ形を試す
+        os.environ.pop(k, None)
     bad = []
 
     def ck(cond, msg):
@@ -222,14 +253,42 @@ def self_test():
                 rc = main(['--config', str(root / 'design/web-setup.json'), '--root', str(root)])
             return rc, o.getvalue()
         rc, out = go()
-        ck(rc == 1 and out.count('まだ: ') == 11 and '済み: Playwright' in out, f'何も無い案件: {rc} {out}')
-        steps = ''.join(f'step "{n}" x {n}\n' for n in ('class_exists_check.py', 'web_browser_check.mjs', 'web_render_check.mjs', 'web_layout_check.mjs'))
-        for rel, body in (('design/harness/engine/design_check.py', ''), ('design/design_check.py', ''), ('design/rules.json', '{"extends": ["harness/rules/web.json"]}'),
+        ck(rc == 1 and out.count('まだ: ') == 15 and '未確認: ' not in out and '見ていない手順: 5' in out and '済み: Playwright' in out, f'何も無い案件: {rc} {out}')
+        steps = ''.join(f'step "{n}" x {n}\n' for n in ('class_exists_check.py', 'web_browser_check.mjs', 'web_render_check.mjs', 'web_layout_check.mjs', 'web_style_check.mjs', 'web_contrast_check.mjs'))
+        rules = {'extends': ['harness/rules/web.json'], 'expected_targets': 3, 'token_sources': ['a.css']}
+        subprocess.run(['git', 'init', '-q', str(root)], check=True)
+        for rel, body in (('design/harness/engine/design_check.py', ''), ('design/design_check.py', ''), ('design/rules.json', rules),
                           ('design/seeds/a.css', ''), ('design/figma/variables.json', '{}'), ('design/figma/b/frames.json', '{}'), ('design/class-exists.json', '{}'),
-                          ('design/expectations.json', '{}'), ('design/web-browser.json', '{}'), ('design/web-render.json', '{}'), ('design/web-layout.json', '{}'),
+                          ('design/expectations.json', '{}'), ('design/web-browser.json', '{}'), ('design/web-render.json', '{}'), ('design/web-layout.json', '{}'), ('design/web-style.json', '{}'), ('design/web-contrast.json', '{}'),
                           ('design/verify.sh', steps), ('.githooks/pre-push', 'bash design/verify.sh')):
             put(rel, body)
+        (root / '.githooks/pre-push').chmod(0o755)
+        rc, out = go()
+        ck(rc == 1 and 'まだ: push の前に検査する' in out and out.count('まだ: ') == 1 and 'git config core.hooksPath .githooks' in out, f'効いていないフックを済みにした: {rc} {out}')
+        ck(go(notNeeded={'push': 'CI で見る'})[0] == 0, 'push を要らないと書いても効かない')
+        os.environ['CI'] = '1'
+        ck(go()[0] == 0, 'CI で、機体の設定を求めた')
+        del os.environ['CI']
+        subprocess.run(['git', '-C', str(root), 'config', 'core.hooksPath', '.githooks'], check=True)
         ck(go()[0] == 0, f'全部済みで落ちた: {go()}')
+        (root / '.git').rename(root / 'git-away')
+        rc, out = go()
+        ck(rc == 2 and '未確認: push の前の検査' in out and '済み: push' not in out, f'git の外で、push の前の検査を済みと言った: {rc} {out}')
+        (root / 'git-away').rename(root / '.git')
+        for key in ('expected_targets', 'token_sources'):
+            put('design/rules.json', {k: v for k, v in rules.items() if k != key})
+            rc, out = go()
+            ck(rc == 1 and key in out and out.count('まだ: ') == 1, f'{key} が無いのに済みと言った: {out}')
+        put('design/rules.json', rules)
+        for body, want_rc in ((steps.replace('step ', 'stage '), 0), (steps.replace('step "', 'python3 tools/stage_run.py --name "'), 0), (steps.replace('step "', 'echo "stage_run.py '), 1)):
+            put('design/verify.sh', body)
+            rc, out = go()
+            ck(rc == want_rc and '(?' not in out, f'段の呼び出しの見分けが違う: {rc} {out}')
+        put('design/verify.sh', steps)
+        (root / 'web/design').mkdir(parents=True)
+        (root / 'design/web-render.json').rename(root / 'web/design/web-render.json')
+        ck(go()[0] == 0, 'web/design/ に置いた設定を見つけない')
+        (root / 'web/design/web-render.json').rename(root / 'design/web-render.json')
         put('design/verify.sh', steps.replace('step "class', '# step "class'))
         rc, out = go()
         ck(rc == 1 and 'まだ: 書いたクラス' in out and '3.5' in out, f'注釈の中の段を、つないだと数えた: {out}')

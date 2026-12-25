@@ -33,7 +33,8 @@
        {"path": "web/node_modules", "lock": "web/package-lock.json", "install": "npm ci --prefix web"}
      ],
      "data":   [{"path": "design/figma-b/rest", "how": "書き出しの担当からもらう"}],
-     "beside": [{"path": "../design-systems"}]
+     "beside": [{"path": "../design-systems"}],
+     "notNeeded": [{"path": "design/shots/*", "why": "手元の見本の画像。検査は読まない"}]
     }
 
 - **submodule は宣言しなくても用意します**（記録されたピンの版を、手元にある物から。無ければ取りに行く）
@@ -47,6 +48,13 @@
   今回の版の物に差し替えます。`design/harness`・`design/verify.sh`・`design/design_check.py`・`design/rules.json`・
   `design/checks/` は、書かなくても差し替えます
 - `beside`: 案件の隣に要るリポジトリ（レジストリなど）。同じ位置関係で写します。`run --commit` では隣の HEAD を写します
+
+- `notNeeded`: git が無視していて、検査に要らない物（組み立ての出力・手元のメモなど）。`*` も使えます
+
+**git が無視していて、作業ツリーには在るのに、どこにも宣言していない物があれば「準備不足」で止まります。**写しに入らないので、
+それを見る段は、見る物が減って通ってしまうためです。`node_modules`・キャッシュ・組み立ての出力のような決まった名前
+（`REGENERATED`）は、始めから要らない側に入れ、名前だけを出します。鍵のファイルも名前だけを出し、写しません。
+submodule の中の、git が無視している物は見ていません。
 
 足りない物は、**名前と直し方を並べて 2 で止まります。段は回しません。**ファイルが無い案件では submodule だけを
 用意し、宣言に無い lock を挙げます。
@@ -69,6 +77,7 @@
     run    回したコマンドの終了コード / 2 = 写しを用意できない（段は回していない）
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -89,12 +98,18 @@ from _snapshot import SnapshotError, git, text
 CONFIG = 'design/checkout.json'
 PARTIAL = '.harness-partial'
 KEYS = {'dependencies': ({'path', 'lock', 'install'}, set()), 'data': ({'path'}, {'how', 'why'}),
-        'beside': ({'path'}, {'how', 'why'}), 'checks': ({'path'}, {'why'})}
+        'beside': ({'path'}, {'how', 'why'}), 'checks': ({'path'}, {'why'}), 'notNeeded': ({'path', 'why'}, set())}
+#: 作り直せる物の決まった名前。宣言しなくても、要らない側に入れる（名前は出す）
+REGENERATED = {'node_modules', '__pycache__', '.next', '.nuxt', '.output', '.svelte-kit', '.astro', '.turbo', '.vercel', '.cache', '.parcel-cache', '.eslintcache',
+               '.pytest_cache', '.mypy_cache', '.ruff_cache', '.venv', 'venv', '.dart_tool', '.flutter-plugins', '.flutter-plugins-dependencies', '.gradle', 'Pods', 'DerivedData',
+               'xcuserdata', 'build', 'dist', 'out', 'coverage', '.nyc_output', 'storybook-static', 'playwright-report', 'test-results', 'next-env.d.ts',
+               '.harness', '.idea', '.vscode', '.claude'}
+REGENERATED_EXT = ('.pyc', '.log', '.tsbuildinfo')
 #: 前の版を検査するとき、今回の版から借りる物（検査そのもの。宣言の `checks` で足せる・#208）
 CHECKS = ('design/harness', 'design/verify.sh', 'design/design_check.py', 'design/rules.json', 'design/checks')
 LOCKS = re.compile(r'(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|pubspec\.lock|Podfile\.lock)$')
 #: 外側の検査が持っている値。写しの検査に渡すと、外側の控えや作業フォルダに書く
-OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_PROGRESS', 'HARNESS_STAGE_FINDINGS', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
+OUTER_ENV = ('HARNESS_RESULT_FILE', 'HARNESS_RUN_DIR', 'HARNESS_STAGE_REPORT', 'HARNESS_STAGE_PROGRESS', 'HARNESS_STAGE_FINDINGS', 'HARNESS_STAGE_PARENT', 'HARNESS_STAGE_TMP', 'HARNESS_TARGET',
              'HARNESS_PORT', 'HARNESS_URL', 'HARNESS_CONFIG', 'CLAUDE_PROJECT_DIR')
 
 
@@ -146,6 +161,8 @@ def load_config(path):
             if not good:
                 raise NotReady(f'{CONFIG} の {key} に書けない場所です: {row["path"]}'
                                + ('（`../名前` の形だけ）' if key == 'beside' else '（リポジトリの中の相対パスだけ）'))
+            if key == 'notNeeded' and any(row['path'] == d2['path'] for k in ('data', 'dependencies') for d2 in d.get(k) or [] if isinstance(d2, dict) and 'path' in d2):
+                raise NotReady(f'{CONFIG} の {row["path"]} が、要る側と要らない側（notNeeded）の両方にあります。どちらかを消してください')
             if key == 'data' and any(p.startswith('.env') for p in parts):
                 raise NotReady(f'{CONFIG} の data に鍵のファイルは書けません: {row["path"]}（写しに鍵を残さないため）')
     return d
@@ -589,6 +606,62 @@ def add_data(rows, tree, roots, missing, record):
         record['data'].append({'path': rel, 'files': len(state), 'digest': snap.digest_of(state)})
 
 
+def undecided(root, config):
+    """作業ツリーに在り、git が無視していて、写しに入らない物。(決まっていない物, 作り直せる物, 鍵のファイル)。中身は読まない。"""
+    config = config or {}
+    wanted = [r['path'].rstrip('/') for k in ('data', 'dependencies') for r in config.get(k, [])]
+    waived = [r['path'].rstrip('/') for r in config.get('notNeeded', [])]
+    open_, again, keys = [], [], []
+
+    def look(rel):
+        name, path = rel.rsplit('/', 1)[-1], Path(root, rel)
+        if snap.under_any(rel, wanted) or snap.under_any(rel, waived) or any(fnmatch.fnmatchcase(rel, w) for w in waived) or name in CLUTTER:
+            return
+        if secret_path(rel):
+            keys.append(rel)
+        elif name in REGENERATED or name.endswith(REGENERATED_EXT):
+            again.append(rel)
+        elif path.is_dir() and not path.is_symlink():
+            if any(w.startswith(rel + '/') for w in (*wanted, *waived)):       # 中の一部だけが決まっている
+                for p in sorted(path.iterdir()):
+                    look(f'{rel}/{p.name}')
+            elif any(f not in CLUTTER for _, _, files in os.walk(path) for f in files):
+                open_.append(rel)
+        else:
+            open_.append(rel)
+    rows = sorted(r.rstrip('/') for r in snap.names(git(root, 'ls-files', '-o', '-i', '--exclude-standard', '--directory', '-z')))
+    for n, rel in enumerate(rows):
+        # 無視している物しか入っていないフォルダは、中の物と両方が並ぶ。中の物のほうを見る
+        if not any(r.startswith(rel + '/') for r in rows[n + 1:]):
+            look(rel)
+    return sorted(open_), sorted(again), sorted(keys)
+
+
+def ask_undecided(open_):
+    """決まっていない物の案内。貼って、片方を消せば宣言になる形で出す。"""
+    def rows(extra):
+        return ',\n'.join('       ' + json.dumps({'path': p, **extra}, ensure_ascii=False) for p in open_)
+    return (f'作業ツリーに在るのに、写しに入らない物が {len(open_)} 件あります（git が無視していて、宣言もありません）: {"、".join(open_)}\n'
+            f'    検査がこれを読むなら、写しでは見る物が減り、違反があっても通ってしまいます。次を {CONFIG} に写し、1つの物につき\n'
+            '    片方の行だけを残してください（要る物は data、要らない物は notNeeded に理由を書く）。\n'
+            f'     "data": [\n{rows({})}\n     ],\n     "notNeeded": [\n{rows({"why": ""})}\n     ]')
+
+
+def lock_hint(locks):
+    """宣言に無い lock の案内。無ければ None。"""
+    if not locks:
+        return None
+    install = {'package-lock.json': 'npm ci', 'pnpm-lock.yaml': 'pnpm install --frozen-lockfile', 'yarn.lock': 'yarn install --frozen-lockfile', 'pubspec.lock': 'flutter pub get'}
+    rows = []
+    for lock in locks:
+        at, _, name = lock.rpartition('/')
+        how = install.get(name, '（入れるコマンド）')
+        folder = {'pubspec.lock': '.dart_tool', 'Podfile.lock': 'Pods'}.get(name, 'node_modules')
+        rows.append('       ' + json.dumps({'path': f'{at}/{folder}' if at else folder, 'lock': lock, 'install': f'cd {at} && {how}' if at else how}, ensure_ascii=False))
+    return (f'**依存を用意していない lock があります: {"、".join(locks)}。**「依存がありません」で落ちた段は、作業ツリーで入れ直しても直りません\n'
+            f'（検査は写しで回し、写しには宣言した依存だけが入ります）。{CONFIG} に書いてください:\n     "dependencies": [\n' + ',\n'.join(rows) + '\n     ]')
+
+
 def undeclared_locks(tree, config):
     known = {r['lock'] for r in (config or {}).get('dependencies', [])}
     return [p for p in snap.names(git(tree, 'ls-files', '-z')) if LOCKS.search(p) and p not in known]
@@ -631,8 +704,13 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
     if config is None and commit is not None and (root / CONFIG).is_file():
         say(f'この版には {CONFIG} がないので、いまの作業ツリーの宣言を使います。')
         config = load_config(root / CONFIG)
+    if checks and checks != commit and config is not None:
+        # 前の版の宣言に、今回の版で足した元データが無いと、前の版だけ見る物が減り、前からの違反が「今回の分」に見える
+        raw = git(root, 'show', f'{checks}:{CONFIG}', ok=(0, 128))
+        have = {r['path'] for r in config['data']}
+        config['data'] += [r for r in (json.loads(raw).get('data', []) if raw else []) if r['path'] not in have and not tracked(tree, r['path'])]
     note_config(tree, config)
-    record = {'dependencies': [], 'data': [], 'beside': {}, 'secrets_left_out': left_out}
+    record = {'dependencies': [], 'data': [], 'beside': {}, 'secrets_left_out': left_out, 'undeclared_locks': undeclared_locks(tree, config)}
     if config:
         for row in config['beside']:
             name = Path(row['path']).name
@@ -654,6 +732,14 @@ def prepare(root, folder, commit, offline=False, fresh=False, stop=lambda: False
             record['beside'][name] = snap.label(snap.tree_state(folder / name))
         add_dependencies(config['dependencies'], tree, roots, missing, record, offline, fresh, stop)
         add_data(config['data'], tree, roots, missing, record)
+    if not checks or checks == commit:          # 前の版（比べる基準）では聞かない。今回の版で、もう聞いている
+        open_, again, keys = undecided(root, config)
+        again = [p for p in again if not filled(tree / p)]          # workspace の依存のように、もう写してある物
+        for what, rows in (('作り直せる物として、写していません', again), ('鍵のファイルなので、写していません（中は読んでいません）', keys)):
+            if rows:
+                say(f'注意: git が無視している物のうち、{what}（{len(rows)} 件）: {"、".join(rows[:8])}{" ほか" if len(rows) > 8 else ""}')
+        if open_:
+            missing.append(ask_undecided(open_))
     deps = tuple(r['path'] + '/' for r in (config or {}).get('dependencies', []))
     for rel, to in outside_links(folder, folder):
         inner = rel.split(os.sep, 1)[-1].replace(os.sep, '/')
@@ -760,6 +846,9 @@ def _run_in(root, folder, sha, command, out, offline, fresh, stop, keep_results=
     if changed:
         say(f'  検査が、写しの中のファイルを変えています（{len(changed)} 件。元の作業ツリーは変わっていません）: '
             + '、'.join(changed[:5]))
+    hint = lock_hint(record['undeclared_locks']) if code and not stopped else None
+    if hint and checks is None:
+        say(hint)
     if keep_results and results.is_file():
         try:
             shutil.copyfile(results, keep_results)
@@ -1252,6 +1341,53 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
             got = see.read_text(encoding='utf-8').splitlines()
             check(rc == 0 and (got == want if checks else (got[0], got[-1]) == tuple(want)), f'検査の差し替えが違う（{checks}）: {rc} {got} {o.getvalue()}')
         check(snap.files_state(two) == was, '検査を差し替えた写しが、元を変えた')
+
+        # git が無視していて、宣言の無い物（#208）。要る・要らないが決まるまで、1つも回さない
+        lone = base / 'lone'
+        lone.mkdir()
+        g('init', '-q', '-b', 'main', cwd=lone)
+        put(lone / '.gitignore', 'node_modules/\nraw/\nshots/\n*.dat\n.env\ndist/\nempty/\n')
+        put(lone / 'page', 'x\n')
+        put(lone / 'web/package-lock.json', '{}')
+        g('add', '-A', cwd=lone)
+        g('commit', '-qm', '1', cwd=lone)
+
+        def try_lone(conf=None, checks=None, cmd='ls -R . > /dev/null'):
+            if conf is not None:
+                put(lone / CONFIG, conf)
+                g('add', '-A', cwd=lone)
+                g('commit', '-qm', 'c', '--allow-empty', cwd=lone)
+            o = io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+                rc = run(lone, 'HEAD~1' if checks else 'HEAD', False, ['bash', '-c', cmd], checks=checks and text(lone, 'rev-parse', checks))
+            return rc, o.getvalue()
+        for rel in ('node_modules/a', 'dist/b', '.env', 'web/node_modules/a', 'raw/.DS_Store'):
+            put(lone / rel, '秘密の中身\n')
+        (lone / 'empty').mkdir()
+        rc, said = try_lone()
+        check(rc == 0 and 'node_modules' in said and 'dist' in said and '鍵のファイルなので' in said and '.env' in said and '秘密の中身' not in said and 'empty' not in said and 'raw' not in said,
+              f'作り直せる物・鍵・空のフォルダで止まったか、名前を出していない: {rc} {said}')
+        rc, said = try_lone(cmd='exit 1')
+        check(rc == 1 and said.rstrip().endswith(']') and '"path": "web/node_modules", "lock": "web/package-lock.json", "install": "cd web && npm ci"' in said, f'落ちたときに、宣言に無い lock の書き方を最後に出していない: {rc} {said}')
+        for rel in ('raw/bad', 'shots/1', 'web/a.dat'):
+            put(lone / rel, 'x\n')
+        rc, said = try_lone()
+        check(rc == 2 and 'raw、shots、web/a.dat' in said and '段は1つも回していません' in said and '{"path": "raw"}' in said and '.env"' not in said, f'宣言の無い物で止まっていない: {rc} {said}')
+        # 出した形をそのまま写し、1つにつき片方を残せば通る
+        both = json.loads('{' + said[said.index('     "data": ['):said.index('  **これは')] + '}')
+        need, not_ = [r for r in both['data'] if r['path'] == 'raw'], [{**r, 'why': '見本の画像'} for r in both['notNeeded'] if r['path'] != 'raw']
+        check(try_lone({'data': need})[0] == 2, '一部だけ決めて通った')
+        check(try_lone(both)[0] == 2, '理由の無い notNeeded か、両方に書いた形を通した')
+        check(try_lone({'data': need, 'notNeeded': [{'path': 'raw', 'why': 'x'}, *not_]})[0] == 2, '要る側と要らない側の両方に書いた形を通した')
+        rc, said = try_lone({'data': need, 'notNeeded': not_}, cmd='test -f raw/bad && ! test -e shots')
+        check(rc == 0, f'決めたのに通らないか、写しの中身が違う: {rc} {said}')
+        rc, said = try_lone({'data': need, 'notNeeded': [{'path': 's*', 'why': 'x'}, {'path': 'web/*.dat', 'why': 'x'}]})
+        check(rc == 0, f'* の書き方が効かない: {rc} {said}')
+        put(lone / 'raw2/x', 'x\n')
+        put(lone / '.gitignore', 'node_modules/\nraw/\nraw2/\nshots/\n*.dat\n.env\ndist/\nempty/\n')
+        rc, said = try_lone({'data': [*need, {'path': 'raw2'}], 'notNeeded': not_})
+        rc, said = try_lone(checks='HEAD', cmd='test -f raw/bad && test -f raw2/x')
+        check(rc == 0, f'前の版を回すときに、今回足した元データを用意していない: {rc} {said}')
         see.write_text('', encoding='utf-8')
 
     tempfile.tempdir = None
@@ -1261,7 +1397,7 @@ open("web/node_modules/a/i.txt", "w").write(v + " installed\\n")
     os.environ.update({**outer, **({'TMPDIR': old_tmp} if old_tmp is not None else {})})
     if bad:
         return 1
-    print('self-test: OK（版と未コミットの写し・依存・元データ・submodule・隣・並べて回す・止める・強制終了・宣言の間違い・検査の差し替え）')
+    print('self-test: OK（版と未コミットの写し・依存・元データ・submodule・隣・並べて回す・止める・強制終了・宣言の間違い・検査の差し替え・宣言の無い物）')
     return 0
 
 

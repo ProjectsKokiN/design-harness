@@ -26,7 +26,7 @@ python3 design/harness/tools/web_setup_check.py
 ```
 
 手順ごとに「済み・まだ」が出ます。1つでも「まだ」なら 1 で終わります。要らない手順は `notNeeded` に理由を書きます。
-見るのは、ファイルがあることと、`design/verify.sh` から呼んでいることまでです。中身の正しさは、それぞれの検査が見ます。
+見るのは、ファイルがあることと、`design/verify.sh` に道具の名前があることまでです（`echo` の中の名前も、呼んでいると数えます）。push の前の検査は、このクローンで効いているかまで見ます。5 と 6 は要るときだけの手順なので、一覧に入れていません。中身の正しさは、それぞれの検査が見ます。
 
 ### 公開デザインシステムを正にするとき
 
@@ -129,7 +129,7 @@ after "組み立て"
 step "クラスの実在" python3 design/harness/tools/class_exists_check.py --config design/class-exists.json
 ```
 
-変数・CSS Modules・`` `bg-${色}` `` のように組み立てる名前は見ていません。場所の数が毎回出ます。CSS に在るクラスの使い間違いも分かりません。
+変数・CSS Modules・`` `bg-${色}` `` のように組み立てる名前と、`buttonVariants({variant: "outline"})` のような知らない関数の中は見ていません。場所の数が毎回出ます。`.vue`・`.astro`・`.svelte` などのファイルも読めないので、あれば数と名前を出します。CSS に在るクラスの使い間違いも分かりません。
 
 ## 4. Figmaを機械で書き出す
 
@@ -502,6 +502,23 @@ Figma の色が見やすさの基準に届かなくても、実装で色を変�
 本番の関門はquickではなく全体検査です。`stage_check.py` で必要な段と終了コードが届いていることを確認します。まだ確認できない段は既存の期限付き宣言で理由を記録し、0件を合格に丸めません。
 
 ブラウザで画面を読む段（8・8.5）は、検査用のサーバーのポートを固定しません。段の直前に `with_server '<サーバーを起こすコマンド @PORT@>'` と `server_config <設定.json>` を宣言し、段には `@CONFIG@` を渡します。検査ごとに空いているポートで起こし、段がどう終わっても止めます。段の途中でサーバーが止まるか入れ替わったら、段が 0 を返しても通過にしません（段の中からサーバーを止めないでください）。設定ファイルの `url`（上の例の `http://127.0.0.1:8802/…`）はそのままでよく、検査のときだけ、頭を差し替えた写しを読みます（README「環境が理由の中断を、不合格と分ける」）。
+
+### push の前に検査する
+
+```sh
+mkdir -p .githooks
+cp design/harness/ci/app-pre-push .githooks/pre-push
+chmod +x .githooks/pre-push
+git config core.hooksPath .githooks
+bash design/verify.sh at HEAD
+python3 design/harness/tools/hook_check.py
+```
+
+`core.hooksPath` は、クローンごとの設定です。リポジトリを配っても付いてこないので、**機体ごと・クローンごとに**設定します。
+設定していないと、フックは1度も呼ばれず、検査なしで push されます。
+
+push の前の検査は、押す版の写しで回します。依存や、git に入れない元データは、`design/checkout.json` に書いた物だけが写しに入ります
+（書き方は README「用意する物は `design/checkout.json` に書く」）。git が無視していて、どこにも書いていない物があれば「準備不足」で止まり、書き方が出ます。
 
 共通の「共有されているか」は案件外のレジストリを既定で読みません。隣接クローンを使う案件だけ、参照するパスを `--registry` で指定します。
 

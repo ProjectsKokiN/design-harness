@@ -24,10 +24,15 @@ assert.equal(findings([{...one, detail: 'a\n\tb'}])[0].split('\n').length, 2, '�
 const dir = mkdtempSync(join(tmpdir(), 'findings-'));
 try {
   delete process.env.HARNESS_STAGE_FINDINGS;
+  delete process.env.HARNESS_STAGE_PARENT;
   tell([one]);
   process.env.HARNESS_STAGE_FINDINGS = join(dir, 'f.txt');
   tell([one]);
   assert.match(readFileSync(join(dir, 'f.txt'), 'utf8'), /^finding\t[^\t]+\t[^\t]+\n$/);
+  // 段が直に起こしたときだけ書く。試験が自分の控えに差し替えていれば書く
+  const count = parent => { process.env.HARNESS_STAGE_PARENT = parent; tell([one]); return readFileSync(join(dir, 'f.txt'), 'utf8').split('\n').length - 1; };
+  assert.deepEqual([`1 ${join(dir, 'f.txt')}`, `${process.ppid} ${join(dir, 'f.txt')}`, '1 /other/f.txt'].map(count), [1, 2, 3], '見本に当てた道具の指摘を、段の指摘に書いた');
+  delete process.env.HARNESS_STAGE_PARENT;
 } finally { rmSync(dir, {recursive: true, force: true}); }
 // 画面の検査の入口が、書かずに終わっていないか
 const engine = new URL('../engine/', import.meta.url);

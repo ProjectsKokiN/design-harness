@@ -76,8 +76,13 @@ def say(msg=''):
 # ── 比べる ───────────────────────────────────────────────────────────
 
 def stages_of(record):
-    """段の名前 → その段の最後の結果（準備の確かめは除く）。"""
-    return {d['name']: d for d in record.get('stages') or [] if not d.get('preflight')}
+    """段の名前 → その段の結果（準備の確かめは除く）。同じ名前の段が2つ以上あれば、2つ目からは番号を付けて全部見る。"""
+    out, seen = {}, Counter()
+    for d in record.get('stages') or []:
+        if not d.get('preflight'):
+            seen[d['name']] += 1
+            out[d['name'] + (f'（{seen[d["name"]]} 回目）' if seen[d['name']] > 1 else '')] = d
+    return out
 
 
 def failed(d):
@@ -114,6 +119,7 @@ def judge(name, base, cand):
     if cand is None:
         return {**out, 'verdict': 'out', 'why': '候補では回していない段です'}
     lst = cand.get('findings')
+    out['partial'] = bool((lst or {}).get('partial'))
     if cand.get('status') == 'pass':
         better = base is not None and failed(base)
         return {**out, 'verdict': 'fixed' if better else 'pass', 'why': '基準では不合格でした' if better else None}
@@ -150,6 +156,15 @@ def count(rows, kind):
     return sum(i['n'] for r in rows if not r['note'] for i in r[kind])
 
 
+def doubts(rows):
+    """「今回増えていない」と言い切れない理由。1つでもあれば、言い切らない。"""
+    rows = [r for r in rows if not r['note']]
+    kinds = (('候補で確かめていない段', lambda r: r['verdict'] == 'not_run'), ('候補で途中で止まった段', lambda r: r['verdict'] == 'aborted'),
+             ('候補では回っていない段', lambda r: r['verdict'] == 'out'), ('指摘の一覧が途中までの段', lambda r: r.get('partial')),
+             ('増えたか分からない指摘のある段', lambda r: r['unknown']))
+    return [f'{ja}（{"、".join(names_)}）' for ja, hit in kinds for names_ in [[r['name'] for r in rows if hit(r)]] if names_]
+
+
 def show(rows, code):
     say('\n=== 基準の版との比べ ===')
     for r in rows:
@@ -165,10 +180,15 @@ def show(rows, code):
     by = Counter(r['verdict'] for r in rows if not r['note'])
     say('\n' + ' ／ '.join([*(f'{ja} {count(rows, k)} 件' for k, ja in KINDS),
                             f'未実行 {by["not_run"]} 段', f'環境中断 {by["aborted"]} 段', f'通るようになった段 {by["fixed"]}']))
-    if code == 1 and not count(rows, 'new') and not count(rows, 'unknown') and count(rows, 'old'):
+    unsure, worse = doubts(rows), sum(1 for r in rows if not r['note'] for i in r['old'] if i.get('was'))
+    if code == 1 and not count(rows, 'new') and unsure:
+        say(f'**通しません。今回増えた不合格が無いとは言えません**: {"／".join(unsure)}。')
+    elif code == 1 and not count(rows, 'new') and count(rows, 'old'):
         say('**今回増えた不合格はありません。前からの不合格が残っているので、通しません**（全部直すまで止めます）。')
     elif code:
         say('**通しません。**' + ('不合格を直してください。' if code == 1 else '確かめられていない段があります。'))
+    if worse:
+        say(f'前からの指摘のうち {worse} 種類は、値が基準と違います。良くなったか悪くなったかは見ていません（上に両方の値を出しています）。')
 
 
 # ── 控え ─────────────────────────────────────────────────────────────
@@ -254,6 +274,13 @@ def report(root, base, cand, old, new):
     return code
 
 
+def with_hint(code, record):
+    hint = verify_copy.lock_hint(record.get('undeclared_locks')) if code else None
+    if hint:
+        say(hint)
+    return code
+
+
 def commit_of(root, rev):
     return text(root, 'rev-parse', '-q', '--verify', '--end-of-options', f'{rev}^{{commit}}', ok=(0, 1, 128))
 
@@ -280,7 +307,7 @@ def run_compare(root, base, cand, command, offline=False):
         if old is None or old.get('interrupted'):
             print('基準を確かめられなかったので、比べられません。', file=sys.stderr)
             return new['exit_code'] or 2
-    return report(root, b, c, old, new)
+    return with_hint(report(root, b, c, old, new), new)
 
 
 def base_for(root, remote, remote_sha, commit):
@@ -321,6 +348,7 @@ def run_push(root, refs, remote, command, results=None, offline=False):
             print('検査を始められませんでした。push はしません。手元だけにある物（依存・元データ）は、'
                   'design/checkout.json に書いてください。', file=sys.stderr)
             continue
+        hint = verify_copy.lock_hint(record.get('undeclared_locks'))
         base = base_for(root, remote, remote_sha, sha)
         old = cached(root, base, sha, command, record) if base and base != sha else None
         if old:
@@ -328,7 +356,7 @@ def run_push(root, refs, remote, command, results=None, offline=False):
         elif base and base != sha:
             say('\n前からの不合格と今回の分を見分けるには（push は、どちらが残っていても止めます）:\n'
                 f'  bash design/verify.sh compare {base[:12]} {sha[:12]}')
-        print(f'検査が通らないので、push を止めました（{sha[:12]}）。', file=sys.stderr)
+        print(f'検査が通らないので、push を止めました（{sha[:12]}）。' + (f'\n{hint}' if hint else ''), file=sys.stderr)
     return worst
 
 
@@ -431,6 +459,27 @@ def self_test():
     ck(r['verdict'] == 'not_run' and '担当からもらう' in r['why'], f'再開に要る物を出していない: {r}')
     ck(one(stage('a', 'fail'), None)['verdict'] == 'out', '基準にだけある段が対象外でない')
     ck(one(stage('a', 'pass'), stage('a', 'not_run', [('x', 1, 'X')]))['new'], '2 で終わる道具の指摘を、不合格とみなしていない')
+    twice = stages_of({'stages': [stage('a', 'fail'), stage('a', 'pass')]})
+    ck([d['status'] for d in twice.values()] == ['fail', 'pass'], f'同じ名前の段の、先の結果を捨てた: {twice}')
+
+    # 「今回増えた不合格はありません」と言ってよいのは、確かめ終えたときだけ
+    x, ok = ('x', 1, 'X'), '今回増えた不合格はありません'
+
+    def words(b, c):
+        o, rows = io.StringIO(), compare({'stages': b}, {'stages': c})
+        with contextlib.redirect_stdout(o):
+            show(rows, exit_of({'exit_code': 1}, rows))
+        return o.getvalue()
+    a = stage('a', 'fail', [x])
+    ck(ok in words([a, stage('b', 'pass')], [a, stage('b', 'pass')]), '全部確かめて前からの分だけなのに、そう言わない')
+    ck(ok in words([a, stage('b', 'pass', note=True)], [a, stage('b', 'not_run', note=True)]), '報せの段で、言えなくなった')
+    for name, b, c in (('途中までの一覧', [a], [stage('a', 'fail', [x], ['60画面を測れない'])]), ('未実行', [a, stage('b', 'pass')], [a, stage('b', 'not_run', reason='blocked')]),
+                       ('時間切れ', [a, stage('b', 'pass')], [a, stage('b', 'aborted', reason='timeout', timeout=5)]), ('消えた段', [a, stage('b', 'pass')], [a])):
+        said = words(b, c)
+        ck(ok not in said and '今回増えた不合格が無いとは言えません' in said and ('a' if name == '途中までの一覧' else 'b') in said.split('言えません**: ')[1], f'{name}があるのに、増えていないと言った: {said}')
+    said = words([a, stage('b', 'pass'), stage('b', 'pass')], [a, stage('b', 'fail'), stage('b', 'pass')])
+    ck(ok not in said and '新規 1 件' in said, f'同じ名前の段の、先の不合格を見落とした: {said}')
+    ck('値が基準と違います' in words([stage('a', 'fail', [('x', 1, '1px')])], [stage('a', 'fail', [('x', 1, '300px')])]), '値の違う指摘を、違うと言っていない')
     ck(not stages_of({'stages': [stage('a', 'fail', preflight=True)]}), '準備の確かめを段として数えた')
 
     with tempfile.TemporaryDirectory() as td:

@@ -21,7 +21,9 @@ Tailwind は、知らないクラス（綴りの誤り・テーマに無いト�
 ## 見ていないもの
 
 - 変数・props・CSS Modules（`styles.x`）で渡すクラス、`` `bg-${色}` `` のように組み立てる名前。**場所の数を毎回出します**
-- `cva` など、クラスと設定の名前が混ざる呼び出し。CSS に在るが、当てる所を間違えたクラス
+- 知らない関数の呼び出し（`buttonVariants({variant: "outline"})`・`.map(…)` など）の中。クラスと設定の値が混ざり、見分けられません。**この場所も数えます**
+- `cva` の定義。CSS に在るが、当てる所を間違えたクラス
+- `.vue`・`.astro`・`.svelte` など、読めない形の画面のファイル。**あれば、数を毎回出します**
 - CSS が古いかどうか。**組み立ての段のあとに回してください**（`--after`）
 
 終了コード: 0 = 全部ある / 1 = 無いクラスか、要らなくなった `allow` がある / 2 = 確かめられない（CSS が無い・クラス 0 件・設定の間違い）
@@ -44,8 +46,15 @@ ATTR = re.compile(r'''(?<![\w.-])(?:className|class)\s*=\s*(?:"([^"]*)"|'([^']*)
 CALL = re.compile(r'(?<![\w.$])(?:clsx|cn|classNames|twMerge)\s*(\()')
 MARK = re.compile(r'(?:group|peer)(?:/[\w-]+)?')
 TOKEN = re.compile(rf'{STRING}|`|[{{}}()\[\]]', re.S)
-#: 文字を比べたり引いたりする所。中の文字列はクラスではない（.includes('x')・map['x']）。.concat() は足すだけ
-ASKS = re.compile(r'\.\s*(?!concat\b)[\w$]+\s*\($|[\w$)\]]\s*\[$')
+UNREAD = {'.vue', '.astro', '.svelte', '.mdx', '.hbs', '.ejs', '.erb', '.php'}
+#: 注釈。文字列の中（accept="image/*"）と、語に続く /*（本文の image/*・src/**/*.ts）は注釈ではない
+NOTES = re.compile(r'''(?P<keep>"(?:\\.|[^"\\\n])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(?<![\w*.])/\*.*?\*/|<!--.*?-->|(?<=[\n;{}])[ \t]*//[^\n]*''', re.S)
+#: 呼び出しの名前（optional call と型の引数つきも）。前に語が無い ( は、ただの囲み
+CALLEE = re.compile(r'(?:(\.)\s*)?([\w$]+)\s*(?:<[^<>()]*>\s*)?(?:\?\.\s*)?$')
+KEYWORDS = {'return', 'typeof', 'case', 'in', 'of', 'if', 'await', 'void', 'else', 'do', 'yield', 'default', 'extends'}
+KNOWN = {'clsx', 'cn', 'classNames', 'twMerge'}
+#: 比べる・選ぶ・つなぐだけの物。中の文字列はクラスではないので、見ていない所にも数えない
+ASKS = {'filter', 'join', 'includes', 'some', 'every', 'has', 'indexOf', 'findIndex', 'startsWith', 'endsWith', 'trim', 'test', 'at', 'slice'}
 ASKED = re.compile(r'\s*\??\.\s*(?:includes|indexOf|some|every|find|findIndex)\b')
 
 
@@ -86,6 +95,21 @@ def template(src, i):
     return texts, holes, i + 1
 
 
+def called(src, i):
+    """`src[i]` の開き括弧の中を、読む(None)・読まない('skip')・知らない関数なので読まない('unread')・必ず読む('read')。"""
+    before = src[max(0, i - 120):i]
+    m = CALLEE.search(before)
+    if src[i] == '[':
+        return 'skip' if re.search(r'[)\]]\s*$', before) or m and m[2] not in KEYWORDS else None
+    if src[i] != '(':
+        return None
+    if not m:
+        return 'unread' if re.search(r'[)\]]\s*(?:\?\.\s*)?$', before) else None
+    if m[1]:
+        return None if m[2] == 'concat' else 'skip' if m[2] in ASKS else 'unread'
+    return None if m[2] in KEYWORDS else 'read' if m[2] in KNOWN else 'unread'
+
+
 def block(src, i):
     """`src[i]` の開き括弧から、対になる閉じ括弧の次まで。(中の文字列 [(位置, 字)], 次の位置, 読めない所の数)。"""
     out, unread, end, stack = [], 0, None, []         # stack: (中を読まないか, 開いたときの件数)
@@ -95,37 +119,41 @@ def block(src, i):
             return out, len(src), unread + 1
         t, i = m[0], m.end()
         if t in '{([':
-            stack.append((bool(stack) and (stack[-1][0] or t != '{' and bool(ASKS.search(src[max(0, i - 80):i]))), len(out)))
+            how = called(src, i - 1) if stack else 'read'
+            mute = bool(stack) and stack[-1][0]
+            unread += how == 'unread' and not mute
+            # 知らない関数の中でも、cn(…) の中はクラス
+            stack.append((how != 'read' and (mute or how is not None), len(out)))
         elif t in '})]':
-            mute, had = stack.pop()
-            if mute or t == ']' and ASKED.match(src, i):
+            _, had = stack.pop()
+            if t == ']' and ASKED.match(src, i):
                 del out[had:]
             if not stack:
                 end = i
         elif t == '`':
             texts, holes, i = template(src, m.start())
-            for n, (at, s) in enumerate(texts):
+            for n, (at, s) in enumerate(() if stack[-1][0] else texts):
                 # 埋め込みにくっついた語（bg-${色}）は、名前が決まらない
                 left = n > 0 and s[:1].strip() != ''
                 right = n < len(holes) and s[-1:].strip() != ''
                 words = [(w.start(), w[0]) for w in re.finditer(r'\S+', s)]
                 keep = words[1 if left else 0:len(words) - (1 if right else 0)]
                 out += [(at + p, w) for p, w in keep]
-            for n, (a, b) in enumerate(holes):
+            for n, (a, b) in enumerate(() if stack[-1][0] else holes):
                 if texts[n][1][-1:].strip() or texts[n + 1][1][:1].strip():
                     unread += 1
                     continue
                 inner, _, odd = block('(' + src[a:b] + ')', 0)
                 out += [(a + p - 1, w) for p, w in inner]
                 unread += odd or not inner
-        elif not re.search(r'[=!]==?\s*$', src[:m.start()][-6:]) and not re.match(r'\s*[=!]==?', src[i:i + 6]):
+        elif not stack[-1][0] and not re.search(r'[=!]==?\s*$', src[:m.start()][-6:]) and not re.match(r'\s*[=!]==?', src[i:i + 6]):
             out.append((m.start() + 1, t[1:-1]))        # 比べる相手の文字（tab === 'home'）はクラスではない
     return out, end, unread
 
 
 def written(path):
     """そのファイルに書いてあるクラス [(行, クラス)] と、名前が決まらない所の数。"""
-    src = re.sub(r'/\*.*?\*/|<!--.*?-->|(?<=[\n;{}])[ \t]*//[^\n]*', blank, '\n' + path.read_text(encoding='utf-8'), flags=re.S)
+    src = NOTES.sub(lambda m: m[0] if m['keep'] else blank(m), '\n' + path.read_text(encoding='utf-8'))
     found, unread, done = [], 0, 0
     spots = [(m, 'attr') for m in ATTR.finditer(src)] if path.suffix in MARKUP else []
     spots += [(m, 'call') for m in CALL.finditer(src)]
@@ -169,12 +197,15 @@ def check(conf, root):
     if not known:
         raise CannotTell('組み立てた CSS から、クラスを1つも読めません')
     gone = [root / x for x in conf['exclude']]
-    allow, used, missing, seen, unread = {a['class'] for a in conf['allow']}, set(), [], 0, 0
+    allow, used, missing, seen, unread, other = {a['class'] for a in conf['allow']}, set(), [], 0, 0, []
     for s in conf['sources']:
         if not (root / s).exists():
             raise CannotTell(f'sources のパスがありません: {s}')
         for p in sorted([root / s] if (root / s).is_file() else (root / s).rglob('*')):
-            if p.suffix not in CODE or not p.is_file() or 'node_modules' in p.parts or any(p == g or g in p.parents for g in gone):
+            if not p.is_file() or 'node_modules' in p.parts or any(p == g or g in p.parents for g in gone):
+                continue
+            if p.suffix not in CODE:
+                other += [p.relative_to(root).as_posix()] if p.suffix in UNREAD else []
                 continue
             rows, odd = written(p)
             seen, unread = seen + len(rows), unread + odd
@@ -186,8 +217,8 @@ def check(conf, root):
                 else:
                     missing.append((p.relative_to(root).as_posix(), line, name))
     if not seen:
-        raise CannotTell('コードから、クラスを1つも読めません。sources を確かめてください')
-    return {'css': len(files), 'seen': seen, 'unread': unread, 'missing': missing, 'stale': sorted(allow - used)}
+        raise CannotTell('コードから、クラスを1つも読めません。sources を確かめてください' + (f'（読めない形のファイルが {len(other)} 件: {other[0]} など）' if other else ''))
+    return {'css': len(files), 'seen': seen, 'unread': unread, 'other': other, 'missing': missing, 'stale': sorted(allow - used)}
 
 
 def main(argv=None):
@@ -210,7 +241,9 @@ def main(argv=None):
     _findings.tell([(f'{p} {n}', f'{p}:{line} {n} が CSS に無い') for p, line, n in r['missing']]
                    + [(f'allow {n}', f'allow の {n} が要らない') for n in r['stale']])
     print(f'クラス {r["seen"]} 件・無い物 {len(r["missing"])} 件（CSS {r["css"]} ファイル）'
-          + (f'。名前が決まらず見ていない所 {r["unread"]} か所（変数・CSS Modules・組み立てる名前）' if r['unread'] else ''))
+          + (f'。名前が決まらず見ていない所 {r["unread"]} か所（変数・CSS Modules・組み立てる名前・知らない関数の中）' if r['unread'] else ''))
+    if r['other']:
+        print(f'**見ていないファイル {len(r["other"])} 件**（読めない形）: {"、".join(r["other"][:5])}{" ほか" if len(r["other"]) > 5 else ""}')
     return 1 if r['missing'] or r['stale'] else 0
 
 
@@ -252,9 +285,24 @@ def self_test():
         ck(go('<a className={["p-4", on && "nai"].join(" ")}/>')[0] == 1 and go('<a className={"p-4 ".concat("nai")}/>')[0] == 1, '配列か concat のクラスを読んでいない')
         for body, at in (('<a\n className="p-4 nai"/>', 'a.tsx:2 nai'), ('<a className={on ? "nai" : "p-4"}/>', 'nai'), ('<a className={`p-4 nai ${x}`}/>', 'nai'),
                          ('<a className={`p-4 ${on ? "nai" : ""}`}/>', 'nai'), ('<a className={cn(["p-4", on && "nai"])}/>', 'nai'),
-                         ('<a className={f({a: 1}, "nai")} id="p"/>', 'nai')):
+                         ('<input accept="image/*"/><p className="nai"/>{/* 注釈 */}', 'nai'), ("<input accept='image/*,.pdf'/><p>don't</p><p className='nai'/>{/* a */}", 'nai'),
+                         ('<p>image/* と src/**/*.ts</p><p className="nai"/>{/* a */}', 'nai'), ('const g = `src/*`;<p className="nai"/>/* a */', 'nai'),
+                         ('<a className={f(cn("nai"))}/>', 'nai'), ('<a className={cn(bv({size: "sm"}), "nai")}/>', 'nai'), ('<a className={(on && "nai")}/>', 'nai')):
             rc, out = go(body)
             ck(rc == 1 and at in out and '無い物 1 件' in out, f'無いクラスを通した: {body} {out}')
+        for body, n in (('<a className={bv({variant: "outline", size: "sm"})}/>', 1), ('<a className={cn("p-4", bv({variant: "outline"}), f?.("x"), g<T>("y"), h("a")("b"))}/>', 5),
+                        ('<a className={xs.map(x => "nai").join(" ")}/>', 1), ('<a className={cn("p-4", bv({a: `x ${y}`}))}/>', 1), ('<a className={cn("p-4", f(g("x")))}/>', 1)):
+            rc, out = go('<b className="p-4"/>' + body)
+            ck(rc == 0 and f'見ていない所 {n} か所' in out, f'知らない関数の中を読んだか、数えていない: {body} {out}')
+        (root / 'src/skip/b.vue').write_text('', encoding='utf-8')
+        ck('見ていないファイル' not in go('<b className="p-4"/>')[1], '外したフォルダのファイルを数えた')
+        conf2 = json.dumps({'css': ['*.css'], 'sources': ['src']})
+        conf.write_text(conf2, encoding='utf-8')
+        (root / 'src/skip/x.tsx').write_text('<a className="p-4"/>', encoding='utf-8')
+        o = io.StringIO()
+        with contextlib.redirect_stdout(o):
+            main(['--config', str(conf), '--root', str(root)])
+        ck('見ていないファイル 1 件' in o.getvalue() and 'src/skip/b.vue' in o.getvalue(), f'読めない形のファイルを言っていない: {o.getvalue()}')
         ck(go('const x = cn("nai")', 'a.ts')[0] == 1 and go('<p class="nai">', 'a.html')[0] == 1, '.ts の呼び出しか .html を見ていない')
         ck(go('<a className={`p-4 p${on ? "-4" : "-9"} md:flex`}/>')[0] == 0, '組み立てる名前の切れ端を、クラスとして読んだ')
         rc, out = go('<a className={`p-4 bg-${c}`}/><a className={styles.x}/>')

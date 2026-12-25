@@ -53,10 +53,14 @@ def _git(args, cwd):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def in_ci():
+    return os.environ.get("HARNESS_MACHINE") == "CI" or bool(os.environ.get("CI"))
+
+
 def check(root: Path, want=".githooks", hook="pre-push"):
     """`(終了コード, 行の一覧)` を返す。"""
     out = []
-    if os.environ.get("HARNESS_MACHINE") == "CI" or os.environ.get("CI"):
+    if in_ci():
         return 0, ["押す前の関門: CI なので見ません（CI は push しません）"]
 
     inside = _git(["rev-parse", "--is-inside-work-tree"], root)
