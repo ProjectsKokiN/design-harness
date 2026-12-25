@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolver } from './web_color.mjs';
 import { citationError, filled, isMap, loadDecisions, sayWhy, shapeError, unread, waiting } from './web_declared.mjs';
-import { arrive, checkSteps, exitCode, named, open, pickBrowsers, runPlan } from './web_run.mjs';
+import { arrive, checkSteps, exitCode, LINUX, named, OnTop, open, pickBrowsers, read, runPlan } from './web_run.mjs';
 
 const NEAR = 0.1;                    // 計算後の値の端数
 const WEIGHTS = {thin: 100, hairline: 100, extralight: 200, ultralight: 200, light: 300, demilight: 350, regular: 400, normal: 400, book: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, black: 900, heavy: 900};
@@ -163,7 +163,7 @@ export async function check(config, base = '.') {
       // あとから出る字も測る。続けて測った3回が同じになるまで待つ
       let seen, text = '', same = 0;
       for (const end = Date.now() + (config.settleMs ?? 5000); same < 3 && Date.now() < end;) {
-        seen = await page.evaluate(collect, ignore);
+        seen = await read(page, collect, ignore);
         const now = JSON.stringify(seen);
         same = now === text ? same + 1 : 1; text = now;
         if (same < 3) await page.waitForTimeout(300);
@@ -175,7 +175,7 @@ export async function check(config, base = '.') {
       const bad = all.filter(s => !table.some(t => hits(s, t)));
       off.get(name).push(...bad.map(s => ({key: keyOf(s), page: p.name, target: s.target})));
       rows.push({...where, status: 'checked', texts: all.length, ignored: ignored.reduce((a, b) => a + b, 0), hidden, off: bad.length});
-    } catch (e) { rows.push({...where, status: 'failed', check: 'open', target: p.url, detail: String(e)}); }
+    } catch (e) { rows.push(e instanceof OnTop ? {...where, status: 'unverified', why: e.message} : {...where, status: 'failed', check: 'open', target: p.url, detail: String(e)}); }
     finally { await context.close(); }
   });
   // 外した字は、数と理由を出す。どのページでも当たらない ignore は、古い宣言として落とす（測れなかったページがあるうちは言わない）
@@ -211,6 +211,7 @@ export async function check(config, base = '.') {
     'page を書かない known は、全部のページの合計で数えます。あるページで減って別のページで増えると、合計が同じなら分かりません',
     'transform・zoom で縮めた字は、縮める前の大きさで見ています。入力欄の薄い案内文（placeholder）の字は見ていません',
     `見たブラウザは ${browsers.join('・')} だけです`,
+    LINUX,
   ]};
 }
 
