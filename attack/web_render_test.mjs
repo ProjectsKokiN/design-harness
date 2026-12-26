@@ -296,6 +296,11 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
     '省略した長い題名を隠す箱': ['occluded', `<div style="position:relative;width:160px">${line('white-space:nowrap', '枠の幅に入り切らない題名の文字列'.repeat(5))}<i style="position:absolute;inset:0;background:#fff"></i></div>`],
     '省略した題名の右半分を隠す箱': ['occluded', `<div style="position:relative;width:160px">${line('white-space:nowrap')}<i style="position:absolute;inset:0 0 0 50px;background:#fff"></i></div>`],
     '枠が低くて読めない省略した題名': ['occluded', `<div style="height:8px;overflow:auto">${line('white-space:nowrap')}</div>`],
+    // スクロール枠の左は、送っても戻せない。省略の指定があっても、枠の外へはみ出した字は読めない
+    'スクロール枠の左へはみ出した省略した題名': ['occluded', `<div style="width:200px;overflow:auto">${line('white-space:nowrap;margin:0 0 0 -60px')}</div>`],
+    'スクロール枠の左へはみ出した、省略の起きない短い題名': ['occluded', `<div style="width:200px;overflow:auto">${line('white-space:nowrap;margin:0 0 0 -60px', '短い題名の文字')}</div>`],
+    '中央寄せの横送りで、左端が戻せない題名': ['occluded', `<div style="width:300px;overflow-x:auto;display:flex;justify-content:center"><div style="flex:none">${line('white-space:nowrap;margin:0', '一番目の見出し')}</div>${'<div style="flex:none;width:120px">見出し</div>'.repeat(2)}</div>`],
+    '幅の潰れたスクロール枠の省略した題名': ['occluded', `<div style="width:6px;overflow-x:auto">${line('white-space:nowrap')}</div>`],
     '折り返して重なる行': ['spill', line('line-height:8px')], '高さ0の行': ['spill', line('line-height:0;overflow:visible;margin:20px 0')],
   };
   const good = {
@@ -307,6 +312,8 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
     '隣の列がある省略した題名': `<div style="display:flex">${line('white-space:nowrap;flex:none', '枠の幅より少し長い題名の文字列')}<ul style="margin:0;padding:0;list-style:none;position:relative;background:#fff;width:200px"><li>隣の列の題名の文字</li></ul></div>`,
     '隣の列がある、中のリンクごと切った題名': `<div style="display:flex">${line('white-space:nowrap;flex:none', '<a href="#">枠の幅より少し長い題名の文字列</a>')}<div style="position:relative;background:#fff;width:200px">隣の列の題名の文字</div></div>`,
     'スクロール枠の右端の省略した題名': `<div style="width:170px;overflow:auto">${line('white-space:nowrap', '枠の幅より少し長い題名の文字列')}</div>`,
+    '横へ送れば読める省略した題名': `<div style="width:200px;overflow-x:auto"><div style="width:500px"><div style="margin-left:120px">${line('white-space:nowrap')}</div></div></div>`,
+    '縮めて出したスクロール枠の省略した題名': `<div style="width:200px;overflow-x:auto;transform:scale(.8);transform-origin:0 0">${line('white-space:nowrap')}</div>`,
     '中のリンクごと切った文': line('white-space:nowrap', '<a href="#">枠の幅に入り切らない</a>ので、終わりが点々になる長い題名'),
   };
   const names = [...Object.keys(bad), ...Object.keys(good)];

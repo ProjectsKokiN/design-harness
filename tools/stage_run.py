@@ -58,7 +58,8 @@ JSON で控えます。控えを読んでまとめるのは `stage_result.py` �
     server_died    段の途中で、検査用のサーバーが自分の物として答えなくなった（落ちた・止められた・
                    同じポートをほかの誰かが取った）。**段が 0 を返しても、通過にしません**
     env_reported   段が自分で「環境の理由で止めた」と書いた（下）
-    killed         段が、外からの合図（SIGTERM・SIGINT・SIGHUP・SIGKILL）で止まった。止まる前に違反を書いていれば
+    killed         段が、外からの合図（SIGTERM・SIGINT・SIGHUP・SIGKILL）で止まったか、シェル越しの同じ番号
+                   （128 + 番号）で終わった。後の方は、段が自分で返した番号かもしれない。止まる前に違反を書いていれば
                    不合格のまま。段の中身の異常終了（SEGV・ABRT など）は、ここに入れない。
                    **終了コードは 2 にせず段のまま**（宣言で関門を通さないため）
 
@@ -213,7 +214,7 @@ REASON_JA = {
     'port_conflict': '環境の衝突（ポート）',
     'server_died': '環境の衝突（検査用のサーバーが途中で止まった）',
     'env_reported': '段が環境の理由で止めたと書いた',
-    'killed': '段が外から止められた',
+    'killed': '段が外から止められたか、同じ番号で終わった',
     'server_failed': '検査用のサーバーが起きない',
     'server_not_ready': '検査用のサーバーが答えない',
 }
@@ -254,6 +255,15 @@ def killed_by(rc):
     if not isinstance(rc, int):
         return None
     return KILL_SIGNALS.get(-rc if rc < 0 else rc - 128)
+
+
+def killed_ja(rc):
+    """外からの合図で終わった段の言い方。**シェル越しの番号（128 + 番号）では、止められたとは言い切らない**——
+    段が自分でその番号を返すこともある（git は使い方の間違いを 129 で返し、件数を終了コードにする道具もある）。
+    """
+    if isinstance(rc, int) and rc < 0:
+        return f'外からの合図（{killed_by(rc)}）で止まりました（終了コード {rc}）'
+    return f'終了コード {rc} で終わりました。外からの合図（{killed_by(rc)}）で止められたか、段が自分でこの番号を返したかは、番号だけでは分かりません'
 
 
 def exit_code_of(status, rc):
@@ -1006,8 +1016,8 @@ def _run_guarded(name, cmd, timeout, repeat, result_file, rec, stop, stop_here,
         status, reason = 'aborted', 'disk_full'
     if killed_by(rc) and not timed_out:
         rec['signal'] = killed_by(rc)
-        print(f'段「{name}」は、外からの合図（{killed_by(rc)}）で止まりました（終了コード {rc}）。'
-              + ('**書き残した違反があるので、不合格にします。**' if status == 'fail' else '違反かどうかは分かりません。**関門は通しません。**回し直してください'),
+        print(f'段「{name}」は、{killed_ja(rc)}。'
+              + ('**書き残した違反があるので、不合格にします。**' if status == 'fail' else '違反かどうかは分かりません。**関門は通しません。**' + ('回し直してください' if rc < 0 else '回し直しても同じ番号なら、段の出力を見てください')),
               file=sys.stderr)
     if aborts:
         rec['aborts'] = aborts
@@ -1489,6 +1499,10 @@ def _self_test_body():
         check(exit_code_of('aborted', code) == code, f'**外から止められた段（{code}）を 2 にした。宣言で関門を通ってしまう**')
         check(classify(code, False, True, [], failed=['違反']) == ('fail', 'violation') and exit_code_of('fail', code) == 1,
               f'**止められる前に書いた違反（{code}）が消えた**')
+    check('で止まりました' in killed_ja(-15) and 'SIGTERM' in killed_ja(-15), 'じかに止められた段を、止められたと言わない')
+    for code in (129, 130, 137, 143):
+        check('分かりません' in killed_ja(code) and '止まりました' not in killed_ja(code) and str(code) in killed_ja(code),
+              f'**段が自分で返したかもしれない番号（{code}）を、止められたと言い切った**')
     for code in (-11, -6, 139, 134, 128, 126):
         check(classify(code, False, True, []) == ('fail', 'violation'), f'段の中身の異常終了（{code}）を、外から止めたことにした')
     for code in (1, 3, 127):

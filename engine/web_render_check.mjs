@@ -1133,13 +1133,19 @@ function collect({allow, ignore, still}) {
     let holder = el, hs = cs;
     while (hs.display === 'inline' && holder.parentElement) { holder = holder.parentElement; hs = getComputedStyle(holder); }
     const dotted = hs.textOverflow !== 'clip' && hardClip(hs.overflowX) && !/^(vertical|sideways)/.test(hs.writingMode) ? S.clip({l: -Infinity, t: -Infinity, r: Infinity, b: Infinity}, holder) : null;
-    const seenPart = k => { const l = Math.max(k.l, dotted.l), r = Math.min(k.r, dotted.r); return r > l ? {...k, l, r} : k; };
+    const within = (k, side) => { const l = Math.max(k.l, side.l), r = Math.min(k.r, side.r); return r > l ? {...k, l, r} : k; };
+    // 「スクロールすれば読めるか」には、省略した枠だけで縮めた字を渡す。外側のスクロール枠でも縮めると、枠の外へはみ出して読めない分まで消える
+    let own = null;
+    if (dotted) {
+      const q = holder.getBoundingClientRect(), z = holder.offsetWidth ? q.width / holder.offsetWidth : 1, l = q.left + holder.clientLeft * z;
+      own = {l, r: l + holder.clientWidth * z};
+    }
     const range = document.createRange();
     const linesByText = [];
     for (const n of el.childNodes) {
       if (n.nodeType !== 3 || !n.textContent.trim()) continue;
       range.selectNodeContents(n);
-      linesByText.push([...range.getClientRects()].map(q => { const ink = S.ink(n, cs, q); return Object.assign(q, {ink: dotted ? seenPart(ink) : ink}); }));
+      linesByText.push([...range.getClientRects()].map(q => { const ink = S.ink(n, cs, q); return Object.assign(q, {ink: dotted ? within(ink, dotted) : ink, whole: own ? within(ink, own) : ink}); }));
     }
     const lines = linesByText.flat();
     const canReadLines = axis => lines.length > 0 && lines.every(line => reachable(ancestors, line, axis));
@@ -1174,7 +1180,7 @@ function collect({allow, ignore, still}) {
     for (const textLines of linesByText) {
       for (const line of textLines) {
         const x = dotted ? (line.ink.l + line.ink.r) / 2 : line.left + line.width / 2, y = line.top + line.height / 2;
-        const stuck = x < cl || x > cr || y < ct || y > cb ? null : S.stuck(el, line.ink);
+        const stuck = x < cl || x > cr || y < ct || y > cb ? null : S.stuck(el, line.whole);
         if (stuck && !allowed('occluded', el, stuck)) { push('occluded', el, `${desc(stuck)} をスクロールしても読めない（枠の見える大きさ ${stuck.clientWidth}×${stuck.clientHeight}）`, stuck); break; }
         if (x < 0 || y < 0 || x >= vw || y >= vh) continue;
         if (x < cl || x > cr || y < ct || y > cb) { S.pass('枠に切られて描かれない行', el); continue; }

@@ -141,6 +141,9 @@ def why_of(d):
     if reason == 'uncalled':
         return 'verify.sh に書いてありますが、この回に呼ばれていません（if で囲んで飛ばしていないか）'
     if reason == 'killed':
+        code = d.get('exit_code')
+        if isinstance(code, int) and code > 0 and sr.killed_by(code):
+            return f'{sr.killed_ja(code)}。回し直しても同じ番号なら、段の出力を見てください'
         return f'段が外からの合図（{d.get("signal") or "番号の控えなし"}）で止まりました。回し直してください'
     if reason == 'interrupted':
         if d.get('signal') == 'parent_gone':
@@ -529,7 +532,8 @@ def self_test() -> int:
     check('予定 9 件のうち 4 件まで' in why_of({'reason': 'timeout', 'timeout': 5, 'progress': part})
           and '5 件は測っていません' in why_of({'reason': 'violation', 'exit_code': 1, 'progress': part}),
           '途中経過を、まとめに出していない')
-    check('SIGTERM' in why_of({'reason': 'killed', 'signal': 'SIGTERM'}), '外から止められた段の、合図の名前を言わない')
+    check('SIGTERM' in why_of({'reason': 'killed', 'signal': 'SIGTERM', 'exit_code': -15}), '外から止められた段の、合図の名前を言わない')
+    check('分かりません' in why_of({'reason': 'killed', 'signal': 'SIGHUP', 'exit_code': 129}), '**段が自分で 129 を返したかもしれないのに、止められたと言い切った**')
     check(why_of({'reason': 'interrupted'}) == '止める合図で止めました'
           and why_of({'reason': 'disk_low'}) == sr.REASON_JA['disk_low']
           and why_of({'reason': 'env_reported'}) == '理由が書かれていません'
