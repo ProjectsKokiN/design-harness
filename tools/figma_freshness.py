@@ -159,7 +159,11 @@ def get(url: str) -> dict:
             print(f'Figma に繋がりません: {e}', file=sys.stderr)
             print('  **鮮度を確かめられませんでした。**回線が戻ってから回し直してください。',
                   file=sys.stderr)
-        elif e.later:   # 途中で切れた応答・回数の制限（429）・Figma の側の障害（500 番台）
+        elif e.status is not None and 500 <= e.status <= 599:     # 大きすぎる頼み方でも返ることがある。原因を言い切らない（#258）
+            print(f'Figma を読めませんでした: {e}', file=sys.stderr)
+            print('  **鮮度を確かめられませんでした。**Figma の側の障害かもしれません。時間を置いて回し直してください。'
+                  '何度も同じなら、読む範囲（FILE_KEY・ページの宣言）が大きすぎないかを見てください。', file=sys.stderr)
+        elif e.later:   # 途中で切れた応答・回数の制限（429）
             print(f'Figma を読めませんでした: {e}', file=sys.stderr)
             print('  **鮮度を確かめられませんでした。**設定の間違いではありません。時間を置いて回し直してください。',
                   file=sys.stderr)
@@ -1840,6 +1844,8 @@ def self_test() -> int:
             rc, text = stopped(local)
             cases.append((f'部品の失敗（{kind}・{status}）で、次にすることを取り違えない',
                           [t for t in (FIX, LATER, LINE) if t in text] == [todo]))
+            if status in (500, 503):        # 大きすぎる頼み方でも返る。原因を言い切らない（#258）
+                cases.append((f'{status} の原因を言い切らない', '設定の間違いではありません' not in text and '大きすぎないか' in text))
             cases.append((f'部品の失敗（{kind}・{status}）を 2 で受ける（rc={rc}）',
                           rc == 2 and f'にせの失敗（{kind}）' in text and word in text and FAKE not in text
                           and not hits))

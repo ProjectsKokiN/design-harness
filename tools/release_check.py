@@ -96,6 +96,7 @@ def approves(said, operation):
     verb = rf'(?:(?:(?:{op})を?)?(?:進め|すすめ|実行し|行っ|やっ)|(?:{op})を?し|承認し)て'
     yes = (rf'{verb}{please}|(?:進める|進めます|進めましょう|(?:{op})(?:する|します|しましょう)|実行する|承認(?:する|します)?)'
            rf'|(?:(?:{op})を?)?(?:よろしく)?お願い(?:し|いたし|致し)ます|(?:はい|うん|ええ|オッケー|オーケー|OK|yes)(?:です)?(?:よ|ね)?'
+           rf'|(?:{op})(?:は|も)?(?:OK|オッケー|オーケー)(?:です)?(?:よ|ね)?|(?:(?:{op})を?)?どうぞ|(?:{op})して(?:も)?(?:いい|良い|よい)です(?:よ)?'
            r'|(?:いい|よい)ですよ|良いです(?:よ|ね)?|問題(?:ない|無い|なし|無し|ありません)(?:です)?(?:ので|から)?(?:よ|ね)?')
     aside = (r'大丈夫です|いいです|わかりました|分かりました|了解(?:です|しました)?|承知しました|確認しました|ありがとう(?:ございます)?|では|それでは|じゃあ'
              r'|(?:この|その)(?:内容|まま|形)で|[それこ]れで|\((?:推奨|おすすめ|recommended)\)')
@@ -220,6 +221,9 @@ def stages_of(root, c, target):
     need(path.is_file(), f'{path.name} がありません')
     steps = [n for kind, n in sres.declared_stages(path) if kind == 'step']
     steps += [n for n in words(c.get('allStages', []), 'allStages', empty=True) if n not in steps]
+    # 名前に変数のある段は、実際の名前が分からない。一覧に無いまま if などで飛ばすと、要る段が抜けたことに気づけない（#251）
+    loose = [n for kind, n, form in sres.variable_stages(path) if kind == 'step' and not any(form.fullmatch(s) for s in steps)]
+    need(not loose, f'名前に変数のある段は、実際の名前を {CONFIG} の allStages に並べてください（呼ばれなくても気づけないため）: {"・".join(loose)}')
     need(steps, f'{path.name} から段を1つも読めません。必須の段の名前を {CONFIG} の allStages に並べてください')
     owners = {}
     for name, t in c['targets'].items():
@@ -326,7 +330,8 @@ def judge(root, c, target, commit, record=None):
     lost = [s for s, got in by.items() if s not in want and s not in out and not all(r.get('note') for r in got)]
     need(not lost, f'**検査の控えに、{CONFIG} の設定に無い段があります。**要る段か決まっていないので、公開の判定をしません: '
          + '、'.join(f'{s}（{sr.STATUS_JA.get(by[s][-1].get("status"), "結果が読めない")}）' for s in lost)
-         + f'。{CONFIG} の allStages に足してください（1つの成果物だけの段なら、その stages にも）')
+         + f'。{CONFIG} の allStages に足してください（1つの成果物だけの段なら、その stages にも）。'
+         + '落とさない報せの段なら、足さずに、その段を回す stage_run.py に --note を付けて回し直してください')
     fails, holes, passed = [], {}, 0
     for s in want:
         got = by.get(s, [])
@@ -413,7 +418,7 @@ def question(c, e):
     held = [f'・{s}: 代わりに「{by}」で確かめます（{u} まで）' for s, by, u in what['instead']]
     return no, '\n'.join([f'公開の確認 {no}', f'成果物: {e["target"]}（{t.get("what", "")}）', f'出し先: {e["environment"]}（{env.get("where", "")}）',
                           f'操作: {e["operation"]}', f'版: {e["commit"][:12]}', '検査が全部通ったときだけ行います' + ('。ただし次の段は、確かめられないまま進めます' if held else ''), *held,
-                          f'この承認の期限: {e.get("until") or "なし"}', 'この内容で進めてよいですか。'])
+                          f'この承認の期限: {e.get("until") or "なし"}', 'この内容で進めてよいですか。（答え方の例: 「はい」「進めてください」）'])
 
 
 def bare(s):
@@ -659,6 +664,14 @@ def pushed(root, refs):
     return out
 
 
+def others(root, refs):
+    """押す物のうち、公開の先ではない行（#251）。**公開の判定は成果物の段しか回さない**ので、残りは呼ぶ側が全部の検査で見る。削除は送る中身が無い。"""
+    refs_out = {o.get('ref') for t in load(root)['targets'].values() for e in t.get('environments', {}).values() for o in e['operations'].values()}
+    rows = [x.split() for x in refs.splitlines() if x.strip()]
+    need(all(len(x) == 4 for x in rows), 'push の一覧を読めません')
+    return [' '.join(x) for x in rows if x[2] not in refs_out and set(x[1]) != {'0'}]
+
+
 def plan(root, target, start, skip):
     """検査を始める。前の控えを消し、回さない段を書き出す。"""
     c = load(root)
@@ -680,6 +693,7 @@ def main(argv=None, roots=None):
         ap.add_argument(k)
     ap.add_argument('--instead', action='append', default=[])
     ap.add_argument('--before', type=int, default=0)
+    ap.add_argument('--rest', action='store_true', help='push で、公開の先ではない行だけを出す')
     ap.add_argument('--self-test', action='store_true')
     a = ap.parse_args(argv)
     if a.self_test:
@@ -688,7 +702,7 @@ def main(argv=None, roots=None):
     try:
         need(a.command, 'plan・record・judge・ask・approve・push のどれかが要ります')
         if a.command == 'push':
-            lines = ['\t'.join(x) for x in pushed(a.root, sys.stdin.read())]
+            lines = others(a.root, sys.stdin.read()) if a.rest else ['\t'.join(x) for x in pushed(a.root, sys.stdin.read())]
         elif a.command == 'plan':
             need(a.start, '--start が要ります')
             lines = plan(a.root, a.target, a.start, a.skip_file)
@@ -857,6 +871,9 @@ def self_test():
         ck(rc == 0 and 'app\tproduction\t公開' in text and 'old' not in text, f'押す先から成果物を決めていない: {rc} {text}')
         judged(2, '必須の段を回していません', why='push の前に、前の控えを消していない')
         ck(cli('push', stdin=f'x {first} refs/heads/main {sha}\n')[0] == 1 and cli('push', stdin=f'x {"0" * 40} refs/heads/main {sha}\n')[0] == 1, '別の版・公開先の削除の push を通した')
+        rows = f'refs/heads/x {sha} refs/heads/x {sha}\nrefs/heads/x {sha} refs/heads/main {sha}\n(delete) {"0" * 40} refs/heads/y {sha}\n'
+        rc, text = cli('push', '--rest', stdin=rows)
+        ck((rc, text.strip()) == (0, f'refs/heads/x {sha} refs/heads/x {sha}'), f'公開の先と一緒に押す、ほかの枝の選び方が違う: {text}')
         ck(cli('push', stdin='x\n')[0] == 2, '読めない push の一覧を通した')
 
         # ── #211: 承認は、承認した候補・出し先・操作だけに効く ──
@@ -949,7 +966,7 @@ def self_test():
         for no in ('違います', 'いや、違う', 'やらないで', 'キャンセル', '取り消し', 'いらない', '明日の朝にしましょう', '公開は明日で', 'ちょっと考えます', 'うーん', 'わかりません',
                    'その前に、ボタンの色を青に直してください', '先にデータを見せて', 'やり直して', 'どういう意味ですか', '説明して', 'ありがとう。ところで別の件はどうなった',
                    'preview のほうだけお願いします', 'これは旧版のほうです', 'はい、でも先に色を直して', 'はい。ただし明日の朝に', '公開していい時間を確認して', '問題ないか見て進めて',
-                   'データの切り替えをお願いします', '大丈夫です', 'いいです', 'わかりました', 'ありがとうございます', '進めていいですか', 'OKではない', '。'):
+                   'データの切り替えをお願いします', '大丈夫です', 'いいです', 'わかりました', 'ありがとうございます', '進めていいですか', 'OKではない', '。', '公開はいいです', '公開OKですか', '公開OKになったら教えて', 'どうぞ先に色を直して', 'どうして'):
             fresh()
             talk(('AI', shown()), ('本人', no))
             rc, text = cli('ask', *opts())
@@ -961,7 +978,7 @@ def self_test():
         reply(2, ('選択', None, 'はい', '色を直してから'), word='色を直してから')
         reply(0, ('選択', None, 'はい', 'お願いします'))
         for ok in ('はい', 'OK', 'ＯＫです！', '進めてください', 'お願いします', '公開して', '公開してください', '問題ないので進めて', 'はい、お願いします。', 'はい進めてください', 'この内容で進めてください',
-                   'それでお願いします', '大丈夫です、進めてください', '公開する (推奨)', '良いです', 'いいですよ', 'わかりました。公開をお願いします', 'ありがとうございます。進めてOKです', '問題ありません'):
+                   'それでお願いします', '大丈夫です、進めてください', '公開する (推奨)', '良いです', 'いいですよ', 'わかりました。公開をお願いします', 'ありがとうございます。進めてOKです', '問題ありません', '公開OKです', '公開はOKです', 'どうぞ', '公開どうぞ', 'はい、どうぞ', '公開してもいいです', 'どうぞよろしくお願いします'):
             ck(approves(ok, '公開') and not REFUSAL.search(ok), f'承認の返事「{ok}」を読めない')
         ck(approves('データの切り替えをお願いします', 'データの切り替え') and not approves('公開して', 'データの切り替え'), '別の操作の名前を、この操作への承認と読んだ')
         reply(1, ('AI', None), ('本人', '進めて'), word='本人の答え「進めて」にありません')
@@ -1081,7 +1098,7 @@ def self_test():
             return cli('record', '--target', 'app', '--start', str(base / 'start'), '--results', str(base / 'rows'))
         for status, word in (('fail', '不合格'), ('not_run', '未実施'), ('pass', '通過')):
             rc, text = by_hand(row('足した段', status))
-            ck(rc == 2 and f'足した段（{word}' in text and 'allStages に足して' in text, f'書き忘れた段（{status}）を名指しせずに通した: {rc} {text}')
+            ck(rc == 2 and f'足した段（{word}' in text and 'allStages に足して' in text and '--note を付けて' in text, f'書き忘れた段（{status}）を名指しせずに通した: {rc} {text}')
             judged(2, '足した段')
         rc, text = by_hand(row('足した報せ', 'fail', note=True), row('旧版の表示', 'fail'))
         ck(rc == 0 and '見ていない: 旧版の表示' in text, f'報せの段か、ほかの成果物の段で止まった: {rc} {text}')

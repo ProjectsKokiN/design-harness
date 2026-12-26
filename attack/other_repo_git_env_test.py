@@ -182,6 +182,8 @@ def main() -> int:
            [str(wt / ".githooks" / "pre-push")])
         ck("ルールのあるリポジトリの根", call("ci_path_check", "m._git_root(Path('site/design/rules.json').resolve())"),
            0, [str(wt)])
+        # いま手を入れているファイル。GIT_DIR が残ると、変えていないファイルが「消えた」と並ぶ（#258）
+        ck("手を入れているファイル（案件が下のフォルダ）", call("_worktree", "m.changed_files('site')"), 0, ["({'b.txt'}, True)"])
         ck("書き出しの日付", call("staleness_check", "m.git_date(Path('site/design/rules.json').resolve())[1]"), 0, ["git"])
         rec = base / "rec.json"
         rec.write_text('{"rules.json": [{"at": "2000-01-01", "落ちた": true}]}', encoding="utf-8")

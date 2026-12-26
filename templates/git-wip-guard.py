@@ -59,6 +59,8 @@ SUSPECT = re.compile(r'\bgit\b[\s\S]*?\b(?:stash|reset|checkout|switch|restore|c
 SHOWN = 5
 #: `mktemp -d` の答え。いま作ったばかりの場所なので、書きかけは無い
 NEWDIR = '/\1mktemp'
+#: `$(git rev-parse --show-toplevel)` の答え。いまの場所の、リポジトリの一番上
+TOPDIR = '/\1top'
 #: for で並べた場所を、いくつまで1つずつ見るか。これより多ければ「読めない」とする
 LOOP = 30
 
@@ -129,7 +131,8 @@ def lex(text):
         else:
             return None
         inner.append(body)
-        word = (word or '') + (NEWDIR if re.fullmatch(r'\s*mktemp\b[^;&|\n]*', body) else '\0')       # \0 は、中身の分からない字
+        word = (word or '') + (NEWDIR if re.fullmatch(r'\s*mktemp\b[^;&|\n]*', body) else
+                               TOPDIR if re.fullmatch(r'\s*git\s+rev-parse\s+--show-toplevel\s*(?:2>\s*/dev/null\s*)?', body) else '\0')       # \0 は、中身の分からない字
         return j
 
     while i < n:
@@ -244,9 +247,14 @@ class Place:
         names = [x[3:] for x in (out or '').split('\0') if len(x) > 3]
         if self.added and not untracked and not ignored:
             # 同じ文の中で先に `git add` した新しいファイル。この hook が動くのは、add の前
-            fresh = {x for adds, forced in self.added for x in self.changed(adds, True, forced)}
+            # 名前は、どこで調べても一番上からの道。add した場所から調べれば、`cd` や `-C` の書き方が違っても合う
+            fresh = {x for at, adds, forced in self.added for x in at.changed(adds, True, forced)}
             names += [x for x in self.changed(paths, True, True) if x in fresh and x not in names]
         return names
+
+    def top(self):
+        """リポジトリの一番上。外なら空。"""
+        return (self.ask('rev-parse', '--show-toplevel') or '').rstrip('\n')
 
     def overwritten(self, ref):
         """`ref` に移ると上書きされる、まだ追跡していないファイル。"""
@@ -267,8 +275,7 @@ class Place:
 
     def when(self, path):
         try:
-            top = (self.ask('rev-parse', '--show-toplevel') or '').strip()
-            at = dt.datetime.fromtimestamp(os.stat(os.path.join(top, path)).st_mtime)
+            at = dt.datetime.fromtimestamp(os.stat(os.path.join(self.top(), path)).st_mtime)
             return at.strftime('%m-%d %H:%M')
         except (OSError, Unsure):
             return '消してある'
@@ -459,6 +466,8 @@ class Look:
             if name in ('PWD', 'OLDPWD'):
                 return (self.cwd if name == 'PWD' else self.old) or '\0'
             return self.vars.get(name, os.environ.get(name, '\0'))
+        if TOPDIR in word:
+            word = word.replace(TOPDIR, self.cwd and Place(['-C', self.cwd], {}, self.cwd).top() or '\0')
         out = os.path.expanduser(re.sub(r'\$(?:(\w+)|\{(\w+)\})', one, word))
         return None if '\0' in out or '$' in out else out
 
@@ -599,12 +608,12 @@ class Look:
             read = rest_known(rest)
             words, after, _ = split_paths(read)
             every = fed or None in rest or flags(read, long=('--pathspec-from-file',)) or not [*words, *after]
-            self.added.append((cwd, [] if every else [*words, *after], flags(read, 'f', ('--force',))))
+            self.added.append((place, [] if every else [*words, *after], flags(read, 'f', ('--force',))))
             return
         if sub == 'commit' and sep == '&&':
-            self.added = [x for x in self.added if x[0] != cwd]     # 失敗すれば、後ろは動かない
+            self.added = [x for x in self.added if x[0].top() != place.top()]     # 失敗すれば、後ろは動かない
             return
-        place.added = [(paths, forced) for at, paths, forced in self.added if at == cwd]
+        place.added = [x for x in self.added if x[0].top() == place.top()] if self.added else []
         alias = (place.ask('config', '--default', '', 'alias.' + sub) or '').strip() if sub not in KNOWN and re.fullmatch(r'[\w-]+', sub) else ''
         if alias:
             here = self.cwd
@@ -769,10 +778,18 @@ def self_test():
         g('config', 'alias.away', '!cd src && git reset --hard')
         # 書きかけが無ければ、どれも出ない（場所を読めない物を除く）
         ck(False, *tracked, *[w for w in ways if 'UNKNOWN' not in w and '+1' not in w and 'ls | while' not in w and "'x\n" not in w and '$(pwd)' not in w], *safe, why='書きかけが無い')
+        # リポジトリの一番上へ移る、よくある書き方（#258）。書きかけが無ければ、どれも出ない
+        tops = [c for t in ('"$(git rev-parse --show-toplevel)"', '$(git rev-parse --show-toplevel 2>/dev/null)', '"$(git rev-parse --show-toplevel)/src"', '`git rev-parse --show-toplevel`')
+                for c in (f'cd {t} && git checkout topic', f'cd {t} && git reset --hard', f'cd src; cd {t} && git stash', f'R={t}; cd "$R" && git stash')] + ['git -C "$(git rev-parse --show-toplevel)" stash']
+        ck(False, *tops, why='書きかけが無い')
+        ck(True, 'git worktree remove --force "$1"', 'git worktree remove -f $W', 'while read w; do git worktree remove --force "$w"; done', 'cd /tmp && cd "$(git rev-parse --show-toplevel)" && git reset --hard', why='場所を読めない')
+        ck(False, 'git worktree remove "$1"', why='--force が無ければ、git 自身が断る')
         ck(True, 'cd "$UNKNOWN_DIR" && git stash', 'git -C $X stash', 'git -C "$X" clean -fd', 'git -C "$X" reset --hard', 'git -C "$X" checkout -- a.txt', 'git -C "$X" stash drop', 'git -C "$X" worktree remove --force w', 'git -C "$X" pull --rebase --autostash', 'pushd +1; git stash', why='場所や操作を読めない')
         (repo / 'a.txt').write_text('2\n', encoding='utf-8')
         ck(True, *tracked, why='追跡しているファイルの書きかけ')
         ck(True, *ways, why='書き方の違い')
+        ck(True, *[c for c in tops if 'checkout' not in c], why='一番上へ移ってから消す')
+        ck(False, *[c for c in tops if 'checkout' in c], why='一番上へ移って、枝を移るだけ')
         ck(False, *safe, why='消さない操作')
         got = ask('git stash')
         if not got or '1 件' not in got['permissionDecisionReason'] or 'a.txt（' not in got['permissionDecisionReason'] or 'worktree' not in got['additionalContext']:
@@ -794,6 +811,10 @@ def self_test():
         ck(True, 'git stash -u', 'git stash --include-untracked', 'git stash -a', 'git clean -f', 'git clean -fd', 'git clean -xdf', 'git clean -f -- memo.txt', 'git clean --force', 'git clean -fd 2>&1', 'git clean -fd 2>&1 | tail -3', 'git clean -fdx > out.log', 'git stash push -u -m x 2>&1',
            'git add -A && git stash', 'git add . && git stash push -m x', 'git add -A; git reset --hard', 'git add memo.txt && git stash', 'git stage -A && git stash', 'git ls-files -o | xargs git add; git stash', 'git add "$F"; git reset --hard',
            'git add -A; git commit -m x; git reset --hard', 'cd src; git add -A ..; git stash', why='新しいファイル')
+        # add と消す操作で、場所の書き方が違う（#258）
+        ck(True, 'git add memo.txt && cd src && git reset --hard', 'git add memo.txt; git -C src stash', f'git -C "{repo}" add -A; git stash', '(cd src; git add ../memo.txt); git stash', 'cd src && git add .. && cd .. && git reset --hard',
+           'cd "$(git rev-parse --show-toplevel)" && git add memo.txt && git stash', why='add と消す操作で、場所の書き方が違う')
+        ck(False, 'git add memo.txt && cd src && git stash -- .', 'cd src; git add .; cd ..; git stash', 'git add -A && cd src && git commit -m x && git stash', why='add した物を消さない')
         ck(False, 'git stash', 'git reset --hard', 'git checkout .', 'git clean -n', 'git clean', 'git clean -fdn', 'git clean -f src', 'git clean -fd -e memo.txt -e dir',
            'git add -u && git stash', 'git add -n . && git stash', 'git add src && git stash', 'git add -A && git commit -m x && git stash', 'git add memo.txt && git stash -- src', 'git stash; git add -A', why='新しいファイルを消さない操作')
         g('checkout', '-qb', 'has')

@@ -637,6 +637,16 @@ def read_report(path, kinds=REPORT_KINDS):
     return out, bad
 
 
+def _empty(path):
+    """次の回のために空にする。段が一時フォルダごと消していれば、作り直す（#258）。消えたことは、読むときに控える。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / 'tmp').mkdir(exist_ok=True)
+        path.write_text('', encoding='utf-8')
+    except OSError:
+        pass                    # 書けなければ、次に読むときに「読めない」と控える
+
+
 class Progress:
     """段が書く途中経過（plan・done・failed の行）。続けて回すときは、1回ずつ足し合わせる。"""
 
@@ -647,7 +657,7 @@ class Progress:
     def reset(self):
         """1回分を読んで控え、次の回のために空にする。"""
         self.collect()
-        self.path.write_text('', encoding='utf-8')
+        _empty(self.path)
 
     def collect(self):
         try:
@@ -699,7 +709,7 @@ class Findings:
 
     def reset(self):
         self.collect()
-        self.path.write_text('', encoding='utf-8')
+        _empty(self.path)
 
     def collect(self):
         try:
@@ -1152,6 +1162,13 @@ def _self_test_body():
           '違反（1）をそのまま返していない')
     check(run_once('ほかのコード', [py, '-c', 'raise SystemExit(3)'], 30) == (3, False),
           '0・1・2 以外の終了コードを書き換えた')
+    # **段のコマンドの中の --self-test は、段の物**（#251）。先に拾うと、段を回さずに自分の自己試験で 0 を返す
+    mine, globals()['self_test'] = self_test, lambda: 99
+    try:
+        rc = main(['--name', 'x', '--', py, '-c', 'import sys; sys.exit(7 if "--self-test" in sys.argv else 8)', '--self-test'])
+    finally:
+        globals()['self_test'] = mine
+    check(rc == 7, f'**段のコマンドの --self-test を、自分の旗と読んで段を回さなかった**: {rc}')
     check(run_once('無いコマンド', ['この名前のコマンドは無い'], 30) == (2, False),
           '始められない段を確かめられなかった（2）にしていない')
 
@@ -1858,7 +1875,7 @@ def _self_test_body():
                     ('違反を書いてから止められた', [py, '-c', 'import os, signal, json; '
                      'open(os.environ["HARNESS_STAGE_PROGRESS"], "a").write("plan\\t画面A\\nfailed\\t画面A\\n"); '
                      'os.kill(os.getpid(), signal.SIGTERM)'], ('fail', 'violation', 1))):
-                for more in ([],) if gone in cmd[2] else ([], ['--repeat', '2']):     # 一時フォルダが消えたら、続けては回せない
+                for more in ([], ['--repeat', '2']):     # 一時フォルダが消えても、続けて回す分は作り直す（#258）
                     err = io.StringIO()
                     with contextlib.redirect_stderr(err):
                         rc = main(['--name', nm, '--result-file', str(res), *more, '--', *cmd])
@@ -1867,6 +1884,12 @@ def _self_test_body():
                         want = ('fail', 'violation', 1)
                     check((r.get('status'), r.get('reason'), rc) == want and not r.get('bad_reports')
                           and '申告のファイルを読めません' not in err.getvalue(), f'**{nm}{more}: 止められた段の言い方が違う**: {rc} {r} {err.getvalue()}')
+
+            # **通った回が一時フォルダごと消したら、例外で止まらず、確かめられなかったとする**（#258）
+            for more in ([], ['--repeat', '3']):
+                rc = main(['--name', '消して通る', '--result-file', str(res), *more, '--', py, '-c', gone + 'pass'])
+                r = last('消して通る')
+                check((r.get('status'), rc) == ('not_run', 2), f'**一時フォルダごと消した段{more}を、確かめられなかったとしていない**: {rc} {r}')
 
             # 止められた回と、2 で終わった回が混ざったら、今までどおり不合格（たまに落ちる検査）
             seen = t / '混ざる'
@@ -2110,12 +2133,13 @@ def _has_bare(text, name):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if "--self-test" in argv:
-        return self_test()
     cmd = []
     if '--' in argv:
         i = argv.index('--')
         argv, cmd = argv[:i], argv[i + 1:]
+    # **`--` の後ろは段のコマンド**（#251）。先に見ると、`-- python3 x.py --self-test` の段を回さず、自分の自己試験で 0 を返す
+    if "--self-test" in argv:
+        return self_test()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--name', required=True, help='段の名前（時間切れの表示に使う）')
     ap.add_argument('--timeout', type=float,

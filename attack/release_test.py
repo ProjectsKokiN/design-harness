@@ -127,6 +127,11 @@ def main():
         ck('検査を始められなければ押せない', sh('git', 'push', '-q', 'origin', 'main', HARNESS_MIN_FREE='999999T'), 1, '必須の段を回していません')
         ck('検査と承認がそろえば押せる', sh('git', 'push', '-q', 'origin', 'main', stub='テスト=1'), 0, '「公開」してよい状態です')
         ck('押したあとも、公開の入口で同じ判定', tool(*deploy), 0, '進めてください')
+        # **公開の先と、ほかの枝を1回で押す**（#251）。ほかの枝の分は、成果物に絞らず全部を検査する
+        sh('git', 'commit', '-q', '--allow-empty', '-m', 'x')
+        both = ('git', 'push', '-q', 'origin', 'main', 'main:refs/heads/work2')
+        ck('ほかの枝の分が落ちれば、公開の先も押さない', sh(*both, stub='テスト=1'), 1, '「公開」してよい状態です', '検査が通らないので、push を止めました')
+        ck('ほかの枝の分も通れば押せる', sh(*both), 0, '「公開」してよい状態です', '=== テスト ===')
         save('web/a', '3')
         ck('別の版への流用は押せない', sh('git', 'push', '-q', 'origin', 'main'), 1, '別の版', 'web/a')
         (prj / '.githooks/pre-push').write_text((prj / '.githooks/pre-push').read_text(encoding='utf-8').replace('design/harness/tools/release_check.py', 'design/harness/tools/nai.py'), encoding='utf-8')

@@ -83,6 +83,8 @@ KEY = _ny.KEY
 PASSED = "測って合格"
 #: 段の結果の控えが無い・読めないとき。担当でない機体で飛ばした段も終了コードは 0 なので、測ったとは言えない
 UNSURE = "落ちていない（測ったのか、この機体で飛ばしたのかは、控えが無く言えません）"
+#: 呼んだ側が「これから直す段」と予告した段（#251）。**落ちているのに検査全体は 0 で終わる**ので、止まったのか通ったのかを言う
+EXPECTED = "**予告した段なので、関門の合否に数えていません（この段では止めていません）**"
 #: 条件の意味（gate/production-gate.md の表から。**ここが正ではない。**表を読み替えたら直す）
 MEANING = {
     "1": "禁止パターン 0・静的解析 0・テスト全通過",
@@ -172,7 +174,7 @@ def wording(v: _ny.Verdict) -> str:
     return how + ("（**宣言はあるが、覆えない**）" if v.declared else "（宣言では覆えない）")
 
 
-def classify(rows, decl, details=None, conf_path=None, today=None, root=None, away=None, passed=PASSED):
+def classify(rows, decl, details=None, conf_path=None, today=None, root=None, away=None, passed=PASSED, expected=()):
     """条件番号 → [(段, 状態, 判定)]。通過した段と、担当でない機体で飛ばした段（`away`）の判定は None。
 
     `details` があれば、確かめられなかった中身を添える。
@@ -189,6 +191,8 @@ def classify(rows, decl, details=None, conf_path=None, today=None, root=None, aw
         else:
             v = next(judged)
             state = wording(v)
+            if name in expected:                # 呼んだ側が予告した段。落ちていても、検査全体は 0 で終わる
+                state += f"。{EXPECTED}"
             if rc == 2 and details and details.get(name):
                 state += f" — {details[name]}"
         for c in COND_RX.findall(name):
@@ -202,6 +206,8 @@ def main(argv=None, today=None, root=None) -> int:
     ap.add_argument("--config", type=Path, default=None)
     ap.add_argument("--result-file", type=Path, default=None,
                     help="stage_run.py が控えた段の結果（未実施・中断の中身を言うため。無くてもよい）")
+    ap.add_argument("--expected-file", type=Path, default=None,
+                    help="呼んだ側が予告し、予告どおり落ちた段の一覧（1行1段）。関門に数えていないことを言うため")
     ap.add_argument("--self-test", "--selftest", dest="self_test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
@@ -224,7 +230,13 @@ def main(argv=None, today=None, root=None) -> int:
         print(f"注意: 段の結果の控えを読めません: {a.result_file}。"
               f"「確かめられなかった」の中身（未実施か中断か）は付けずに出します", file=sys.stderr)
     unsure = a.result_file is None or details is None
-    by = classify(rows, decl, details, a.config, today, root, read_elsewhere(a.result_file), UNSURE if unsure else PASSED)
+    expected = set()
+    if a.expected_file is not None:
+        try:
+            expected = {x.strip() for x in a.expected_file.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()}
+        except OSError as e:
+            print(f"注意: 予告した段の一覧を読めません: {a.expected_file}（{e.strerror or e}）。どの段が予告かは付けずに出します", file=sys.stderr)
+    by = classify(rows, decl, details, a.config, today, root, read_elsewhere(a.result_file), UNSURE if unsure else PASSED, expected)
     if not by:
         print("**関門の条件（条件N）を名前に持つ段が 1 つもありません。**"
               "Figma との照合は、この結果からは何も言えません")
@@ -504,6 +516,20 @@ def self_test() -> int:
         if rc != 0 or "すべて測って合格" in out or "保証していないもの" not in out \
                 or "見ていません**（design/ の担当は Mac mini）" not in out or out.count("測って合格") != 1:
             print(f"self-test NG: **担当でない機体で飛ばした鮮度を、測って合格と言いました**:\n{out}"); ok = False
+        # **予告した中核の段が違反でも検査全体は 0。**止まったのか通ったのかを言う（#251）
+        gate.write_text(core + "\t1\n" + fresh + "\t2\n", encoding="utf-8")
+        ahead = r / "expected"
+        for body, want in ((core + "\n", 1), ("", 0), (None, 0)):
+            if body is not None:
+                ahead.write_text(body, encoding="utf-8")
+            elif ahead.exists():
+                ahead.unlink()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = main(["--gate-file", str(gate), "--expected-file", str(ahead)])
+            line = next((x for x in buf.getvalue().splitlines() if x.startswith("  条件") and "確かめて違反" in x), "")
+            if rc != 0 or (EXPECTED in line) != bool(want) or ("一覧を読めません" in buf.getvalue()) != (body is None):
+                print(f"self-test NG: **予告した段を、関門に数えていないと言いません**（{body!r}）:\n{buf.getvalue()}"); ok = False
         res.write_text("{壊れた\n", encoding="utf-8")
         gate.write_text(core + "\t0\n", encoding="utf-8")
         buf = io.StringIO()

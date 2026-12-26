@@ -50,7 +50,9 @@ verify.sh の**行頭の `step "名前"`・`note "名前"`** だけを段とし�
   この読み方では 0 段になり、黙って「呼ばれなかった段は無い」と言ってしまうためです
   （2026-12-23 の監査で実測: 文科省とポートフォリオの verify.sh は 0 段と数え、何も言わずに 0 を返した）
 - 数えない形（飛ばしても気づけません）: 1 行で書いた `if … ; then step … ; fi`・`&&` のあとの段・
-  `case` の枝の段・一重引用符の名前・別のファイルに書いて source した段・名前に変数（`$`）のある段
+  `case` の枝の段・一重引用符の名前・別のファイルに書いて source した段
+- 名前に変数（`$`）のある段は、変数の所を「何かの字」として控えの名前と照らします。**繰り返しで何回か呼ぶ段は、
+  1回でも呼ばれていれば「呼ばれた」と数えます**（何回呼ぶはずだったかは分かりません）
 - 誤って「呼ばれなかった」と数える形（通っていても落ちます）: ヒアドキュメントの中の `step "…"` の行・
   呼ばない関数の中の段・名前に `\\"` がある段・**`settle_results`（最後の要約の直前）より後ろに書いた段**
 """
@@ -80,7 +82,7 @@ def load(path):
 
 
 def declared_stages(verify_path):
-    """verify.sh に書いてある段。`[(種類, 名前)]`。名前に変数（$）を含む行は読めないので外す。"""
+    """verify.sh に書いてある段。`[(種類, 名前)]`。名前に変数（$）を含む行は `variable_stages` が見る。"""
     text = Path(verify_path).read_text(encoding='utf-8', errors='replace')
     out, seen = [], set()
     for line in text.splitlines():
@@ -92,12 +94,40 @@ def declared_stages(verify_path):
     return out
 
 
+def variable_stages(verify_path):
+    """名前に変数のある段（`step "組み立て（$APP）"`）。`[(種類, 書いてある名前, 名前に合う形)]`。
+
+    実際の名前は回すまで決まらないので、**変数の所を「何かの字」として**、控えの名前と照らす（#251）。
+    """
+    text = Path(verify_path).read_text(encoding='utf-8', errors='replace')
+    out, seen = [], set()
+    for line in text.splitlines():
+        m = STEP_RX.match(line)
+        if not m or '$' not in m.group(2) or m.group(2) in seen:
+            continue
+        seen.add(m.group(2))
+        parts = re.split(r'\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\$[@*#?!-]', m.group(2))
+        out.append((m.group(1), m.group(2), re.compile('.*'.join(re.escape(p) for p in parts), re.S)))
+    return out
+
+
 def mark_uncalled(verify_path, result_file):
     """verify.sh に書いてあるのに結果が無い段を、未実施として控えに足す。足した名前を返す。"""
     runs, _ = load(result_file) if Path(result_file).is_file() else ({}, {})
     added = []
     for kind, name in declared_stages(verify_path):
         if name in runs:
+            continue
+        rec = {'schema': sr.SCHEMA, 'name': name, 'note': kind == 'note', 'status': 'not_run',
+               'reason': 'uncalled', 'exit_code': 2, 'seconds': 0.0}
+        if not sr.write_result(result_file, rec):
+            raise OSError(f'控えに書けません: {result_file}')
+        added.append((kind, name))
+    # **名前に変数のある段も数える**（#251）。変数の無い名前の段の結果を除いて、形の合う結果が1つも無ければ、呼ばれていない。
+    # 繰り返しで何回か呼ぶ段は、1回でも呼ばれていれば足りる（何回呼ぶはずだったかは、ここからは分からない）
+    fixed = {name for _, name in declared_stages(verify_path)}
+    for kind, name, form in variable_stages(verify_path):
+        if name in runs or any(form.fullmatch(n) for n in runs if n not in fixed):
             continue
         rec = {'schema': sr.SCHEMA, 'name': name, 'note': kind == 'note', 'status': 'not_run',
                'reason': 'uncalled', 'exit_code': 2, 'seconds': 0.0}
@@ -451,12 +481,22 @@ def self_test() -> int:
         check(rc == 0 and runs.get('飛ばした段', {}).get('reason') == 'uncalled',
               f'**verify.sh にあるのに呼ばれなかった段を、未実施にしていない**: {rc}')
         check(runs.get('呼ばれなかった報せ', {}).get('note') is True, '呼ばれなかった報せの段の印が違う')
-        check('注釈の中の段' not in runs and '$NAME' not in runs, '注釈や変数の名前を段として数えた')
-        check(len(runs) == 3, f'呼ばれた段まで足した: {sorted(runs)}')
+        check('注釈の中の段' not in runs, '注釈の中の段を数えた')
+        check(runs.get('$NAME', {}).get('reason') == 'uncalled', '**名前が変数だけの段が呼ばれていないのに、何も言わない**')
+        check(len(runs) == 4, f'呼ばれた段まで足した: {sorted(runs)}')
         rc, out = run(['--summary'])
         check(rc == 2 and 'この回に呼ばれていません' in out, f'呼ばれなかった段を通過に数えた: {rc}')
         rc, _ = run(['--mark-uncalled', '--verify', str(sh)])
-        check(rc == 0 and len(load(res)[0]) == 3, '2回呼ぶと、同じ段を足し直した')
+        check(rc == 0 and len(load(res)[0]) == 4, '2回呼ぶと、同じ段を足し直した')
+        # 名前に変数のある段（#251）。形の合う結果があれば呼ばれた。ほかの段の結果を、その代わりに数えない
+        loose = t / 'loose.sh'
+        loose.write_text('step "組み立て（一覧）" x\nstep "組み立て（$APP）" x\nnote "計測（${A:-b}・$(date)）" x\n', encoding='utf-8')
+        for names, want in ((('組み立て（一覧）', '組み立て（web）', '計測（x・y）'), []), (('組み立て（一覧）',), ['組み立て（$APP）', '計測（${A:-b}・$(date)）']),
+                            (('組み立て（一覧）', '組み立て'), ['組み立て（$APP）', '計測（${A:-b}・$(date)）'])):
+            put(*({**ok_rec, 'name': n} for n in names))
+            rc, _ = run(['--mark-uncalled', '--verify', str(loose)])
+            got = [n for n, d in load(res)[0].items() if d.get('reason') == 'uncalled']
+            check(rc == 0 and got == want, f'**名前に変数のある段の数え方が違う**: {names} → {got}')
         check(run(['--mark-uncalled', '--verify', str(t / '無い.sh')])[0] == 2,
               'verify.sh が無いのに 2 で止まらない')
         check(run(['--mark-uncalled'])[0] == 2, '--verify が無いのに 2 で止まらない')
@@ -568,7 +608,7 @@ def main(argv=None) -> int:
             if a.verify is None or not a.verify.is_file():
                 print(f'verify.sh がありません: {a.verify}。**呼ばれなかった段を見られません。**')
                 return 2
-            if not declared_stages(a.verify):
+            if not declared_stages(a.verify) and not variable_stages(a.verify):
                 print(f'{a.verify} から、段を 1 つも読めませんでした（読めるのは行頭の step "名前"・'
                       f'note "名前" の形だけです）。**呼ばれなかった段を数えられません。**'
                       f'0 段として読むと、飛ばした段が黙って通ります。')

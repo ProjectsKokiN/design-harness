@@ -71,8 +71,9 @@ AI の巡回を禁じ、規約で AI 目的の収集を禁じていると分か�
 - 文字をつないで作った行き先・設定や引数から受け取る行き先（**どこかで受け取っていることだけ**を、道具の名前と書き方で出します）
 - 取りに行った先からの転送・ページの中のリンクをたどる分・手元のネットワークの IP アドレス
 - 名乗りに書いた自分のサイト（`(+https://…)`）と、説明の文の中のアドレスは、行き先に数えません
-- 全部を変数で組んだ呼び出し・`npm run` の先・自分で作った関数に道具の名前だけを渡す形など（一覧は `_calls.py` の冒頭）
-- 逆に、`--run` までを変数に入れた正しい呼び出しは「`--run` を通さずに」と出ます。`--run` は呼び出しの行に直接書いてください
+- 全部を変数で組んだ呼び出し・`npm run` の先・自分で作った関数に道具の名前を渡す形（`run('python3', 'x.py')`）・`shlex.split('python3 x.py')`・
+  `f'{sys.executable} x.py'` など（一覧は `_calls.py` の冒頭）
+- 逆に、`--run` までを配列に入れて `"${RUN[@]}"` で使う正しい呼び出しは「`--run` を通さずに」と出ます。`--run` は呼び出しの行に直接書いてください
 - 知らない名前の AI だけを禁じるサイト（禁止に数えず、「ほかの名前に禁じている」と名前を出します）
 - 規約の読み違い・台帳の答えが本当に本人のものか（`quote` を人が読みます）
 - アプリの中の通信（Dart・Swift・Kotlin など）
@@ -865,6 +866,20 @@ def self_test():
                  "case x in\n  get.py)\n  ;;\nesac", "note 'x `python3 get.py` y'", '"$PY" -c "x" get.py', "python3 -c 'x' get.py", "for t in a.py get.py; do echo \"$t\"; done",
                  "if :; then echo 'python3 get.py を回してください'; fi", 'F="a.py get.py"\nfor t in $F; do git add "$t"; done'):
         case(f"回さない: {body[:40]!r}", 0, [], files={"v.sh": body + "\n"})
+    # 読むだけ・構文を見るだけ（#257）。`$( … )` の中を `|`・`||`・`&&` で切ると、頭の `grep` が見えなくなっていた
+    for f, body in (("v.sh", "N=$(grep -c U get.py | tr -d ' ')"), ("v.sh", "N=$(grep -c U get.py || echo 0)"), ("v.sh", "X=$(git log get.py && stat get.py)"), ("v.sh", "bash -n get.py"), ("v.sh", 'step "構文" bash -n get.py'),
+                    ("v.sh", "node --check get.py"), ("a.py", "import subprocess\nsubprocess.run(['bash', '-n', 'get.py'])"), ("a.mjs", "spawnSync(process.execPath, ['--check', 'get.py'])")):
+        case(f"読むだけ: {f} {body[-40:]!r}", 0, [], files={f: body + "\n"})
+    # `--run` の側・道具の側を変数に入れた、正しい呼び出し（#257）と、そう見えて通していない呼び出し
+    g, tool = "['python3', 'source_permission_check.py', '--run', 'docs', '--']", "['python3', 'get.py']"
+    var, py_ = 'RUN="python3 source_permission_check.py --run docs --"\n', "import subprocess\n"
+    for want, f, body in ((0, "v.sh", var + "$RUN python3 get.py"), (0, "v.sh", var + 'step "取得" $RUN python3 get.py'), (0, "a.py", f"{py_}G = {g}\nsubprocess.run(G + {tool})"), (0, "a.py", f"{py_}G = {g}\nsubprocess.run([*G, 'python3', 'get.py'])"),
+                          (0, "a.py", f"{py_}C = {tool}\nsubprocess.run([{g[1:-1]}, *C])"), (0, "a.py", f"{py_}G = {g}\nC = {tool}\nsubprocess.run(G + C)"), (0, "a.mjs", f"const c = {tool};\nspawnSync('python3', [{g[12:-1]}, ...c]);"),
+                          (1, "v.sh", var + '[ -z "$X" ] || RUN=""\n$RUN python3 get.py'), (1, "v.sh", var + "python3 get.py $RUN"), (1, "v.sh", 'RUN="nice"\n$RUN python3 get.py'), (1, "a.py", f"{py_}G = {g}\nsubprocess.run({tool} + G)"),
+                          (1, "a.py", f"{py_}C = {tool}\nsubprocess.run([{g[1:-1]}, *C])\nsubprocess.run(C)"), (1, "a.py", f"{py_}H = ['nice']\nsubprocess.run(H + {tool})"), (1, "a.mjs", f"const c = {tool};\nspawnSync('python3', [{g[12:-1]}, ...c]);\nspawnSync(c[0], c.slice(1));"),
+                          (1, "v.sh", "N=$(python3 get.py | tr -d ' ')"), (1, "v.sh", "N=$(grep x y || python3 get.py)"), (1, "v.sh", 'T=get.py\nN=$(python3 "$T" | cat)'), (1, "v.sh", "N=$(echo $(python3 get.py | cat) | wc)"), (1, "v.sh", "bash -n get.py && bash get.py"),
+                          (1, "v.sh", "bash get.py -n")):
+        case(f"変数に入れた形: {f} {body[-60:]!r}", want, ["get.py を --run を通さずに"] if want else [], files={f: body + "\n"})
     case("場所で読み込むのは、呼び出しではない", 0, [], files={"a.py": "import importlib.util\nif 0: importlib.util.spec_from_file_location('g', 'get.py')\n"})
     for f, body in (("v.sh", "if ! python3 -u get.py; then exit 1; fi\n"), ("v.sh", "T=get.py\npython3 \"$T\"\n"), ("v.sh", "for t in a.py get.py; do python3 \"$t\"; done\n"), ("v.sh", "step '名前' python3 get.py\n"),
                     ("v.sh", "X=$(python3 get.py)\n"), ("v.sh", "trap 'python3 get.py' EXIT\n"), ("v.sh", "sh -c 'python3 get.py'\n"), ("v.sh", guard.strip() + "; python3 get.py\n"), ("v.sh", "./get.py\n"),

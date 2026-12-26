@@ -108,6 +108,11 @@ if [ -f design/release-targets.json ]; then
     exit 1
   fi
   RELEASES=$(printf '%s\n' "$REFS" | python3 design/harness/tools/release_check.py push) || exit 1
+  # **公開の先と、ほかの枝を1回で押すとき**（#251・2026-12-26）。公開の判定は成果物の段しか回さないので、
+  # ほかの枝の分は、下で今までどおり全部を検査します（前は、1回で押すとほかの枝の分が検査されませんでした）
+  if [ -n "$RELEASES" ]; then
+    REFS=$(printf '%s\n' "$REFS" | python3 design/harness/tools/release_check.py push --rest) || exit 1
+  fi
 fi
 
 if [ -n "$RELEASES" ]; then
@@ -120,6 +125,10 @@ if [ -n "$RELEASES" ]; then
   printf '%s\n' "$RELEASES" | { while IFS='	' read -r _t _e _o; do
     python3 design/harness/tools/deploy_check.py --root . --target "$_t" --env "$_e" --operation "$_o" </dev/null || exit 1
   done; } || exit 1
+fi
+
+if [ -n "$RELEASES" ] && [ -z "$REFS" ]; then
+  :     # 押す物は全部、上の公開の判定で見ました
 elif [ -f design/verify.sh ]; then
   # **押す版の写しで回します**（#208・2026-12-25）。作業ツリーで回すと、検査の途中で中身が変わっても、
   # 変わる前の結果で通ります。押すのが別の枝のときも、いまの作業ツリーではなく、押す版を検査します。

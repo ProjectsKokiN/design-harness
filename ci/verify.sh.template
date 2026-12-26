@@ -546,7 +546,9 @@ finish() {  # finish [quick | preflight | release]
     # 正直に緑にする道が無い段があります（部品の実装前・アイコンの絵が未着手など）。
     # **宣言が理由と期限つきで全部の段を覆っているときだけ**、関門を通します。
     # **上の NG はそのまま出ています。嘘の緑にはしません。**
-    if [ -s "$FAILED_LIST" ] && [ -f design/stages.json ]; then
+    if [ "$HARNESS_BROKEN" = 1 ]; then
+      echo "**ハーネスの中身が、記録されたピンと同じだと確かめられていません。**「まだ測れない」の宣言は見ません（宣言を読む道具も、その中身だからです）。"
+    elif [ -s "$FAILED_LIST" ] && [ -f design/stages.json ]; then
       echo
       echo "=== まだ測れない段の宣言 ==="
       if "$PY" "$HARNESS/tools/not_yet_check.py" \
@@ -559,7 +561,10 @@ finish() {  # finish [quick | preflight | release]
     fi
     exit 1
   fi
-  if [ "${1:-}" = "quick" ]; then
+  if [ -s "$EXPECTED_LIST" ]; then
+    # **「すべて通過」とは言いません**（#251・2026-12-26）。予告した段は落ちていて、関門の合否に数えていないだけです
+    echo "**予告した $(wc -l < "$EXPECTED_LIST" | tr -d ' ') 段は落ちています**（予告どおり。関門の合否に数えていません）。ほかの段は通過しました$([ "${1:-}" != quick ] || echo '（quick の段だけ。全体の検査ではありません）')。"
+  elif [ "${1:-}" = "quick" ]; then
     echo "quick の段をすべて通過しました（全体の検査ではありません）。"
   else
     echo "すべての検証を通過しました。"
@@ -590,6 +595,14 @@ _harness_git() (
   unset $(git rev-parse --local-env-vars 2>/dev/null | grep -v '^GIT_CONFIG_')
   git -C design/harness "$@"
 )
+# **ここで落ちたら、「まだ測れない」の宣言でも通しません**（#251・2026-12-26）。名前を落ちた段の一覧に足し、印を残します。
+# 一覧に足すだけでは、宣言にこの名前を書けば覆えます。**道具を書き換えたまま、その道具の判定で通ることになります。**
+# 足していなかったときは、宣言で覆われた段が一緒に落ちると、一覧がその段だけになり、検査全体が 0 で終わりました
+HARNESS_BROKEN=0
+harness_broken() {  # harness_broken <終了コード>
+  HARNESS_BROKEN=1; FAILED=1
+  printf '%s\t%s\n' "ハーネスの中身（記録されたピンと同じか）" "$1" >> "$FAILED_LIST"
+}
 if [ -e design/harness/.git ]; then
   _hs="$(_harness_git status --porcelain 2>/dev/null)"
   _have="$(_harness_git rev-parse HEAD 2>/dev/null)"
@@ -600,17 +613,17 @@ if [ -e design/harness/.git ]; then
     echo "$_hs" | sed 's/^/  /' >&2
     echo "  **検査の道具そのものが変わっています。この結果は信用できません。**" >&2
     echo "  戻し方: git -C design/harness checkout -- . && git -C design/harness clean -fd" >&2
-    echo "NG"; FAILED=1
+    echo "NG"; harness_broken 1
   elif [ -z "$_have" ] || [ -z "$_want" ]; then
     echo "**ハーネスのピンを読めませんでした。**確かめられないので通しません。" >&2
     echo "  git submodule update --init design/harness を先に打ってください" >&2
-    echo "NG（確かめられなかった）"; FAILED=1
+    echo "NG（確かめられなかった）"; harness_broken 2
   elif [ "$_have" != "$_want" ]; then
     echo "**ハーネスが、記録されたピンと違うコミットです。**" >&2
     echo "  いま:   $_have" >&2
     echo "  記録:   $_want" >&2
     echo "  ピンを上げている途中なら、git add design/harness を先にしてください" >&2
-    echo "NG"; FAILED=1
+    echo "NG"; harness_broken 1
   else
     echo "ハーネスの中身: 記録されたピンと同じです（${_have}）"
     echo "OK"
@@ -620,7 +633,7 @@ else
   echo "=== ハーネスの中身（記録されたピンと同じか） ==="
   echo "**design/harness が submodule として取り込まれていません。**" >&2
   echo "  git submodule update --init design/harness" >&2
-  echo "NG（確かめられなかった）"; FAILED=1
+  echo "NG（確かめられなかった）"; harness_broken 2
   echo
 fi
 
@@ -1081,9 +1094,9 @@ echo "=== Figma との照合として、この結果が保証しているもの�
 # 2 で止める（0 件として読むと、覆っている段まで「宣言なし」と言ってしまうため）。
 # 宣言を持たない案件（QnD など）では渡さず、宣言なしとして読ませる
 if [ -f design/stages.json ]; then
-  "$PY" "$HARNESS/tools/gate_summary.py" --gate-file "$GATE_LIST" --result-file "$HARNESS_RESULT_FILE" --config design/stages.json || true
+  "$PY" "$HARNESS/tools/gate_summary.py" --gate-file "$GATE_LIST" --result-file "$HARNESS_RESULT_FILE" --expected-file "$EXPECTED_LIST" --config design/stages.json || true
 else
-  "$PY" "$HARNESS/tools/gate_summary.py" --gate-file "$GATE_LIST" --result-file "$HARNESS_RESULT_FILE" || true
+  "$PY" "$HARNESS/tools/gate_summary.py" --gate-file "$GATE_LIST" --result-file "$HARNESS_RESULT_FILE" --expected-file "$EXPECTED_LIST" || true
 fi
 echo
 

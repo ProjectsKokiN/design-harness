@@ -197,7 +197,11 @@ jobs:
             skip "ページの範囲" "page-scope.json がありません。参照してよいページの宣言が無い状態です"
           fi
 
-          if C=$(pick design/machine-scope.json); then
+          # **CI は、どの機体が変えたかを知りません。**既定の取り方（履歴1つ）の PR では比べる相手も無く、
+          # 「変更0」で通っていました（design-harness #251）。変えた機体の push の前の検査が見ます
+          if [ "${HARNESS_MACHINE:-}" = "CI" ]; then
+            skip "機体の担当" "CI では確かめられません（どの機体が変えたかを知らないため。変えた機体の push の前の検査が見ます）"
+          elif C=$(pick design/machine-scope.json); then
             run "機体の担当" "$C" python3 $H/machine_scope.py --config "$C" --check
           else
             skip "機体の担当" "machine-scope.json がありません"

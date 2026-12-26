@@ -308,6 +308,32 @@ def _base_ref(git):
     return up.strip() if up and up.strip() else None
 
 
+def unseen(root):
+    """自分のコミットを数えられない理由。**数えられていれば空**（#251）。
+
+    比べる相手（既定ブランチ）が無いと、`changed_files` は未コミットの分だけを返す。CI が履歴を1つだけ取る
+    （`actions/checkout` の既定）と、PR ではこの形になり、「変更0」で通っていた。
+    """
+    def git(*args):
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    if git("rev-parse", "--verify", "--quiet", "HEAD") is None:
+        return ""                                   # まだコミットが無い。未コミットの分で全部
+    base = _base_ref(git)
+    if base:
+        return "" if git("merge-base", base, "HEAD") else f"いまの版と {base} の分かれ目が、手元の履歴にありません"
+    if git("rev-parse", "--is-shallow-repository") == "true":
+        return "履歴が途中までしか無く、比べる既定ブランチ（origin/main など）もありません"
+    if git("for-each-ref", "--count=1", "refs/remotes"):
+        return "比べる既定ブランチが分かりません（origin/main・origin/master・追っている枝のどれもありません）"
+    return ""                                       # まだどこにも送っていないリポジトリ（始めの push の前）
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="検査の段を、その失敗を起こせる機体に結び直す")
@@ -738,6 +764,7 @@ def do_check(machine, conf, root, conf_path='', strict_unclaimed=False):
               f"  担当外の変更を確かめられないので通しません。", file=sys.stderr)
         return 2
 
+    why = unseen(root)
     ghosts, no_reason, done = ghost_paths(conf, root)
     coming = conf.get("$これから作る") or {}
     if coming:
@@ -818,6 +845,20 @@ def do_check(machine, conf, root, conf_path='', strict_unclaimed=False):
               f"  **`git push --no-verify` は使いません。**"
               f"中身を検査せずに送れてしまうためです。", file=sys.stderr)
         return 1
+    if why:
+        # **「変更0」で通さない**（#251）。見えた分に担当外があれば、上で 1 を返している
+        print(f"\n**確かめられません**: {why}。\n"
+              f"  上の件数は未コミットの分だけで、コミットした変更は数えていません。\n"
+              f"  直し方: 履歴を全部取り、既定ブランチも取ってください"
+              f"（GitHub Actions なら checkout に `fetch-depth: 0`。手元なら `git fetch --unshallow` と "
+              f"`git remote set-head origin -a`）", file=sys.stderr)
+        report = os.environ.get("HARNESS_STAGE_REPORT")
+        if report and not conf["machines"].get(machine):
+            # 担当の無い機体（CI）は、担当外を変える側ではない。段としては「この機体では確かめていない」と控える
+            with open(report, "a", encoding="utf-8", newline="\n") as f:
+                f.write(f"elsewhere\t変えた機体の push の前の検査が見ます（この機体: {machine}・担当なし。{why}）\n")
+            return 0
+        return 2
     if unowned:
         # **見たいこと（担当なしがある）と違う話で締めない**（#122）。
         # `OK: 担当外のパスは変更していません。` だけで終わると、読んだ人は
@@ -1078,6 +1119,44 @@ def self_test():
     finally:
         shutil.rmtree(td3, ignore_errors=True)
         shutil.rmtree(td3 + "-up", ignore_errors=True)
+
+    # ── #251: 比べる相手が無いのに「変更0」で通さない ────────────────────
+    td4 = tempfile.mkdtemp()
+    try:
+        up, far = Path(td4) / "up", Path(td4) / "far"
+        def g4(*a, cwd=up):
+            return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-C", str(cwd), *a],
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+        up.mkdir()
+        g4("init", "-q", "-b", "main")
+        (up / "c.json").write_text(json.dumps({"machines": {"A": ["lib/"], "B": ["ios/"], "CI": []}, "shared": ["c.json"]}), encoding="utf-8")
+        g4("add", "-A"); g4("commit", "-qm", "1")
+        def seen(root, machine="A"):
+            return main(["--config", str(root / "c.json"), "--root", str(root), "--machine", machine, "--check"])
+        check(seen(up) == 0, "**まだどこにも送っていないリポジトリを止めた**")
+        g4("checkout", "-qb", "pr")
+        (up / "ios").mkdir(); (up / "ios/x").write_text("x", encoding="utf-8")
+        g4("add", "-A"); g4("commit", "-qm", "2")
+        # CI の既定の取り方（PR）: 履歴は1つだけ、既定ブランチは取らない
+        far.mkdir()
+        g4("init", "-q", cwd=far); g4("remote", "add", "origin", up.as_uri(), cwd=far)
+        g4("fetch", "-q", "--depth=1", "origin", "+refs/heads/pr:refs/remotes/pull/1/merge", cwd=far)
+        g4("checkout", "-q", "--detach", "refs/remotes/pull/1/merge", cwd=far)
+        check(seen(far) == 2, "**履歴が1つだけで比べる相手が無いのに、「変更0」で通した**")
+        note = Path(td4) / "report"
+        os.environ["HARNESS_STAGE_REPORT"] = str(note)
+        try:
+            rcs = seen(far, "CI"), seen(far, "A")
+        finally:
+            del os.environ["HARNESS_STAGE_REPORT"]
+        check(rcs == (0, 2) and note.read_text(encoding="utf-8").count("elsewhere\t") == 1, f"担当の無い機体の控えが違う: {rcs}")
+        # 既定ブランチだけ足しても、分かれ目が無ければ言えない
+        g4("fetch", "-q", "--depth=1", "origin", "+refs/heads/main:refs/remotes/origin/main", cwd=far)
+        check(seen(far) == 2, "**分かれ目が無いのに通した**")
+        g4("fetch", "-q", "--unshallow", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=far)
+        check(seen(far) == 1, "履歴がそろったのに、担当外の変更を見逃した")
+    finally:
+        shutil.rmtree(td4, ignore_errors=True)
 
     # ── #37: 誰も担当していない段は **落とす**（黙って飛ばさない）──────
     c6 = {"machines": {"A": ["lib/"], "B": ["ios/"]}, "shared": ["docs/"]}

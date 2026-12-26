@@ -14,7 +14,7 @@
     python3 attack/figma_http_break_test.py ホスト 転送   # 名前にその字を含むものだけ
     JOBS=8 python3 attack/figma_http_break_test.py       # 並べる数（既定は CPU の数。上限 8）
 
-終了コード: 0=全部落ちた / 1=落ちなかった壊し方がある / 2=壊せない（元の文が1か所でない）・元のままで落ちる
+終了コード: 0=全部落ちた / 1=落ちなかった壊し方がある / 2=壊せない（元の文が1か所でない・壊した文が Python として読めない）・元のままで落ちる
 
 **外への通信は塞いでから回します**（https を、誰も聞いていない 127.0.0.1 へ向ける）。値はどれもにせものです。
 「道具が自分で通信する」壊し方で、にせの値が本物の `api.figma.com` に2回届いたことがあります（2026-12-23）。
@@ -189,6 +189,12 @@ def one(case, tmp, i):
         src = p.read_text(encoding="utf-8")
         if src.count(old) != 1 or old == new:
             return name, None, f"元の文が {src.count(old)} か所に当たる" if old != new else "壊した文が元と同じ"
+        # **構文の誤りで落ちたのは、守りが効いたからではない**（#258）
+        try:
+            compile(src.replace(old, new), p.name, "exec")
+        except SyntaxError as e:
+            shutil.rmtree(box, ignore_errors=True)
+            return name, None, f"壊した文が Python として読めない（{e.msg}）"
         p.write_text(src.replace(old, new), encoding="utf-8", newline="\n")
     why = try_out(box, TESTS[tool])
     shutil.rmtree(box, ignore_errors=True)
@@ -206,6 +212,9 @@ def main():
         _, fell, why = one(("元のまま", H, None, None), tmp, "base")
         if fell:
             print(f"**元のままで自己試験が落ちます。壊す前に直してください**: {why}", file=sys.stderr)
+            return 2
+        if one(("構文の誤り", H, HOST, "    if ("), tmp, "syntax")[1] is not None:
+            print("**構文の誤りを「落ちた（守れている）」と数えます。**この道具の数え方を直してください", file=sys.stderr)
             return 2
         with ThreadPoolExecutor(jobs) as ex:
             results = list(ex.map(lambda t: one(t[1], tmp, t[0]), enumerate(cases)))

@@ -457,6 +457,8 @@ def main(argv=None):
         ck(rc == 0 and "これから直す段（予告どおり）" in out
            and "予告どおり落ちた段: 1 件" in out,
            f"予告した段の扱いが違う（rc={rc}）", out)
+        ck("すべての検証を通過しました" not in out and "予告した 1 段は落ちています" in out,
+           "**予告した段が落ちているのに、すべて通過したと言った**（#251）", out)
 
         # 4) **途中の出口（quick）でも要約が出る**（FlashEnglish の実測で直したところ）
         rc, out = run(prj, home, target="quick", stub="config_schema_check=1",
@@ -484,6 +486,20 @@ def main(argv=None):
            f"ハーネスを書き換えたのに、予告で通った（rc={rc}）", out)
         ck("予告した名前に合う段が、この回にありません" in out and PIN_STAGE in out,
            "ハーネスの中身の段への予告を、黙って空振りした", out)
+        # 7.1) **宣言で覆われた段が一緒に落ちていても、ハーネスの書き換えは通さない**（#251）。
+        #      落ちた段の一覧に名前が無かったので、宣言の側は「全部覆っている」と言い、検査全体が 0 で終わっていた。
+        #      作り物の not_yet_check は何でも覆う（0）ので、名前を宣言に書いた形も同じに見る
+        (prj / "design" / "stages.json").write_text("{}", encoding="utf-8")
+        for target in (None, "quick"):
+            rc, out = run(prj, home, target=target, stub="privacy_check=2")
+            ck(rc == 1 and "宣言が覆っているので" not in out and "宣言は見ません" in out,
+               f"**ハーネスを書き換えたのに、宣言で通った**（{target}・rc={rc}）", out)
+        (prj / "design" / "stages.json").unlink()
+        # 落ちた段の一覧（公開の判定も読む）に、名前が載っている
+        with Variant(prj, QUICK_STAGE, 'cp "$FAILED_LIST" "$HOME/failed"\n'):
+            run(prj, home, target="quick")
+        ck(PIN_STAGE in (home / "failed").read_text(encoding="utf-8"), "ハーネスの書き換えが、落ちた段の一覧に載っていない")
+        (home / "failed").unlink()
         subprocess.run([git, "checkout", "--", "."], cwd=str(prj / "design" / "harness"),
                        check=True, capture_output=True)
 
@@ -628,6 +644,12 @@ def main(argv=None):
                f"呼ばれなかった段が、宣言の判定に 2 で渡っていない（rc={rc}）", out)
             ck("未実施 1" in out, "宣言で関門を通すとき、結果の表示まで通過にした", out)
             (prj / "design" / "stages.json").unlink()
+
+        # 19.5) 名前に変数のある段も、呼ばれなければ未実施（#251）
+        for cond, want in (("false", 1), ("true", 0)):
+            with Variant(prj, QUICK_STAGE, f'APP=web\nif {cond}; then\n  step "組み立て（$APP）" true\nfi\n'):
+                rc, out = run(prj, home, extra=keep)
+                ck(rc == want and ("組み立て（$APP）" in out) == bool(want), f"**名前に変数のある段の数え方が違う**（{cond}・rc={rc}）", out)
 
         # 20) 報せの段（note）が未実施でも、関門は落とさない（まとめには出す）
         with Variant(prj, PREV_STAGE, ""):

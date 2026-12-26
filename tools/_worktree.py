@@ -4,7 +4,11 @@ figma_freshness（変わった部品が作業と関係あるか・#138）と not
 無関係な push を通すか・#147）が**同じ読み方で**使います（2026-09-30 に共通にしました）。
 """
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _gitenv import other_repo  # noqa: E402
 
 
 def changed_files(root):
@@ -18,12 +22,15 @@ def changed_files(root):
       作業ツリーで変更しただけの行（先頭が空白）はパスの頭が欠けていた
     - 上流（`@{u}`）が無いと未 push のコミットを黙って見落としていた。
       **どのリモートにも無いコミット**（`HEAD --not --remotes`）で数える
+
+    worktree からの push では、git がフックに `GIT_DIR` を渡す。残したまま下のフォルダを見ると、git はそこを
+    作業ツリーの一番上と読み、変えていないファイルまで「消えた」と並べる。場所の変数は外して聞く（#258）
     """
     out, complete = set(), True
     for args in (('status', '--porcelain'),
                  ('log', '--name-only', '--format=', 'HEAD', '--not', '--remotes')):
         r = subprocess.run(['git', '-c', 'core.quotepath=false', '-C', str(root), *args],
-                           capture_output=True, text=True, encoding='utf-8', errors='replace')
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', env=other_repo())
         if r.returncode != 0:
             complete = False
             continue
