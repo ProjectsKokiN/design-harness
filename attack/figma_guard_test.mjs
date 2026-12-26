@@ -66,18 +66,23 @@ function bench(nodes = [{ id: '1:3', name: '料金の枠', said: '触らない�
       played.add(code);
       assert.ok(code.length < 50000, `use_figma の上限を超えた: ${code.length}`);
       f.turn = (f.turn || 0) + 1;      // 高さの揺れの見本: 1本のスクリプトの中では同じ値、次の1本では別の値
-      const text = await new AsyncFunction('figma', code)(readOnly(f)), at = new Date().toISOString(), id = 'toolu_' + played.size;
+      // 時計の見本: f.tick があれば、時計を見るたびに進む。f.limit を超えた1本は、本物と同じように Figma が止める
+      let clock = 0;
+      const Clock = f.tick ? { now: () => clock += f.tick } : Date;
+      const text = await new AsyncFunction('figma', 'Date', code)(readOnly(f), Clock), late = f.limit && clock > f.limit, at = new Date().toISOString(), id = 'toolu_' + played.size;
+      f.asked = [...(f.asked || []), [Number(/"start":(\d+)/.exec(code)?.[1]), Number(/"total\\?":(\d+)/.exec(text)?.[1])]];      // 目次の始めの番号と、範囲の全部の数
       assert.ok(Buffer.byteLength(text) < 20000, `戻りが切れる大きさ: ${Buffer.byteLength(text)}`);
       appendFileSync(join(dir, 'log', 'a.jsonl'), [
         { type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'mcp__figma__use_figma', input: { fileKey: 'KEY', code } }] } },
-        { type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } },
+        { type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: Boolean(late || f.flaky), content: [{ type: 'text', text: late ? 'Error: the plugin ran past its execution deadline' : f.flaky ? 'An unexpected error occurred' : text }] }] } },
       ].map(x => JSON.stringify(x) + '\n').join(''));
     }
   };
   const take = async (cmd, name, ...a) => {
     let r = cli(cmd, name, ...a);
-    for (let i = 0; i < 3 && r.out.includes('渡し終わったら'); i++) { await play(name); r = cli('next', name); }
-    return r;
+    const said = [r.out];
+    for (let i = 0; i < 40 && r.out.includes('渡し終わったら'); i++) { await play(name); r = cli('next', name); said.push(r.out); if (f.flaky) break; }
+    return { ...r, said: said.join('\n') };
   };
   /** 前 → 書き換え → 後 */
   const job = async (work, scope = ['1:1'], trace = true) => {
@@ -226,4 +231,34 @@ test('写しを取っている間に字が変わったら、高さが揺れて�
     const r = await b.take('before', '作業', '--scope', '1:1');
     assert.ok(r.rc === 2 && /途中で Figma が動いた/.test(r.out), r.out);
   } finally { b.done(); }
+});
+
+// 大きい画面（#254）。1本に時間をかけすぎると Figma が止めるので、目次を途中で切り上げて次の1本へ渡す
+const big = f => { for (let i = 0; i < 60; i++) f.append(f.node(`7:${i}`, 'FRAME', `枠${i}`, { reactions: [{ a: String(i).repeat(300) }] }), f.screen); };
+const steps = said => [...said.matchAll(/(\d+)-before-index\.js/g)].map(m => m[1]).filter((x, i, a) => a.indexOf(x) === i).length;
+test('時間が足りなければ目次を自動で分け、続きを入れた本数を書き換える前に言う。結果は1本で読んだときと同じ（#254）', async () => {
+  const run = async (set, edit) => { const b = bench(); try { big(b.f); Object.assign(b.f, set); const first = await b.take('before', '大', '--scope', '1:1'); if (first.rc) return first; edit(b.f); const last = await b.take('after', '大'); return { ...last, said: first.said, all: last.said }; } finally { b.done(); } };
+  const edit = f => { f.nodes.get('7:50').name = '改名'; };
+  const whole = await run({}, edit), slow = await run({ tick: 500 }, edit), stop = await run({ tick: 500, limit: 3000 }, edit);
+  assert.equal(steps(whole.said), 1, whole.said);
+  for (const r of [whole, slow, stop]) { assert.equal(r.rc, 0, r.out); assert.ok(r.out.includes('名前: 枠50 → 改名'), r.out); }
+  assert.ok(steps(slow.said) > 2 && /本数の目安: 前の写しに全部でおよそ \d+ 本（目次 \d+・中身 \d+）/.test(slow.said) && /本数の見込み: 前の写しに全部で \d+ 本.*合わせておよそ \d+ 本/.test(slow.said), slow.said);
+  // 言った本数と、実際に渡した本数が合う
+  const said = Number(/本数の見込み: 前の写しに全部で (\d+) 本/.exec(slow.said)[1]), used = new Set([...slow.said.matchAll(/(\d+)-before-(?:index|rows)\.js/g)].map(m => m[1])).size;
+  assert.equal(said, used, slow.said);
+  const rough = Number(/本数の目安: 前の写しに全部でおよそ (\d+) 本/.exec(slow.said)[1]);
+  assert.ok(Math.abs(rough - used) <= used * 0.35, `目安 ${rough}・実際 ${used}`);
+  assert.ok(/Figma の時間の上限で止まりました。1本にかける時間を 4 秒までに/.test(stop.said) && /2 秒までに/.test(stop.said), stop.said);
+  assert.ok((stop.all.match(/時間の上限で止まりました/g) || []).length <= 3, stop.all);
+});
+test('いくら短くしても時間切れなら、分け方を言って 2 で止まる。範囲の外だけが残っても読む（#254）', async () => {
+  const b = bench(); try { big(b.f); Object.assign(b.f, { tick: 500, limit: 400 }); const r = await b.take('before', '大', '--scope', '1:1'); assert.equal(r.rc, 2, r.out); assert.ok(r.out.includes('--scope を画面1つ・その中の枠1つまで小さくして') && r.out.includes('--skip-outside'), r.out); } finally { b.done(); }
+  // どこかの速さでは、範囲をちょうど読み終えた所で時間が切れる。範囲の外は、次の1本（始まり＝範囲の全部の数）で読む
+  let apart = 0;
+  for (const tick of [900, 1100, 1300, 1600, 2000, 2500]) { const d = bench(); try { d.f.tick = tick; const r = await d.take('before', '外', '--scope', '1:1'); assert.equal(r.rc, 0, r.out); if (d.f.asked.some(([start, total]) => start > 0 && start === total)) apart++; } finally { d.done(); } }
+  assert.ok(apart > 0, '範囲の外を、時間の切れた1本で続けて読んでいる');
+  const c = bench(); try { c.f.tick = 2500; const r = await c.job(f => { f.append(f.node('8:9', 'FRAME', '料金'), f.page); }); assert.equal(r.rc, 0, r.out); assert.ok(r.out.includes('**変わっています**（1 個 → 2 個'), r.out); } finally { c.done(); }
+});
+test('Figma の一時的な失敗は、同じ物をもう1回渡すように言い、渡し直せば通る（#254）', async () => {
+  const b = bench(); try { b.f.flaky = true; const r = await b.take('before', '小', '--scope', '1:1'); assert.equal(r.rc, 2, r.out); assert.ok(r.out.includes('An unexpected error occurred') && r.out.includes('同じファイルをもう1回そのまま渡せば通ります'), r.out); assert.ok(!r.out.includes('時間の上限'), r.out); } finally { b.done(); }
 });

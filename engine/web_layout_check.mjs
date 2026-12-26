@@ -11,6 +11,8 @@
 //
 // - #236・#246: 参照と違ってよいずれは、known に**測った差**と決定の引用（web_declared.mjs）を書く。差が変わった・無くなった・
 //   引用先に無いときに落ちる。variables（変数の書き出し）を書いた参照は、字と背景の色も照らす。**実装が Figma から離れた色は、宣言が無ければ落ちる**
+// - #256: 通信の差し替え（routes）・中身で高さが決まる枠の高さを外す（hugTolerance）・別の枠からの縦の距離（relativeY）・
+//   画面幅ごとの均等な列（responsiveGrid）を宣言できる。**外した寸法と、照らし方を変えた寸法は、実際のずれと一緒に結果に出す**
 //
 // 判定は枠の数値と色の値だけで行う。**画像の見比べで合否を決めない。**
 // 終了コード: 0 合格・1 確かめて違反・2 確かめられなかった（設定や参照が足りない・ブラウザが無い）。
@@ -47,7 +49,9 @@ export function boxesOf(frame) {
     let own = {};
     try { own = keys.modes ? JSON.parse(keys.modes) : {}; } catch { throw new Error(`変数のモード（modes=）を読めません: ${f[1]}`); }
     const modes = {...up?.modes, ...own};
-    const base = {name: f[1], type: f[2], w, h, hidden: keys.vis === '0' || Boolean(up?.hidden), fill: keys.fill, modes, opacity: (keys.opacity === undefined ? 1 : Number(keys.opacity)) * (up?.opacity ?? 1)};
+    // 高さが中身で決まるか。親が Auto Layout なら sz=、そうでなければ自分の layout= の縦の側（どちらも無い字は、書き出しからは分からない）
+    const lay = keys.layout?.split(','), hug = (keys.sz ? keys.sz.split(',')[1] : lay?.[lay[5] === 'VERTICAL' ? 6 : 7]) === 'HUG';
+    const base = {name: f[1], type: f[2], w, h, hug, hidden: keys.vis === '0' || Boolean(up?.hidden), fill: keys.fill, modes, opacity: (keys.opacity === undefined ? 1 : Number(keys.opacity)) * (up?.opacity ?? 1)};
     const put = (id, px, py) => {
       const box = {...base, x: depth ? up.ox + px : 0, y: depth ? up.oy + py : 0};
       if (!base.hidden && DIMS.some(d => !Number.isFinite(box[d]))) throw new Error(`${id}（${f[1]}）の位置か大きさを読めません`);
@@ -97,6 +101,38 @@ async function loadReference(name, ref, base) {
 }
 
 // ── 設定を確かめる ──
+const only = (o, keys) => isMap(o) && Object.keys(o).every(k => keys.includes(k));
+function checkLoose(p, here, ref) {
+  const drop = (id, d) => (p.skip ?? []).some(k => k.node === id && k.dims.includes(d));
+  if (p.hugTolerance !== undefined) {
+    const t = p.hugTolerance;
+    if (!only(t, ['why', 'decision', 'undecided', 'expectHeight']) || !filled(t.why)) throw new Error(`${here}の hugTolerance には、why（理由）と、decision か undecided が要ります。高さを必ず照らす枠は expectHeight に書きます`);
+    const why = shapeError(t);
+    if (why) throw new Error(`${here}の hugTolerance: ${why}`);
+    if (ref.kind !== 'figma') throw new Error(`${here}の hugTolerance は、Figma の参照だけに使えます（承認した実測には、中身で高さが決まるかが入っていません）`);
+    if (t.expectHeight !== undefined && (!Array.isArray(t.expectHeight) || t.expectHeight.some(id => !p.nodes[id]))) throw new Error(`${here}の hugTolerance の expectHeight には、nodes にある ID を並べます`);
+    for (const id of t.expectHeight ?? []) if (drop(id, 'h')) throw new Error(`${here}の ${id} の高さが、expectHeight と skip の両方に書かれています`);
+  }
+  if (p.relativeY !== undefined && !isMap(p.relativeY)) throw new Error(`${here}の relativeY は、ID → {anchor, edge, why} の形で書きます`);
+  const rel = p.relativeY ?? {};
+  for (const [id, r] of Object.entries(rel)) {
+    if (!p.nodes[id] || !only(r, ['anchor', 'edge', 'at', 'why']) || !filled(r.anchor) || !['top', 'bottom'].includes(r.edge) || !filled(r.why) || (r.at !== undefined && !filled(r.at)))
+      throw new Error(`${here}の relativeY（${id}）には、anchor（基準にする枠の ID）・edge（top か bottom）・why（理由）が要ります。ID は nodes にある物だけです: ${JSON.stringify(r)}`);
+    if (id === p.origin) throw new Error(`${here}の原点の枠（${id}）には、relativeY を書けません`);
+    if (Boolean(p.nodes[r.anchor]) === Boolean(r.at)) throw new Error(`${here}の relativeY（${id}）の基準 ${r.anchor} は、nodes に書くか、at に画面の selector を書きます（どちらか1つ）`);
+    if (Object.values(rel).some(x => x.anchor === r.anchor && x.at !== r.at)) throw new Error(`${here}の relativeY の基準 ${r.anchor} に、違う selector（at）が書かれています`);
+    if (drop(id, 'y')) throw new Error(`${here}の ${id} の縦の位置が、relativeY と skip の両方に書かれています`);
+    // 互いを基準にすると、2つが一緒にずれても分からない
+    for (let at = r.anchor, n = 0; rel[at]; at = rel[at].anchor) if (at === id || ++n > Object.keys(rel).length) throw new Error(`${here}の relativeY が、互いを基準にしています: ${id}`);
+  }
+  const g = p.responsiveGrid;
+  if (g !== undefined) {
+    const ids = isMap(g) ? [g.container, g.first, g.rest] : [];
+    if (!only(g, ['container', 'first', 'rest', 'columns', 'why']) || new Set(ids).size !== 3 || ids.some(id => !p.nodes[id]) || !(Number.isInteger(g.columns) && g.columns >= 2) || !filled(g.why))
+      throw new Error(`${here}の responsiveGrid には、container・first・rest（nodes にある別々の ID）・columns（2以上の整数）・why（理由）が要ります: ${JSON.stringify(g)}`);
+    for (const id of [g.first, g.rest]) for (const d of ['x', 'w']) if (drop(id, d)) throw new Error(`${here}の ${id} の${JA[d]}が、responsiveGrid と skip の両方に書かれています`);
+  }
+}
 function validate(config) {
   if (!isMap(config.references) || !Object.keys(config.references).length) throw new Error('references（参照）がありません');
   if (!Array.isArray(config.screens) || !config.screens.length) throw new Error('screens がありません（対象0件）');
@@ -128,6 +164,7 @@ function validate(config) {
         const why = shapeError(k);
         if (why) throw new Error(`${here}の skip（${k.node}）: ${why}`);
       }
+      checkLoose(p, here, ref);
       const taken = new Set((p.skip ?? []).flatMap(k => k.dims.map(d => `${k.node}\n${d}`)));
       for (const k of p.known ?? []) {
         const m = isMap(k) && isMap(k.measured) ? Object.entries(k.measured) : [];
@@ -209,7 +246,8 @@ function measureBoxes(nodes) {
     const r = seen[0].getBoundingClientRect();
     let o = 1;                       // 薄くなっていく途中で色を測らないように、不透明度も落ち着くまで待つ
     for (let n = seen[0]; n; n = n.parentElement) o *= parseFloat(getComputedStyle(n).opacity);
-    return [id, {box: {x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height}, o}];
+    const cs = getComputedStyle(seen[0]);
+    return [id, {box: {x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height}, o, grid: cs.display.endsWith('grid') ? {tracks: (cs.gridTemplateColumns.match(/[\d.]+px/g) ?? []).map(parseFloat), gap: parseFloat(cs.columnGap) || 0} : null}];
   }));
 }
 
@@ -245,6 +283,7 @@ function expected(part, ref, s) {
 }
 
 // 照らす色。{ID: {want, sel, kind}}
+const baseAt = part => Object.fromEntries(Object.values(part.relativeY ?? {}).filter(r => r.at).map(r => [r.anchor, r.at]));     // 位置の基準にだけ使う枠
 function tintsOf(part, ref, want) {
   if (!ref.colors || !want.boxes) return null;
   const out = {};
@@ -262,7 +301,14 @@ function tintsOf(part, ref, want) {
   return out;
 }
 
-function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
+// 均等な列で組む枠の、参照の側の横の位置と幅。Figma の外枠の幅と枠の間隔から、列の幅を出す
+function columnsOf(g, want) {
+  const [box, left, right] = [g.container, g.first, g.rest].map(id => want.boxes.get(id)), gap = right.x - (left.x + left.w), width = (box.w - gap * (g.columns - 1)) / g.columns;
+  if (gap < 0 || width <= 0) return null;
+  return {gap, width, [g.first]: {x: box.x, w: width}, [g.rest]: {x: box.x + width + gap, w: box.w - width - gap}};
+}
+
+function compare(part, ref, s, got, tolerance, want, tints, browser, wide, loose) {
   const out = [], notes = [];
   const target = id => `${part.name} ${want.boxes?.get(id)?.name ? `${want.boxes.get(id).name}（${id}）` : id}`;
   const fail = (id, detail) => out.push({check: 'layout', part: part.name, reference: ref.name, target: id === null ? part.name : target(id), detail});
@@ -275,7 +321,8 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
     if (!b) return `参照（${ref.name}）にこの ID がありません`;
     if (b.hidden) return '参照では隠れている枠です';
     if (g.box) return null;
-    return g.found === 0 ? `画面にありません（${part.nodes[id]}）` : g.shown === 0 ? `画面で見えていません（${part.nodes[id]}）` : `見えている要素が ${g.shown} 件あります。1つに絞ってください（${part.nodes[id]}）`;
+    const sel = part.nodes[id] ?? baseAt(part)[id];
+    return g.found === 0 ? `画面にありません（${sel}）` : g.shown === 0 ? `画面で見えていません（${sel}）` : `見えている要素が ${g.shown} 件あります。1つに絞ってください（${sel}）`;
   };
   const zero = {x: 0, y: 0}, o = part.origin;
   if (o !== 'page' && ok(o)) { fail(o, `原点にする枠を測れません: ${ok(o)}`); return {out, notes, compared: 0, unmapped: []}; }
@@ -285,6 +332,34 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
   let compared = 0;
   const known = (id, d) => (part.known ?? []).find(x => x.node === id && d in x.measured), used = new Set();
   const signed = v => (v > 0 ? '+' : '') + v.toFixed(1);
+  // 照らし方を変える宣言（#256）。使えないときは、その理由で落とす
+  const rel = part.relativeY ?? {}, grid = part.responsiveGrid, lost = new Set(), hugs = [];
+  let cols = null;
+  for (const [id, r] of Object.entries(rel)) if (!ok(id) && ok(r.anchor)) { lost.add(id); fail(id, `縦の位置の基準（${r.anchor}）を測れません: ${ok(r.anchor)}`); }
+  for (const [id, sel] of Object.entries(baseAt(part))) if (!ok(id)) {
+    const d = got[id].box.h - want.boxes.get(id).h;
+    if (Math.abs(d) > tolerance && !want.boxes.get(id).noHeight) fail(id, `縦の位置の基準にした枠の高さ ${got[id].box.h.toFixed(1)}（参照 ${want.boxes.get(id).h.toFixed(1)}・${sel}）`);
+  }
+  if (grid && [grid.container, grid.first, grid.rest].every(id => !ok(id))) {
+    cols = columnsOf(grid, want);
+    const seen = got[grid.container].grid, off = [];
+    if (!cols) off.push('参照の外枠の幅と枠の間隔から、列の幅を出せません');
+    else if (!seen) off.push('列で組む指定（display: grid）がありません');
+    else {
+      if (seen.tracks.length !== grid.columns) off.push(`列の数 ${seen.tracks.length}（宣言 ${grid.columns}）`);
+      else if (seen.tracks.some(w => Math.abs(w - cols.width) > tolerance)) off.push(`列の幅 ${seen.tracks.map(w => w.toFixed(1)).join('・')}（参照から出した幅 ${cols.width.toFixed(1)}）`);
+      if (Math.abs(seen.gap - cols.gap) > tolerance) off.push(`列の間隔 ${seen.gap.toFixed(1)}（参照 ${cols.gap.toFixed(1)}）`);
+    }
+    if (off.length) fail(grid.container, off.join('・'));
+    if (cols) notes.push(`${s.name}・${part.name}: ${target(grid.first)} と ${target(grid.rest)} の横の位置と幅は、${grid.columns}列に直した参照（1列 ${cols.width.toFixed(1)}・間隔 ${cols.gap.toFixed(1)}）と照らしました — ${grid.why}`);
+  }
+  // 枠 id の寸法 d の、参照の値と画面の値。位置は原点からの距離
+  const plain = (id, d) => { const place = (d === 'x' || d === 'y') && id !== o; return [want.boxes.get(id)[d] - (place ? from[d] : 0), got[id].box[d] - (place ? here[d] : 0)]; };
+  const pair = (id, d) => {
+    const r = d === 'y' ? rel[id] : null, [w, v] = plain(id, d);
+    if (r) { const edge = b => r.edge === 'bottom' ? b.y + b.h : b.y; return [want.boxes.get(id).y - edge(want.boxes.get(r.anchor)), got[id].box.y - edge(got[r.anchor].box)]; }
+    return cols?.[id]?.[d] === undefined ? [w, v] : [cols[id][d] - (d === 'x' && id !== o ? from.x : 0), v];
+  };
   for (const id of Object.keys(part.nodes)) {
     const why = ok(id);
     if (why) { fail(id, why); continue; }
@@ -295,16 +370,21 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
       if (k) {
         // 外した寸法も、参照に値があれば実際のずれを出す（理由の文に書いた数と食い違っても、読めば分かるように）
         const place = d === 'x' || d === 'y', none = (d === 'h' && b.noHeight) || (place && id === o && part.noFrame);
-        const gap = g[d] - (place && id !== o ? here[d] : 0) - b[d] + (place && id !== o ? from[d] : 0);
+        const [w, v] = pair(id, d), gap = v - w;
         notes.push(`${s.name}・${target(id)}: ${JA[d]}を照らしていません（${none ? '参照に値がありません' : Math.abs(gap) <= TOLERANCE ? 'いまは参照と合っています。外さなくて済みます' : `実際のずれ ${signed(gap)}`}） — ${sayWhy(k)}`);
         continue;
       }
       if (d === 'h' && b.noHeight) { notes.push(`${s.name}・${target(id)}: 高さを照らしていません — 書き出しが同じ形の兄弟を1行に畳んでいて、2つ目からの高さが入っていません`); continue; }
-      const place = d === 'x' || d === 'y', own = id === o;
+      const own = id === o, place = d === 'x' || d === 'y';
       if (place && own && part.noFrame) continue;
+      if (d === 'y' && lost.has(id)) continue;
+      const [w, v] = pair(id, d), n = known(id, d), diff = v - w;
+      if (d === 'h' && b.hug && part.hugTolerance && !n && !part.hugTolerance.expectHeight?.includes(id)) { hugs.push([id, diff]); continue; }
       looked++;
-      const w = b[d] - (place && !own ? from[d] : 0), v = g[d] - (place && !own ? here[d] : 0);
-      const n = known(id, d), diff = v - w;
+      if (d === 'y' && rel[id]) {
+        const [pw, pv] = plain(id, d);
+        notes.push(`${s.name}・${target(id)}: 縦の位置は、${target(rel[id].anchor)} の${rel[id].edge === 'top' ? '上端' : '下端'}からの距離で照らしました（画面の中の位置のずれ ${signed(pv - pw)} は見ていません${rel[id].at ? '。基準の枠の位置も照らしていません' : ''}） — ${rel[id].why}`);
+      }
       if (n) {
         used.add(`${id} ${d}`);
         if (Math.abs(diff) <= tolerance) off.push(`${JA[d]}は参照と合っています。宣言したずれ（${signed(n.measured[d])}）は、もうありません。宣言を消してください`);
@@ -335,6 +415,11 @@ function compare(part, ref, s, got, tolerance, want, tints, browser, wide) {
     }
     if (off.length) fail(id, off.join('・'));
   }
+  if (part.hugTolerance) {
+    // 広げたことは、結果の一番上に出す。参照から離れた枠は名前とずれを、離れていない枠も名前を出す
+    const [far, near] = [hugs.filter(([, d]) => Math.abs(d) > tolerance), hugs.filter(([, d]) => Math.abs(d) <= tolerance)];
+    loose.push(`**${browser}・${s.name}・${part.name}: 中身で高さが決まる枠 ${hugs.length} 件の高さを照らしていません** — ${sayWhy(part.hugTolerance)}。参照と違う枠 ${far.length} 件${far.length ? `: ${far.map(([id, d]) => `${target(id)} ${signed(d)}`).join('、')}` : ''}${near.length ? `。参照と合っている枠 ${near.length} 件: ${near.map(([id]) => target(id)).join('、')}` : ''}`);
+  }
   for (const k of part.known ?? []) for (const d of Object.keys(k.measured))
     if (!used.has(`${k.node} ${d}`) && !out.some(f => f.target === target(k.node))) fail(k.node, `宣言した${JA[d] ?? '色'}のずれを、照らせませんでした（この枠では測っていません）`);
   // 参照の枠のうち、対応を書いていない物。落とさないが、名前と ID を必ず出す。画面の外枠は、幅を viewport と照らしてあるので入れない
@@ -352,13 +437,13 @@ export async function check(config, base = '.') {
   const refs = {};
   for (const [name, ref] of Object.entries(config.references)) refs[name] = await loadReference(name, ref, base);
   const cover = await coverage(config, refs, base), decisions = await loadDecisions(config.decisions, base);
-  for (const s of config.screens) for (const p of s.parts) for (const k of [...(p.known ?? []), ...(p.skip ?? [])]) {
+  for (const s of config.screens) for (const p of s.parts) for (const k of [...(p.known ?? []), ...(p.skip ?? []), ...(p.hugTolerance ? [{...p.hugTolerance, node: 'hugTolerance'}] : [])]) {
     const why = citationError(k, decisions);
     if (why) cover.rows.push({status: 'failed', check: 'decision', target: `${s.name}・${p.name} ${k.node}`, detail: why});
   }
   const browsers = pickBrowsers(config, ['chromium']), tolerance = config.tolerance ?? TOLERANCE, notes = [...cover.notes];
   for (const r of Object.values(refs)) if (r.kind === 'figma' && !r.colors) notes.push(`参照「${r.name}」に variables（変数の書き出し）が無いので、色は照らしていません`);
-  const wide = [];
+  const wide = [], loose = [];
   const plan = named(browsers.flatMap(browser => config.screens.map(s => ({browser, s, label: `${s.viewport.width}x${s.viewport.height} ${s.name}`}))));
   const run = await runPlan(config, plan, async (browser, {browser: name, s}, rows) => {
     const where = {browser: name, name: s.name, url: s.url, viewport: `${s.viewport.width}x${s.viewport.height}`};
@@ -368,7 +453,7 @@ export async function check(config, base = '.') {
       if (why) { rows.push({...where, status: 'failed', check: 'open', target: s.url, detail: why}); return; }
       const parts = [];
       for (const p of s.parts) {
-        const got = await steady(page, p.nodes, config.settleMs ?? 5000);
+        const got = await steady(page, {...p.nodes, ...baseAt(p)}, config.settleMs ?? 5000);
         if (!got) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」の枠が動き続けていて、測れません`}); return; }
         const want = expected(p, refs[p.reference], s), tints = tintsOf(p, refs[p.reference], want);
         if (tints && Object.keys(tints).length) {
@@ -376,7 +461,7 @@ export async function check(config, base = '.') {
           const seen = await read(page, measureColors, Object.fromEntries(Object.entries(tints).map(([id, c]) => [id, {sel: c.sel, kind: c.kind}])));
           for (const id of Object.keys(tints)) tints[id].got = seen[id];
         }
-        const r = compare(p, refs[p.reference], s, got, tolerance, want, tints, name, wide);
+        const r = compare(p, refs[p.reference], s, got, tolerance, want, tints, name, wide, loose);
         if (r.unread) { rows.push({...where, status: 'unverified', why: `部位「${p.name}」: ${r.unread}`}); return; }
         notes.push(...r.notes);
         for (const f of r.out) rows.push({...where, status: 'failed', ...f});
@@ -389,11 +474,13 @@ export async function check(config, base = '.') {
   });
   // 許す差を広げた設定は、**結果の一番上に**、広げなければ違反だった寸法の名前と一緒に出す（合格と見分けられるように）
   const warnings = tolerance > TOLERANCE ? [`**許す差を、決まりの ${TOLERANCE}px より広い ${tolerance}px にしています** — ${config.toleranceWhy}。${TOLERANCE}px なら違反になる寸法は ${wide.length} 件です`, ...wide] : [];
+  warnings.push(...loose);
   if (!Object.values(refs).some(r => r.kind === 'figma')) warnings.push('**Figma の参照が1つもありません。**Figma の画面は1枚も照らしていません');
-  const said = config.screens.flatMap(s => s.parts.flatMap(p => [...(p.known ?? []), ...(p.skip ?? [])]));
+  const said = config.screens.flatMap(s => s.parts.flatMap(p => [...(p.known ?? []), ...(p.skip ?? []), ...(p.hugTolerance ? [p.hugTolerance] : [])]));
   warnings.push(...waiting(said), ...unread(said, decisions));
   return {...(warnings.length ? {warnings} : {}), results: [...cover.rows, ...run.results], plan: run.plan, tolerance, frames: cover.frames, notes: [...new Set(notes)], limits: [
     'nodes に書いた枠だけを照らしています。書いていない枠は、部位ごとの unmapped に名前と ID で出ます',
+    'hugTolerance で高さを外せるのは、書き出しから中身で決まると分かる枠だけです（親が Auto Layout でない字は分からないので、高さも照らします）',
     'Figma の部品（インスタンス）の中の枠は、書き出しに入らないので照らせません。回転した枠の位置も正しく出ません',
     `見たブラウザは ${browsers.join('・')} だけです。書体・線の色・図形の色・文字の折り返しと、疑似要素・影・上に重ねた別の要素で塗った色は見ていません。ほかの物に覆われていても分かりません（表示の点検の仕事です）`,
     LINUX,

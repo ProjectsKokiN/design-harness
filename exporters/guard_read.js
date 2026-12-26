@@ -7,6 +7,7 @@
 // 名前と位置の上書きを落とすためです。書き換えの前後では、そこが変わっていても言えなければなりません。
 //
 //   index  範囲の全部を読み、件数・束の切れ目・束ごとのハッシュと、範囲の外（同じページ）のまとめのハッシュを返す
+//          時間が足りなければ途中で切り上げ、`next`（続きの番号）を返す。続きは `REQ.start` から読む
 //   rows   束1つの中身。[ID, 親の番号, 名前, 種類, x, y, 幅, 高さ, 欄の番号]。欄の中身は重なるので pool に1回だけ書く
 //
 // インスタンスの中の子は1つずつ返さず、**欄ごとのハッシュ**（`inside`）と、上書きの一覧（`overrides`）にします。
@@ -175,10 +176,13 @@ function looseOf(pool, items) {
     return [x[0], x[1], x[2], x[3], x[4], x[6], f];
   })));
 }
+/** 1本にかけてよい時間（REQ.ms）を過ぎたか。**Figma は長い1本を途中で止める**ので、その前に切り上げて、残りを次の1本で読む（#254） */
+const began = Date.now(), late = () => Boolean(REQ.ms) && Date.now() - began > REQ.ms;
 async function pack(start, end) {
   const pool = [], at = new Map(), items = [];
   let used = 0, i = start;
   for (; i < end; i++) {
+    if (REQ.mode === 'index' && items.length && late()) break;      // ここまでを1つの束にして、残りは次の1本に任せる
     const [n, parent] = order[i], f = JSON.stringify(norm(await record(n, wanted.has(n.id) ? upOf(n) : null)));
     const row = [n.id, parent, n.name, n.type, ...box(n)];
     const cost = size8(JSON.stringify(row)) + 8 + (at.has(f) ? 0 : size8(f) + 1);
@@ -194,11 +198,15 @@ if (REQ.mode === 'rows') {
   return answer({ total: order.length, start: REQ.start, pool: c.pool, items: c.items });
 }
 const chunks = [];
-for (let i = 0; i < order.length;) {
+let next = REQ.start || 0;
+for (let i = next; i < order.length && !(chunks.length && late());) {
   const c = await pack(i, order.length);
   chunks.push([i, c.next, c.hash, c.loose]);
-  i = c.next;
+  i = next = c.next;
 }
+// 範囲を読み終えたときに時間が残っていなければ、範囲の外は次の1本で読む
+const rest = next < order.length || (REQ.outside && chunks.length > 0 && late());
+if (rest) return answer({ total: order.length, missing, chunks, outside: [], next });
 // 範囲の外。同じページの、ほかの節点の骨組みと位置だけ（どれが変わったかは言えない）
 const outside = [];
 if (REQ.outside) {

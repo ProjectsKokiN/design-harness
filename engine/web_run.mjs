@@ -63,7 +63,8 @@ export async function read(page, fn, arg, rest = calm) {
 export async function visit(page, url, until = 'load') {
   const response = await page.goto(url, {waitUntil: 'commit'});
   await mouseAway(page);
-  await page.waitForLoadState(until);
+  if (until) await page.waitForLoadState(until);
+  else await page.waitForLoadState('load', {timeout: 5000}).catch(() => {});     // 返さない通信があると、読み込みの終わりが来ないことがある
   await calm(page);                 // 始めに載っていた分が消えていく途中を、読まない
   return response;
 }
@@ -89,20 +90,35 @@ export function named(units) {
 const STEPS = ['click', 'fill', 'press', 'hover', 'waitFor'];
 export function checkSteps(s) {
   for (const st of s.steps ?? []) if (!isMap(st) || STEPS.filter(k => typeof st[k] === 'string' && st[k].trim()).length !== 1) throw new Error(`画面「${s.name}」の steps が読めません: ${JSON.stringify(st)}`);
+  if (s.routes !== undefined && !Array.isArray(s.routes)) throw new Error(`画面「${s.name}」の routes は配列で書きます`);
+  for (const r of s.routes ?? []) {
+    if (!isMap(r) || typeof r.url !== 'string' || !r.url.trim() || Object.keys(r).some(k => !['url', 'status', 'body', 'contentType', 'hang'].includes(k)) || (r.hang !== undefined && typeof r.hang !== 'boolean')
+        || (r.status !== undefined && !(Number.isInteger(r.status) && r.status >= 200 && r.status < 600)) || ['body', 'contentType'].some(k => r[k] !== undefined && typeof r[k] !== 'string'))
+      throw new Error(`画面「${s.name}」の routes が読めません（url と、status・body・contentType か hang: true）: ${JSON.stringify(r)}`);
+    if (r.hang && ['status', 'body', 'contentType'].some(k => r[k] !== undefined)) throw new Error(`画面「${s.name}」の routes の ${r.url} は、hang（返さない）と、返す中身の両方が書かれています`);
+  }
 }
 const isMap = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+const routed = new WeakMap();
 export async function open(browser, s) {
   const context = await browser.newContext({viewport: s.viewport, reducedMotion: 'reduce'});
   const page = await context.newPage();
   if (isMap(s.storage)) await page.addInitScript(items => {
     for (const [k, v] of Object.entries(items)) if (localStorage.getItem(k) === null) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
   }, s.storage);
+  // 開く前に通信を差し替える（読み込み中・失敗した状態を作る。#256）。hang は返さない
+  const hits = (s.routes ?? []).map(() => 0);
+  for (const [i, r] of (s.routes ?? []).entries()) await page.route(r.url, route => {
+    hits[i]++;
+    return r.hang ? undefined : route.fulfill({status: r.status ?? 200, contentType: r.contentType ?? 'application/json', body: r.body ?? ''});
+  });
+  routed.set(page, hits);
   return {context, page};
 }
 
 export async function arrive(page, s) {
-  const response = await visit(page, s.url);
+  const response = await visit(page, s.url, s.routes?.some(r => r.hang) ? null : 'load');
   const code = response && /^https?:/.test(s.url) ? response.status() : null;
   if (code !== null && (s.status !== undefined ? code !== s.status : code >= 400)) return `HTTP ${code} が返りました`;
   for (const st of s.steps ?? []) {
@@ -116,6 +132,11 @@ export async function arrive(page, s) {
       else await page.waitForSelector(st.waitFor, t);
     } catch (e) { return `操作できません: ${JSON.stringify(st)}（${String(e.message).split('\n')[0]}）`; }
   }
+  // 1回も当たらない差し替えは、作りたい状態になっていない（ふつうの画面を測って合格に見える）
+  const hits = routed.get(page) ?? [], end = Date.now() + 5000;
+  while (hits.includes(0) && Date.now() < end) await page.waitForTimeout(50);
+  const idle = (s.routes ?? []).filter((_, i) => hits[i] === 0).map(r => r.url);
+  if (idle.length) return `routes に書いた通信が、1回も起きていません: ${idle.join('、')}`;
   return null;
 }
 

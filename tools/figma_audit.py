@@ -112,6 +112,13 @@ def texts(v):
     return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
 
 
+def script_body():
+    """点検のスクリプトの、依頼（1行目）の後ろ。前後の写し（figma_guard.py）が、読むだけの自分のスクリプトを見分けるのにも使う。"""
+    direct = (EXPORTERS / 'direct_read.js').read_text(encoding='utf-8')
+    helpers = direct[direct.index('function h64('):direct.index('/** 節点の置き場所')]
+    return '\n'.join(strip_js(s) for s in (helpers, *((EXPORTERS / f).read_text(encoding='utf-8') for f in ('audit_core.js', 'audit_plugin.js'))))
+
+
 class Conf:
     def __init__(self, path):
         self.path = Path(path).resolve()
@@ -206,11 +213,7 @@ class Request:
         r, seq = self.data['reads'][read], len(self.data['scripts']) + 1
         req = {'nonce': self.data['nonce'], 'seq': seq, 'mode': r['mode'], 'part': part, 'pages': self.data['pages'],
                'opt': self.data['opt'], **r['args']}
-        direct = (EXPORTERS / 'direct_read.js').read_text(encoding='utf-8')
-        helpers = direct[direct.index('function h64('):direct.index('/** 節点の置き場所')]
-        body = '\n'.join(strip_js(s) for s in (helpers, (EXPORTERS / 'audit_core.js').read_text(encoding='utf-8'),
-                                               (EXPORTERS / 'audit_plugin.js').read_text(encoding='utf-8')))
-        code = f'const REQ = {json.dumps(req, ensure_ascii=False)};\n{body}\n'
+        code = f'const REQ = {json.dumps(req, ensure_ascii=False)};\n{script_body()}\n'
         if len(code) > CODE_LIMIT:
             raise NotSure(f'スクリプトが長すぎます（{len(code)} 字）。--nodes-per-call を下げて start からやり直してください')
         name = f'{seq:03d}-{r["mode"]}.js'

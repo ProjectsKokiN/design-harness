@@ -508,9 +508,15 @@ def collect(req, roots=None):
     return got, sorted(set(notes))
 
 
+#: Figma が、時間のかかりすぎた1本を止めたときの文
+LATE_RX = re.compile(r'deadline|timed?[ -]?out|time limit|took too long', re.I)
+
+
 def read_result(block, log, script, nonce):
     if block.get('is_error'):
-        return {'problem': 'use_figma が失敗しました'}
+        c = block.get('content')
+        said = ' '.join((c if isinstance(c, str) else ' '.join(str(x.get('text', '')) for x in c or [] if isinstance(x, dict))).split())
+        return {'problem': 'use_figma が失敗しました' + (f': {said[:160]}' if said else ''), 'failed': True, 'late': bool(LATE_RX.search(said))}
     try:
         texts = result_text(block, log)
     except (OSError, ValueError):

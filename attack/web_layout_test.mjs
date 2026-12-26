@@ -248,6 +248,84 @@ test('足りない宣言・読めない参照・替わった参照は、確か�
   });
 });
 
+// 通信の差し替え・HUG の高さ・縦の相対位置・均等な列（#256）。FLOW の見本は、案件の道具にも同じ物を渡して、同じ答えになることを確かめた（2026-12-26）
+export const FLOW = {
+  frame: {section: '確定', name: '流れ', rows: ['0|画面|FRAME|800|600|0|0|layout=0,0,0,0,0,VERTICAL,FIXED,FIXED,MIN,MIN', '1|導入|FRAME|300|44|20|80|layout=0,0,0,0,0,VERTICAL,HUG,FIXED,MIN,MIN',
+    '1|一覧|FRAME|300|100|20|144|sz=FIXED,HUG', '1|操作|FRAME|300|40|20|264|sz=FIXED,FIXED', '1|本文|FRAME|720|200|40|320', '2|左の枠|FRAME|150|200|0|0', '2|右の枠|FRAME|550|200|170|0'],
+    ids: ['f', 'intro', 'list', 'foot', 'grid', 'nav', 'sec']},
+  html: css => `<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box} body{margin:0} #intro,#list,#foot{position:relative;left:20px;width:300px} #intro{margin-top:80px;height:44px} #list{margin-top:20px;height:100px} #foot{margin-top:20px;height:40px}
+#grid{position:absolute;left:40px;top:320px;width:720px;height:200px;display:grid;grid-template-columns:repeat(4,1fr);column-gap:20px} #sec{grid-column:2/-1} ${css}</style><div style="overflow:hidden"><div id="intro" data-figma="intro"></div><div id="list" data-figma="list"></div><div id="foot" data-figma="foot"></div></div><div id="grid" data-figma="grid"><div id="nav" data-figma="nav"></div><div id="sec" data-figma="sec"></div></div>`,
+  relativeY: {list: {anchor: 'intro', edge: 'bottom'}, foot: {anchor: 'list', edge: 'bottom'}}, grid: {container: 'grid', first: 'nav', rest: 'sec', columns: 4}, expectHeight: ['list'],
+  // [画面の CSS, 落ちる枠]。導入の高さだけは外してある（一覧の高さは expectHeight、操作は HUG ではない）
+  cases: {
+    'そのまま': ['', []], '導入が中身で伸びて、下がそのまま下がる': ['#intro{height:60px}', []], '導入が縮む': ['#intro{height:20px}', []],
+    '導入が伸びて、一覧が下がらない': ['#intro{height:60px;margin-bottom:-16px}', ['list']], '一覧との間が広い': ['#list{margin-top:30px}', ['list']], '一覧の高さが違う': ['#list{height:120px}', ['list']], '操作の高さが違う': ['#foot{height:56px}', ['foot']],
+    '導入の幅が違う': ['#intro{width:320px}', ['intro']], '導入の位置が違う': ['#intro{margin-top:90px}', ['intro']], '基準の枠が無い': ['#intro{display:none}', ['intro', 'list']],
+    '列が3つ': ['#grid{grid-template-columns:repeat(3,1fr)}', ['grid', 'nav', 'sec']], '列の間が広い': ['#grid{column-gap:40px}', ['grid', 'nav', 'sec']], 'Figma の幅のまま組む': ['#grid{grid-template-columns:150px 550px} #sec{grid-column:2}', ['grid', 'nav', 'sec']],
+    '列の幅がばらばら': ['#grid{grid-template-columns:165px 100px 230px 165px}', ['grid']], '右の枠が最後の列まで届かない': ['#sec{grid-column:2/4}', ['sec']], '見た目は同じだが列で組んでいない': ['#grid{display:block} #nav{width:165px;height:200px} #sec{position:absolute;left:185px;top:0;width:535px;height:200px}', ['grid']],
+  },
+};
+const undecided = '本人に聞いている';
+async function flow(run, pages = {}) {
+  const server = createServer((req, res) => {
+    const o = pages[decodeURIComponent(req.url)];
+    res.setHeader('content-type', 'text/html; charset=utf-8'); res.statusCode = o === undefined ? 404 : 200; res.end(o ?? '');
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'web-layout-'));
+  writeFileSync(join(dir, 'f.json'), JSON.stringify({frames: {f: FLOW.frame}}));
+  const url = `http://127.0.0.1:${server.address().port}`, why = 'データで量が変わる';
+  const part = () => ({name: '流れ', reference: 'figma', frame: 'f', origin: 'page', nodes: Object.fromEntries(FLOW.frame.ids.slice(1).map(id => [id, `#${id}`])),
+    hugTolerance: {why, undecided, expectHeight: FLOW.expectHeight}, relativeY: Object.fromEntries(Object.entries(FLOW.relativeY).map(([k, v]) => [k, {...v, why}])), responsiveGrid: {...FLOW.grid, why}});
+  const go = list => check({chromiumChannel, jobs: 4, references: {figma: {kind: 'figma', file: 'f.json'}}, screens: list.map(([name, path, edit = () => {}, more = {}]) => { const p = part(); edit(p); return {name, url: url + path, viewport: {width: 800, height: 600}, ...more, parts: [p]}; })}, dir);
+  try { return await run(go); } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); rmSync(dir, {recursive: true}); }
+}
+const idsOf = (report, name) => [...new Set(bad(report).filter(r => r.name === name).map(r => /（([^（）]+)）$/.exec(r.target)?.[1] ?? r.check))].sort();
+
+test('HUG の高さ・縦の相対位置・均等な列を宣言して照らし、外した枠とずれを結果に出す（#256）', {timeout: 360000}, async () => {
+  const names = Object.keys(FLOW.cases);
+  await flow(async go => {
+    const all = await go(names.map(n => [n, '/' + n]));
+    for (const n of names) assert.deepEqual(idsOf(all, n), [...FLOW.cases[n][1]].sort(), `${n}: ${JSON.stringify(bad(all).filter(r => r.name === n))}`);
+    assert.equal(all.results.filter(r => r.status === 'checked').length, names.length);
+    // 黙って緩めない。外した高さは結果の一番上に、枠の名前と実際のずれで。位置と列の照らし方を変えたことも出す
+    const says = (list, ...words) => assert.ok(list.some(t => words.every(w => t.includes(w))), `${words}: ${JSON.stringify(list)}`);
+    says(all.warnings, '導入が中身で伸びて', '1 件の高さを照らしていません', 'データで量が変わる', undecided, '参照と違う枠 1 件: 流れ 導入（intro） +16.0');
+    says(all.warnings, 'そのまま', '参照と合っている枠 1 件: 流れ 導入（intro）');
+    says(all.notes, '導入が中身で伸びて', '一覧（list）: 縦の位置は、流れ 導入（intro） の下端からの距離', 'ずれ +16.0 は見ていません');
+    says(all.notes, 'そのまま', '左の枠（nav）', '4列に直した参照（1列 165.0・間隔 20.0）');
+    // 宣言しなければ、これまでどおり落ちる
+    const strict = await go([['高さ', '/' + names[1], p => { delete p.hugTolerance; }], ['位置', '/' + names[1], p => { delete p.relativeY; }], ['列', '/' + names[0], p => { delete p.responsiveGrid; }],
+      // 上端からの距離・基準にだけ使う枠（at）。at の枠の高さが違えば落ちる
+      ['上端', '/' + names[1], p => { p.relativeY.foot = {anchor: 'list', edge: 'top', why: '試験'}; }],
+      ['基準だけ', '/' + names[1], p => { delete p.nodes.list; delete p.hugTolerance.expectHeight; delete p.relativeY.list; p.relativeY.foot.at = '#intro + div'; }], ['基準の高さ', '/一覧の高さが違う', p => { delete p.nodes.list; delete p.hugTolerance.expectHeight; delete p.relativeY.list; p.relativeY.foot.at = '#intro + div'; }]]);
+    assert.deepEqual(['高さ', '位置', '列', '上端', '基準だけ', '基準の高さ'].map(n => idsOf(strict, n)), [['intro'], ['foot', 'list'], ['nav', 'sec'], [], [], ['list']], JSON.stringify(bad(strict)));
+    says(strict.notes, '基準だけ', '操作（foot）', '基準の枠の位置も照らしていません');
+    // 読めない・互いを基準にした・2重の宣言は、測る前に止める
+    const refuse = [
+      [p => { p.hugTolerance = true; }, /hugTolerance には/], [p => { delete p.hugTolerance.undecided; }, /決定の引用/], [p => { p.hugTolerance.expectHeight = ['x']; }, /nodes にある ID/], [p => { p.skip = [{node: 'list', dims: ['h'], why: 'x', undecided}]; }, /expectHeight と skip/],
+      [p => { p.relativeY.list.edge = 'left'; }, /top か bottom/], [p => { delete p.relativeY.list.why; }, /why/], [p => { p.relativeY.list.anchor = 'foot'; }, /互いを基準/], [p => { p.relativeY.list.anchor = 'list'; }, /互いを基準/], [p => { p.relativeY.list.anchor = 'f'; }, /どちらか1つ/],
+      [p => { p.relativeY.list.at = '#intro'; }, /どちらか1つ/], [p => { p.origin = 'list'; }, /原点の枠/], [p => { p.skip = [{node: 'foot', dims: ['y'], why: 'x', undecided}]; }, /relativeY と skip/],
+      [p => { p.responsiveGrid.columns = 1; }, /responsiveGrid には/], [p => { p.responsiveGrid.rest = 'nav'; }, /responsiveGrid には/], [p => { p.skip = [{node: 'nav', dims: ['w'], why: 'x', undecided}]; }, /responsiveGrid と skip/],
+    ];
+    for (const [edit, why] of refuse) await assert.rejects(go([['x', '/', edit]]), why, String(edit));
+  }, Object.fromEntries(names.map(n => ['/' + n, FLOW.html(FLOW.cases[n][0])])));
+});
+
+test('開く前に通信を差し替えて、読み込み中・失敗の画面を照らす。当たらない差し替えは落とす（#256）', {timeout: 360000}, async () => {
+  // 通信の答えで、導入の高さが変わる: 読み込み中 44・成功 70・失敗 90
+  const page = FLOW.html('') + '<script>const h=v=>document.getElementById("intro").style.height=v+"px";fetch("/api").then(r=>r.ok?r.json():Promise.reject()).then(d=>h(d.h??70)).catch(()=>h(90))</script>';
+  const plain = p => { delete p.hugTolerance; }, at = (name, routes, path = '/page') => [name, path, plain, routes && {routes}];
+  await flow(async go => {
+    const r = await go([at('ふつう'), at('読み込み中', [{url: '**/api', hang: true}]), at('失敗', [{url: '**/api', status: 500, body: '{}'}]), at('中身', [{url: '**/api', body: '{"h":44}'}]), at('当たらない', [{url: '**/apx', hang: true}]), at('返らない絵', [{url: '**/slow.png', hang: true}], '/image')]);
+    assert.deepEqual(['ふつう', '読み込み中', '失敗', '中身', '返らない絵'].map(n => idsOf(r, n)), [['intro'], [], ['intro'], [], []], JSON.stringify(r.results));
+    assert.match(bad(r).find(f => f.name === 'ふつう').detail, /高さ 70/);
+    assert.match(bad(r).find(f => f.name === '失敗').detail, /高さ 90/);
+    assert.match(bad(r).find(f => f.name === '当たらない').detail, /1回も起きていません: \*\*\/apx/);
+    for (const routes of [{}, [{}], [{url: '**/a', hang: 'yes'}], [{url: '**/a', hang: true, status: 500}], [{url: '**/a', status: 99}], [{url: '**/a', delay: 3}], [{url: '**/a', body: {}}]]) await assert.rejects(go([at('x', routes)]), /routes/, JSON.stringify(routes));
+  }, {'/page': page, '/api': '{}', '/image': FLOW.html('') + '<img src="/slow.png" style="position:absolute;width:1px;height:1px">'});
+});
+
 test('マウスが左上に載って始まっても、あとから載り直しても、重ねていないときの配置を測る（GitHub の Linux で見つかった件）', {timeout: 360000}, async () => {
   await world(async ({dir, put, url}) => {
     put('frames.json', {frames});

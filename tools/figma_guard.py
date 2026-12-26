@@ -50,7 +50,7 @@
 - インスタンスの中のインスタンスの差し替えは、中の子の ID が変わらなければ見えない
 - 守る物の複製は「範囲の外の件数が増えた」にしか出ない。部品そのものを守っても、使っている側の差し替えは見えない
 - 記録に残らない変更（本人の手作業・ほかの機体）は、誰がしたか分からない。変わったことは出る
-- **書く前には止めない**（2026-12-24 時点では、手順と道具だけ。止めるのは後）
+- **書く前には止めない**。守る物に当たりそうな書き込みの前に確認を出すのは `figma_write_guard.py`（#255）
 
 ## 終了コード
 
@@ -166,12 +166,65 @@ def reader():
 
 def known_readers():
     """この仕組みが出す、読むだけのスクリプトの本体。1行目（依頼）のほかが同じなら、書き換えではない。"""
+    from figma_audit import script_body
     direct = D.strip_js((D.EXPORTERS / 'direct_read.js').read_text(encoding='utf-8'))
-    return {x.strip() for x in (reader(), direct, D.exporter_core() + '\n' + direct)}
+    return {x.strip() for x in (reader(), direct, D.exporter_core() + '\n' + direct, script_body())}
+
+
+#: 手で貼って使う書き出し器（exporters/README.md）。頭に前置き（_preamble.js）を貼ることがある
+PASTED = ('export_frames.js', 'export_components.js', 'export_variables.js')
+#: 案件が書き換えてよいのは、`{{…}}` の所と、`const 名前 = 値;` の値だけ。**値は、字・数・並びだけ**（命令や変数の名前は書けない）
+VALUE = r"""(?:'[^'\\\n]*'|"[^"\\\n]*"|-?\d+(?:\.\d+)?|\b(?:true|false|null|Infinity)\b|\b\w+(?=\s*:)|[\[\]{},:\s])+"""
+SETTING = re.compile(rf'(const [A-Z][A-Z_]* = ){VALUE};(?:\s*//.*)?')
+BLANK = re.compile(r'\{\{[^}]*\}\}')
+
+
+def bare(code):
+    """注釈だけの行・空行・字下げを落とした行の並び。**注釈の後ろに命令がある行は、そのまま残す。**"""
+    out, inside = [], False
+    for line in str(code).splitlines():
+        s = line.strip()
+        if inside or s.startswith('/*'):
+            _, end, after = s.partition('*/') if inside else s[2:].partition('*/')
+            inside, s = not end, after.strip()
+        if s and not s.startswith('//'):
+            out.append(s)
+    return out
+
+
+def pasted_rows():
+    """書き出し器ごとの、行の並び [(行, 書き換えてよい所を含む形 | None)]"""
+    pre, out = bare((D.EXPORTERS / '_preamble.js').read_text(encoding='utf-8')), []
+    for name in PASTED:
+        body = bare((D.EXPORTERS / name).read_text(encoding='utf-8'))
+        for rows in (body, pre + body):
+            out.append([(r, line_rx(r)) for r in rows])
+    return out
+
+
+def line_rx(row):
+    m = SETTING.fullmatch(row)
+    if m:
+        return re.compile(re.escape(m.group(1)) + VALUE + r';(?:\s*//.*)?')
+    if not BLANK.search(row):
+        return None
+    out, at = '', 0
+    for m in BLANK.finditer(row):
+        quoted = row[m.start() - 1:m.start()] == "'"
+        out, at = out + re.escape(row[at:m.start()]) + (r"[^'\\\n]*" if quoted else r'\d+(?:\.\d+)?'), m.end()
+    return re.compile(out + re.escape(row[at:]))
+
+
+def is_pasted(code, shapes):
+    """ハーネスの書き出し器を、設定の値だけを書き換えて貼った物か。1行でも違えば偽（書き換えかもしれない）。"""
+    rows = bare(code)
+    return any(len(rows) == len(shape) and all(r == want or rx is not None and rx.fullmatch(r) for r, (want, rx) in zip(rows, shape)) for shape in shapes)
 
 
 def read_only(code, known):
-    head, _, body = str(code).replace('\r\n', '\n').strip().partition('\n')
+    if not isinstance(code, str):
+        return False
+    head, _, body = code.replace('\r\n', '\n').strip().partition('\n')
     if not head.startswith('const REQ = ') or not head.endswith(';'):
         return False
     try:
@@ -229,7 +282,7 @@ class Work:
             old.unlink()
         req = {'phase': phase, 'nonce': secrets.token_hex(8), 'created': now().isoformat(), 'fileKey': self.conf.file_key,
                'plan': plan, 'scripts': []}
-        self.add(req, 'index')
+        self.add(req, 'index', ms=SPEND, start=0)
         self.write('request.json', req)
         self.show(req, {})
 
@@ -245,12 +298,14 @@ class Work:
         req['scripts'].append({'seq': seq, 'mode': mode, 'file': file, 'sha': D.code_sha(code), 'args': more})
 
     def show(self, req, got):
-        todo = [s for s in req['scripts'] if 'data' not in got.get(s['seq'], {})]
+        todo = [s for s in alive(req) if 'data' not in got.get(s['seq'], {})]
         print(f'次の {len(todo)} 本を、**1本ずつ、中身を1字も変えずに** use_figma の code に渡してください'
               f'（fileKey は {req["fileKey"]}）。読むだけのスクリプトです。戻りを写す必要はありません:')
         for s in todo:
             why = got.get(s['seq'], {}).get('problem')
             print(f'  {self.dir / s["file"]}' + (f'（前の戻りは使えません: {why}）' if why else ''))
+        if any(got.get(s['seq'], {}).get('failed') for s in todo):
+            print('  Figma の一時的な失敗（An unexpected error occurred・502 など）なら、**同じファイルをもう1回そのまま渡せば通ります**')
         print(f'渡し終わったら figma_guard.py next --name {self.name} を回してください')
 
     def collect(self, req):
@@ -260,7 +315,12 @@ class Work:
 
     def others(self, since, until=None):
         """この Figma ファイルへの、読むだけとは言えない呼び出しの時刻。**ほかの会話の物も数える。**"""
-        known, out = known_readers(), []
+        known, shapes, seen, out = known_readers(), pasted_rows(), {}, []
+
+        def reads(code):
+            if code not in seen:
+                seen[code] = read_only(code, known) or is_pasted(code, shapes) or reads_only(code)
+            return seen[code]
         for log in D.transcript_files(self.roots, since):
             with open(log, encoding='utf-8', errors='replace') as lines:
                 for line in lines:
@@ -277,7 +337,7 @@ class Work:
                         given, tool = b.get('input') or {}, str(b.get('name')).rsplit('__', 1)[-1]
                         if self.conf.file_key not in dumps(given) or 'igma' not in str(b.get('name')) and 'fileKey' not in given:
                             continue
-                        if READ_TOOL.match(tool) or tool == 'use_figma' and (read_only(given.get('code'), known) or reads_only(given.get('code'))):
+                        if READ_TOOL.match(tool) or tool == 'use_figma' and isinstance(given.get('code'), str) and reads(given['code']):
                             continue
                         if at >= since and (until is None or at <= until):
                             out.append(at)
@@ -288,7 +348,52 @@ class Work:
         past = self.others(first - EARLIER, first)
         if past:
             print(f'**注意**: 前の写しを取る前の {int(EARLIER.total_seconds() // 3600)} 時間に、この Figma ファイルを書き換えたかもしれない呼び出しが {len(past)} 回あります'
-                  f'（{local(past[0])}〜{local(past[-1])}）。**その書き換えは、比べた結果に出ません。**この作業の書き換えなら、「前」とは言えません')
+                  f'（{local(past[0])}〜{local(past[-1])}）。**その書き換えは、比べた結果に出ません。**この作業の書き換えなら、「前」とは言えません。'
+                  '**この行を、完了レポートにそのまま写してください**')
+
+    def index(self, req, got):
+        """目次（束の切れ目）を読み終えたら、1つにまとめて返す。足りなければ、続きのスクリプトを出して None。"""
+        asked = [s for s in alive(req) if s['mode'] == 'index']
+        last = asked[-1]
+        mine = got.get(last['seq'], {})
+        start, ms = last['args'].get('start', 0), last['args'].get('ms') or SPEND
+        if mine.get('late'):
+            # Figma が時間切れで止めた。1本にかける時間を半分にして、同じ所からやり直す（分け方は自動で決まる）
+            if ms <= LEAST:
+                raise NotSure(f'Figma の時間の上限で止まります（{last["file"]}）。1本をこれ以上は短くできません。'
+                              '--scope を画面1つ・その中の枠1つまで小さくして、別の --name で分けて取ってください。--skip-outside を付けると、範囲の外の分が減ります')
+            last['dead'] = True
+            self.add(req, 'index', ms=ms // 2, start=start)
+            self.write('request.json', req)
+            print(f'Figma の時間の上限で止まりました。1本にかける時間を {ms // 2000} 秒までに減らしたスクリプトに替えます（{last["file"]} はもう使いません）')
+            self.show(req, got)
+            return None
+        if any('data' not in got.get(s['seq'], {}) for s in asked):
+            self.show(req, got)
+            return None
+        parts = [got[s['seq']]['data'] for s in asked]
+        head = {**parts[-1], 'chunks': [c for p in parts for c in p['chunks']]}
+        if any((p['total'], p['missing'], p['file']) != (head['total'], head['missing'], head['file']) for p in parts):
+            raise NotSure(f'目次を読んでいる途中で Figma が動きました。{req["phase"]} からやり直してください')
+        if head.get('next') is None or head['missing'] and req['phase'] == 'before':
+            return head
+        if head['next'] <= start and head['total'] and not parts[-1]['chunks']:
+            raise NotSure('目次の続きが進みません。やり直してください')
+        self.add(req, 'index', ms=ms, start=head['next'])
+        self.write('request.json', req)
+        if head['next'] < head['total']:
+            self.forecast(req, round(len(head['chunks']) * head['total'] / head['next']), len(asked) * (head['total'] / head['next'] - 1))
+        self.show(req, got)
+        return None
+
+    def forecast(self, req, rows, more=0):
+        """**書き換える前に**、最後まで何本かかるかを言う。続きと、書き換えたあとの写しの分も入れる。"""
+        done = sum(s['mode'] == 'index' for s in alive(req))
+        one = done + round(more) + rows
+        text = f'本数の{"目安" if more else "見込み"}: {LABEL[req["phase"]]}に全部で{"およそ" if more else ""} {one} 本（目次 {done + round(more)}・中身 {rows}）'
+        if req['phase'] == 'before':
+            text += f'。書き換えたあとの写しも同じくらいかかるので、合わせておよそ {one * 2} 本です。多ければ、まだ何も書き換えていないので、--scope を小さくして別の --name で始め直せます'
+        print(text)
 
     def advance(self):
         """読めた所まで進める。写しを保存したら True。"""
@@ -299,11 +404,9 @@ class Work:
         got, notes = self.collect(req)
         for n in notes:
             print(f'注意: {n}')
-        index = got.get(1, {})
-        if 'data' not in index:
-            self.show(req, got)
+        head = self.index(req, got)
+        if head is None:
             return False
-        head = index['data']
         if head['missing'] and phase == 'before':
             raise NotSure(f'Figma に無い ID があります: {"、".join(head["missing"])}。守る一覧か --scope・--keep を直して、before からやり直してください')
         ends = [c[1] for c in head['chunks']]
@@ -311,15 +414,16 @@ class Work:
             raise NotSure('写しの束が続いていません。やり直してください')
         if not head['total'] and phase == 'before':
             raise NotSure('写す物が 0 件です。範囲の ID を確かめてください')
-        if len(req['scripts']) == 1 and head['chunks']:
+        if not any(s['mode'] == 'rows' for s in alive(req)) and head['chunks']:
             for start, end, *_ in head['chunks']:
                 self.add(req, 'rows', start=start, end=end)
             self.write('request.json', req)
-        if any('data' not in got.get(s['seq'], {}) for s in req['scripts']):
+            self.forecast(req, len(head['chunks']))
+        if any('data' not in got.get(s['seq'], {}) for s in alive(req)):
             self.show(req, got)
             return False
         chunks, shaky = [], []
-        for s, (start, end, want, loose) in zip(req['scripts'][1:], head['chunks']):
+        for s, (start, end, want, loose) in zip([s for s in alive(req) if s['mode'] == 'rows'], head['chunks']):
             d = got[s['seq']]['data']
             if d['start'] != start or len(d['items']) != end - start or d['total'] != head['total']:
                 raise NotSure(f'{s["file"]}: 読んでいる途中で Figma が動いたか、戻りが欠けています。{phase} からやり直してください')
@@ -331,7 +435,7 @@ class Work:
             else:
                 raise NotSure(f'{s["file"]}: 読んでいる途中で Figma が動いたか、戻りが欠けています。{phase} からやり直してください')
             chunks.append({'pool': d['pool'], 'items': d['items']})
-        times = [g['at'] for g in got.values()]
+        times = [got[s['seq']]['at'] for s in alive(req)]
         moved = self.others(when(req['created']), max(times))
         if moved:
             raise NotSure(f'{LABEL[phase]}を取り終える前に、読むだけとは言えない Figma の呼び出しが {len(moved)} 回あります（{local(moved[0])}）。'
@@ -343,6 +447,14 @@ class Work:
         if phase == 'before':
             self.earlier(min(times))
         return True
+
+
+#: 目次の1本にかけてよい時間（ミリ秒）と、時間切れのたびに半分にしていく下限。**Figma の時間の上限は公開されていない**ので、短めに始める
+SPEND, LEAST = 8000, 1000
+
+
+def alive(req):
+    return [s for s in req['scripts'] if not s.get('dead')]
 
 
 #: 前の写しの前を、どこまでさかのぼって見るか
@@ -1058,6 +1170,32 @@ def self_test():
         for ok, codes in ((True, READING), (False, WRITING)):
             for c in codes:
                 ck(reads_only(c) == ok, f'{"読むだけの物を書き換えと数えた" if ok else "**書き換えを、読むだけと数えた**"}: {c}')
+        # この仕組みの、読むだけの自分のスクリプト（点検・手で貼る書き出し）。1か所でも命令を足した物・名乗っただけの物は、書き換えと数える
+        from figma_audit import script_body
+        pre = (D.EXPORTERS / '_preamble.js').read_text(encoding='utf-8')
+        own = ['const REQ = {"mode":"units"};\n' + script_body()]
+        for f in PASTED:
+            src = BLANK.sub(lambda m: '390' if '幅' in m.group() else '料金の画面', (D.EXPORTERS / f).read_text(encoding='utf-8'))
+            own += [src, pre + '\n' + src]
+        own.append(own[1].replace('const ONLY_IDS = [];', "const ONLY_IDS = ['1:2', \"3:4\"];   // 1枚だけ"))
+        fake = [x + '\nn.remove()' for x in own]
+        for x in own[1:]:
+            fake += [x.replace('const NOT_READ = [];', y) for y in ('const NOT_READ = [n.remove()];', '/* x */ n.remove(); const NOT_READ = [];', '/* x */ n.remove()\nconst NOT_READ = [];', 'const NOT_READ = [];\u2028n.remove()',
+                                                                     'const NOT_READ = []; // x\rn.remove()', 'const NOT_READ = `${n.remove()}`;')]
+        fake += ['// tools/figma_audit.py\nconst REQ = {"mode":"units"};\nn.remove()', own[1].replace("'料金の画面'", "'' + n.remove()"), own[1].replace('!== 390', '!== n.remove()')]
+        rc, out, name = job()
+        ck(rc == 0, f'見本の作業が 0 でない: {out}')
+        for x in own:
+            edit(code=x)
+        rc, out = cli('check', '--name', name)
+        ck(rc == 0, f'**自分の点検・書き出しのスクリプトを、書き換えと数えた**（{rc}）{out}')
+        shapes = pasted_rows()
+        for x in own:
+            ck(read_only(x, known) or is_pasted(x, shapes), f'自分のスクリプトを見分けられない: {x[:60]}')
+        for x in fake:
+            ck(x not in own and not (read_only(x, known) or is_pasted(x, shapes) or reads_only(x)), f'**命令を足したスクリプトを、読むだけと数えた**: …{x[-60:]}')
+        edit(code=fake[0])
+        ck(cli('check', '--name', name)[0] == 2, '**命令を足した点検のスクリプトを、書き換えと数えない**')
         # 前の写しのあとで一覧から外す・allow を足す
         for after_list, why in (((), '外した'), ([('1:3', '料金の枠', ['fills'])], 'allow を足した')):
             conf(price)
