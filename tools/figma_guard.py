@@ -304,7 +304,11 @@ class Work:
         for s in todo:
             why = got.get(s['seq'], {}).get('problem')
             print(f'  {self.dir / s["file"]}' + (f'（前の戻りは使えません: {why}）' if why else ''))
-        if any(got.get(s['seq'], {}).get('failed') for s in todo):
+        late = [s['file'] for s in todo if got.get(s['seq'], {}).get('late')]
+        if late:
+            print(f'  Figma の時間の上限で止まりました（{"、".join(late)}）。もう1回渡しても止まるなら、くり返さずに、'
+                  '**--scope を画面1つ・その中の枠1つまで小さくして、別の --name で分けて取ってください**')
+        if any(got.get(s['seq'], {}).get('failed') and s['file'] not in late for s in todo):
             print('  Figma の一時的な失敗（An unexpected error occurred・502 など）なら、**同じファイルをもう1回そのまま渡せば通ります**')
         print(f'渡し終わったら figma_guard.py next --name {self.name} を回してください')
 

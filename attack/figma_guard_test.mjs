@@ -93,7 +93,7 @@ function bench(nodes = [{ id: '1:3', name: '料金の枠', said: '触らない�
       { type: 'tool_use', id: 'toolu_edit', name: 'mcp__figma__use_figma', input: { fileKey: 'KEY', code: 'node.remove()' } }] } }) + '\n');
     return take('after', '作業');
   };
-  return { dir, f, cli, take, job, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, f, cli, play, take, job, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 const it = (name, work, want, words, nodes, scope, first) => test(name, async () => {
   const b = bench(nodes);
@@ -261,4 +261,13 @@ test('いくら短くしても時間切れなら、分け方を言って 2 で�
 });
 test('Figma の一時的な失敗は、同じ物をもう1回渡すように言い、渡し直せば通る（#254）', async () => {
   const b = bench(); try { b.f.flaky = true; const r = await b.take('before', '小', '--scope', '1:1'); assert.equal(r.rc, 2, r.out); assert.ok(r.out.includes('An unexpected error occurred') && r.out.includes('同じファイルをもう1回そのまま渡せば通ります'), r.out); assert.ok(!r.out.includes('時間の上限'), r.out); } finally { b.done(); }
+});
+test('写しの中身の1本が時間切れになったら、くり返させず、範囲を小さくする案内を出す（#254）', async () => {
+  const b = bench(); try {
+    b.cli('before', '小', '--scope', '1:1'); await b.play('小');
+    const rows = b.cli('next', '小'); assert.ok(/before-rows\.js/.test(rows.out) && !rows.out.includes('時間の上限'), rows.out);
+    Object.assign(b.f, { tick: 5, limit: 1 }); await b.play('小');
+    const r = b.cli('next', '小');
+    assert.equal(r.rc, 2, r.out); assert.ok(/時間の上限で止まりました（\d+-before-rows\.js/.test(r.out) && r.out.includes('--scope を画面1つ・その中の枠1つまで小さくして') && !r.out.includes('一時的な失敗'), r.out);
+  } finally { b.done(); }
 });

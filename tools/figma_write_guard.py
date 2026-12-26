@@ -9,9 +9,9 @@
 
 | 渡そうとしている物 | すること |
 |---|---|
-| 守る物・その中の物・外側の枠・使っている部品の元の ID が書いてある。名前で探して守る物に当たる | **本人に確認を出す**（`ask`）。答える人のいない定期実行では、断られる |
+| 守る物・その中の物・外側の枠・使っている部品の元の ID が書いてある。名前で探して守る物に当たる。守る物のあるページの中を探す・ページを消す | **本人に確認を出す**（`ask`）。答える人のいない定期実行では、断られる |
 | 守る物に当たるかを読み取れない（ページ全体から探す・`parent` でたどる・ID を組み立てる・ID を関数の引数や読んだ値で渡す・知らない ID・変数とスタイルの書き換え） | 止めずに、**読み取れないことを知らせる**（AI には毎回。本人の画面には、会話ごとに1回） |
-| 書いてある ID が、全部、守る物の外だと分かっている | 何も言わない |
+| 書いてある ID が、全部、守る物の外だと分かっている。守る物のあるページは、開く・物を足すことにしか使っていない | 何も言わない |
 
 「中の物」「外側の枠」「外だと分かっている物」は、`figma_guard.py` が取った写しと、画面の書き出し（設定の `framesExport`）の ID から決めます。
 どちらも無ければ、一覧の ID と名前だけで見るので、「読み取れない」の知らせが増えます。
@@ -23,6 +23,8 @@
 - 変数・スタイル・部品の元の書き換えが、守る物の見た目を変えるか。使っている部品の元は、写しに出た1段目だけを見る（部品の中の部品は見ない）
 - 別のファイルのライブラリを書き換えて、守る物の見た目が変わること
 - `setPluginData` などに残した ID を読んで書き換える形・わざと隠した書き方
+- 直に書いた ID の並びを、別の名前で受けてから足す形（`const b = ids; b.push(…)`）・`Object.assign` で入れ替える形・`getFileThumbnailNodeAsync` で取った物を書き換える形。外の ID だけが書いてあれば、何も言わない
+- 開いたページの中を `figma.currentPage` から探す形は、確認ではなく「読み取れない」の知らせになる。ページに足した物が、守る物の上に重なるかは見ない
 - 本人の手作業・ほかの機体・hook を登録していない機体の書き込み（前後の写しで見る）
 
 ## 使い方
@@ -42,7 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _utf8  # noqa: E402,F401
 import figma_guard as G  # noqa: E402
-from _figma_reads import Unread, reads_only, tokens  # noqa: E402
+from _figma_reads import ASSIGN, Unread, reads_only, tokens  # noqa: E402
 from figma_direct import NotSure, READ_ERRORS, read_json, when  # noqa: E402
 
 CONFIG = Path('design') / 'figma-freshness.json'
@@ -54,8 +56,9 @@ BROAD = [
     (re.compile(r'\b(?:currentPage|root)\b(?!\s*=[^=])(?!\s*\??\.\s*(?:appendChild|insertChild|name|id|type|loadAsync|backgrounds)\b)'), 'ページの全体から探しています'),
     (re.compile(r'\.\s*parent\b|\{[^{}()]*\bparent\b[^{}()]*\}\s*=(?![=>])'), 'parent で外側へたどっています'),
     (re.compile(r'\bselection\b(?!\s*=[^=])'), '選んでいる物を相手にしています'),
-    (re.compile(r'\b(?:getMainComponentAsync|mainComponent|getInstancesAsync|instances)\b'), '部品の元か、使っている側へたどっています'),
+    (re.compile(r'\b(?:getMainComponentAsync|mainComponent|masterComponent|getInstancesAsync|instances)\b'), '部品の元か、使っている側へたどっています'),
     (re.compile(r'\b(?:setValueForMode|removeMode|getLocal\w+|getStyleById\w*|getVariableCollectionById\w*)\b'), '変数かスタイルを相手にしています（守る物の見た目が変わることがあります）'),
+    (re.compile(r'\btriggerUndo\b'), '前の操作を取り消しています'),
     (re.compile(r'\b(?:eval|Function|globalThis|Reflect)\b|\bfigma\s*\['), '何を呼ぶかが、動かすまで決まらない書き方です'),
 ]
 FINDS = re.compile(r'\b(?:find\w*|children|filter)\b')
@@ -73,7 +76,7 @@ class Map:
 
     def __init__(self, conf):
         self.listed, self.names, self.seen, self.notes = conf.listed, {}, False, []
-        self.inside, self.around, self.outside = {i: i for i in conf.listed}, {}, set()
+        self.inside, self.around, self.outside, self.pages = {i: i for i in conf.listed}, {}, set(), set()
         for i, k in conf.listed.items():
             self.names.setdefault(k['name'], i)
         for nodes in [*self.snapshots(conf), *self.export(conf)]:
@@ -128,11 +131,14 @@ class Map:
                 p = n['parent']
                 while p is not None:
                     self.around[p] = (top, '外側の枠')
+                    if nodes[p]['type'] == 'PAGE':
+                        self.pages.add(p)
                     p = nodes[p]['parent']
-                up = n['f'].get('up')
-                for u in up if isinstance(up, list) else []:
-                    if isinstance(u, list) and u and u[0] not in self.listed:
-                        self.around[u[0]] = (top, '外側の枠')
+                up = [u[0] for u in n['f'].get('up') or [] if isinstance(u, list) and u]
+                for u in up:
+                    if u not in self.listed:
+                        self.around[u] = (top, '外側の枠')
+                self.pages.update(up[-1:])          # 写しは、親からページまでを順に書く（guard_read.js の upOf）。最後がページ
             main = n['f'].get('mainComponent')
             if isinstance(main, dict) and main.get('id'):
                 self.around.setdefault(main['id'], (top, '使っている部品の元'))
@@ -175,7 +181,7 @@ def settled(ts, name, deep=True):
             if not literal(ts, k + 2):
                 return False
             good = True
-        elif after[0] == '=>' or after[0] == '.' and after[1] in ('push', 'unshift', 'splice', 'fill') or after[0] == '.' and after[2] == '=':
+        elif after[0] in ASSIGN or after[0] == '=>' or after[0] == '.' and after[1] in ('push', 'unshift', 'splice', 'fill') or after[0] == '.' and after[2] == '=':
             return False
         else:
             # 引数の並び `(a, name) =>`・`function f(name)` と、くり返しの頭 `const [name, x] of …`
@@ -185,7 +191,9 @@ def settled(ts, name, deep=True):
             while b + 1 < len(ts) and (ts[b + 1][0] == 'name' and text[b + 1] != 'of' or text[b + 1] in (',', ']', '}', ':')):
                 b += 1
             end = text[b + 1:b + 3] + ['', '']
-            if a and text[a - 1] == '(' and end[0] == ')' and (end[1] == '=>' or 'function' in text[max(0, a - 3):a - 1]):
+            if a and text[a - 1] == '(' and end[0] == ')' and (end[1] == '=>' or end[1] == '{' and text[a - 2] not in ('if', 'while', 'switch', 'for')):
+                return False                                    # 関数・メソッド・catch が受け取る、同じ名前の別の物
+            if end[0] == '=' and unpacks(ts, k):
                 return False
             if a and text[a - 1] in ('const', 'let', 'var'):
                 k = b + 2
@@ -199,6 +207,108 @@ def settled(ts, name, deep=True):
             elif after[0] == '[' and '=' in text[k:k + 6]:
                 return False
     return good
+
+
+def unpacks(ts, k):
+    """ts[k] が、分けて受け取る側（`[id] = …`・`({name: id} = n)`）にあるか。`map[id] = …` は、鍵に使っているだけ。"""
+    depth = 0
+    for j in range(k - 1, -1, -1):
+        t = ts[j][1] if ts[j][0] == 'op' else ''
+        depth += (t in (']', '}')) - (t in ('[', '{'))
+        if depth < 0:
+            return t == '{' or not (j and (ts[j - 1][0] == 'name' and ts[j - 1][1] not in ('const', 'let', 'var') or ts[j - 1][1] in (')', ']')))
+        if t in (';', '(', ')'):
+            return False
+    return False
+
+
+def held(ts, s, e, fine):
+    """式 ts[s..e] が返す物の使い道が、全部 fine に当たるか。変数に入れたら、その変数の使い道を全部見る。"""
+    text = [t[1] if t[0] != 'str' else '' for t in ts] + [''] * 3
+    while s and (text[s - 1] == 'await' or text[s - 1] == '(' and text[e + 1] == ')' and (s < 2 or ts[s - 2][0] != 'name' or text[s - 2] in ('await', 'return'))):
+        s, e = s - 1, e + (text[s - 1] == '(')
+    if fine(text, s, e):
+        return True
+    ends = e + 1 >= len(ts) or text[e + 1] in (';', ',', '}') or ts[e + 1][2] and ts[e + 1][0] == 'name'
+    if s < 2 or text[s - 1] != '=' or ts[s - 2][0] != 'name' or text[s - 3] == '.' and s > 2 or not ends:
+        return False
+    name = text[s - 2]
+    for k, (kind, word, _) in enumerate(ts):
+        if kind != 'name' or word != name or s - 2 <= k <= e or k and text[k - 1] in ('.', '?.') or k and text[k - 1] in ('{', ',') and text[k + 1] == ':':
+            continue
+        if not (fine(text, k, k) or text[k - 1] in ('let', 'var') and text[k + 1] == ';' or text[k - 1] == '!' and text[k + 1] in (')', '&&', '||')
+                or text[k - 2:k] == ['if', '('] and text[k + 1] == ')' or text[k + 1] in ('&&', '?') or {text[k - 1], text[k + 1]} & {'===', '!==', '==', '!='}):
+            return False
+    return True
+
+
+def reads(text, e, names):
+    return text[e + 1] in ('.', '?.') and text[e + 2] in names and text[e + 3] not in ASSIGN
+
+
+def page_fine(text, s, e):
+    """ページを、開く・足す先にする・名前や ID を読む、のどれか。"""
+    return text[max(0, s - 2):s] == ['setCurrentPageAsync', '('] and text[e + 1] == ')' or text[max(0, s - 2):s] == ['currentPage', '='] or \
+        reads(text, e, ('appendChild', 'insertChild', 'id', 'name', 'type', 'loadAsync'))
+
+
+def bind_fine(text, s, e):
+    """変数（Figma のバリアブル）を、結ぶために渡す・読む、のどちらか。"""
+    if reads(text, e, ('id', 'name', 'key', 'resolvedType', 'valuesByMode', 'variableCollectionId', 'resolveForConsumer', 'remote')):
+        return True
+    depth = 0
+    for j in range(s - 1, 0, -1):
+        depth += (text[j] in (')', ']', '}')) - (text[j] in ('(', '[', '{'))
+        if depth < 0:
+            return text[j] == '(' and (text[j - 1].startswith('setBoundVariable') or text[j - 1] == 'createVariableAlias') and text[e + 1] in (',', ')')
+        if text[j] == ';':
+            break
+    return False
+
+
+def close(ts, k):
+    """ts[k] の開きかっこに合う閉じかっこの位置。"""
+    depth = 0
+    for j in range(k, len(ts)):
+        if ts[j][0] == 'op':
+            depth += (ts[j][1] in ('(', '[', '{')) - (ts[j][1] in (')', ']', '}'))
+            if not depth:
+                return j
+    return len(ts) - 1
+
+
+def begin(ts, k):
+    """`figma.variables.get…` の、figma の位置。"""
+    while k > 1 and ts[k - 1][1] in ('.', '?.') and ts[k - 2][0] == 'name':
+        k -= 2
+    return k
+
+
+def only_opened(ts, code, page):
+    """守る物のあるページの ID を、開く・物を足すことにしか使っていないと言い切れるか。言い切れなければ偽（確認を出す）。"""
+    text = [t[1] if t[0] != 'str' else '' for t in ts] + [''] * 3
+    if f'`{page}`' in code:
+        return False
+
+    def got(k, one):
+        """ts[k] の字か変数が、ページを取る所に渡っていて、取った物の使い道も許す物だけか。"""
+        if k > 1 and re.fullmatch(r'getNodeById(?:Async)?', text[k - 2]) and text[k - 1] == '(' and text[k + 1] == ')':
+            return held(ts, begin(ts, k - 2), k + 1, page_fine)
+        if k > 3 and text[k - 1] in ('===', '!==', '==', '!=') and text[k - 3:k - 1] == ['.', 'id']:
+            if text[k - 5:k - 3] == ['.', 'currentPage']:
+                return True
+            j = next((j for j in range(k - 5, max(-1, k - 10), -1) if text[j] == 'find'), -1)       # figma.root.children.find(p => p.id === "0:1")
+            return j > 5 and text[j - 6:j + 2] == ['figma', '.', 'root', '.', 'children', '.', 'find', '('] and text[k - 1] in ('===', '==') and text[k + 1] == ')' and held(ts, j - 6, k + 1, page_fine)
+        if one and k > 1 and text[k - 1] == '=' and ts[k - 2][0] == 'name' and text[k - 3:k - 2] != ['.'] and literal(ts, k):
+            return all(j == k - 2 or got(j, False) for j, t in enumerate(ts) if t[:2] == ('name', text[k - 2]) and not (j and text[j - 1] in ('.', '?.')))
+        return False
+    spots = [k for k, t in enumerate(ts) if t[0] == 'str' and page in ids_in([t[1].replace('-', ':')])]
+    return all(ts[k][1] == page and got(k, True) for k in spots) and not re.search(r'\bcurrentPage\s*\??\s*\.\s*remove\b', ' '.join(text))
+
+
+def bends_variable(ts):
+    """ID で取ったバリアブルを、結ぶ・読むほかのこと（名前の変更・削除・ほかの関数へ渡す）に使っているか。"""
+    return any(t[:2] == ('name', 'getVariableByIdAsync') and not (ts[k + 1:k + 2] and ts[k + 1][1] == '(' and held(ts, begin(ts, k), close(ts, k + 1), bind_fine)) for k, t in enumerate(ts))
 
 
 def loose_lookup(ts):
@@ -238,6 +348,8 @@ def judge(tool, given, known):
             unsure.append('parent で外側へたどっています')
         if ts is not None and loose_lookup(ts):
             unsure.append('どの ID を相手にするかが、動かすまで決まりません')
+        if ts is not None and bends_variable(ts):
+            unsure.append('変数かスタイルを相手にしています（守る物の見た目が変わることがあります）')
         if FINDS.search(plain):
             part = PARTLY.search(plain)
             for name, i in known.names.items():
@@ -246,12 +358,16 @@ def judge(tool, given, known):
         if not unsure and not ids_in(texts) and not re.search(r'\bfigma\s*\??\.\s*(?:create|import)[A-Z]', plain):
             unsure.append('どこに書き込むか（ID）が、コードに書いてありません')
     else:
-        texts = [json.dumps(given, ensure_ascii=False)]
+        ts, texts = None, [json.dumps(given, ensure_ascii=False)]
         if not ids_in(texts):
             unsure.append(f'{tool} が、どこに書き込むかを読み取れません')
     strange = []
     for i in ids_in(texts):
         got = known.look(i)
+        if got[0] == 'hit' and got[2] == '外側の枠' and i.replace('-', ':') in known.pages:
+            if ts is not None and only_opened(ts, code, i.replace('-', ':')):
+                continue
+            got = ('hit', got[1], '守る物のあるページで、開く・物を足すほかにも使っているかもしれない物')
         if got[0] == 'hit':
             hits.setdefault(got[1], f'{i} は{got[2]}です')
         elif got[0] == 'unknown' and ':' in i:         # 12-9 の形は、日付や番号のこともある。守る物に当たるときだけ見る
@@ -458,7 +574,7 @@ def self_test():
         chunks = [{'pool': [{}, {'up': [['1:1', True, 1], ['0:1', True, 1]]}, {'mainComponent': {'id': '2:0', 'name': 'ボタン'}}], 'items': items}]
         snap = {'fileKey': 'KEY', 'first': '2026-12-26T00:00:00+00:00', 'last': '2026-12-26T00:00:01+00:00', 'total': 5, 'chunks': chunks, 'hash': h64(dumps(chunks))}
         put('.git/harness-figma-guard/KEY/直し/before.json', snap)
-        for i, word in (('12:10', 'その中の物'), ('I12:11;2:1', 'その中の物'), ('1:1', '外側の枠'), ('0:1', '外側の枠'), ('2:0', '使っている部品の元')):
+        for i, word in (('12:10', 'その中の物'), ('I12:11;2:1', 'その中の物'), ('1:1', '外側の枠'), ('0:1', '守る物のあるページ'), ('2:0', '使っている部品の元')):
             ck('確認', get.format(i) + 'n.remove()', why='写しから分かる', words=['料金の画面（12:9）', word])
         ck('確認', 'figma.currentPage.findOne(n => n.name === "料金").remove()', why='写しにある本当の名前')
         ck('なし', get.format('1:5') + 'n.characters = "x"', get.format('I1:5;3:1') + 'n.characters = "料金"', get.format('1:5') + 'n.children[0].remove()', why='**守る物の外の書き込みを止めた**')
@@ -474,6 +590,29 @@ def self_test():
         ck('なし', 'const id = "1:5"; ' + by.format('id'), 'const id = "1:5"\n' + by.format('id'), 'for (const id of ["1:5"]) { ' + by.format('id') + ' }', 'const ids = ["1:5"]; for (const id of ids) { ' + by.format('id') + ' }',
            'for (const [id, t] of [["1:5", "a"]]) { ' + by.format('id') + ' }', 'const o = {"1:5": "a"}; for (const [id, t] of Object.entries(o)) { ' + by.format('id') + ' }', 'const o = {a: "1:5"}; ' + by.format('o.a'),
            out + 'function add(name, parent) { const t = figma.createText(); parent.appendChild(t) } add("a", n)', why='直に書いた、外の ID')
+        # 上の1つずつの条件が、外の ID と一緒でも効く
+        one = 'const id = "1:5"; '
+        ck('知らせ', one + 'function go(a, id) { return figma.getNodeByIdAsync(id) } (await go(1, n)).name = "x"', one + 'const go = id => figma.getNodeByIdAsync(id); (await go(n)).name = "x"', one + 'const go = async ({id}) => { ' + by.format('id') + ' }',
+           one + 'try { x() } catch (id) { ' + by.format('id') + ' }', one + 'const o = {async go(id) { ' + by.format('id') + ' }}', 'let ids = ["1:5"]; ids[0] = n.name; ' + by.format('ids[0]'), 'let id = "1:5"; id += n.name; ' + by.format('id'),
+           'let id = "1:5"; id ||= n.name; ' + by.format('id'), 'let id = "1:5"; [id] = [n.name]; ' + by.format('id'), 'let id = "1:5"; ({name: id} = n); ' + by.format('id'), why='**あとから変わる ID を、黙って通した**')
+        ck('知らせ', out + by.format('"12:" + 9'), why='組み立てた ID', words=['ID を組み立てています'])
+        ck('知らせ', out + 'figma.currentPage.findAll(n => n.type === "TEXT").forEach(n => { n.fontSize = 12 })', out + 'figma.root.children[0].remove()', why='ページの全体', words=['ページの全体から'])
+        var = 'const v = await figma.variables.getVariableByIdAsync("VariableID:9:9"); '
+        ck('知らせ', out + 'v.setValueForMode(m, 1)', out + 'const s = await figma.getStyleByIdAsync("S:a"); s.paints = []', out + var + 'v.name = "x"', out + var + 'v.remove()', out + var + 'change(v)', out + '(await figma.variables.getVariableByIdAsync("VariableID:9:9")).remove()',
+           out + 'const f = id => figma.variables.getVariableByIdAsync(id); (await f("VariableID:9:9")).name = "x"', out + '["a"].map(figma.variables.getVariableByIdAsync).forEach(p => p.then(v => v.remove()))', why='変数とスタイル', words=['変数かスタイルを'])
+        ck('知らせ', out + 'n.masterComponent.name = "x"', out + 'figma.triggerUndo()', why='部品の元・取り消し')
+        ck('なし', one + 'const m = {}; m[id] = 1; if (id) { ' + by.format('id') + ' }', out + var + 'n.setBoundVariable("width", v)', out + var + 'if (!v) throw 1; n.fills = [figma.variables.setBoundVariableForPaint({type: "SOLID", color: {r: 0, g: 0, b: 0}}, "color", v)]; n.name = v.name',
+           out + 'n.setBoundVariable("width", await figma.variables.getVariableByIdAsync("VariableID:9:9"))', why='結ぶだけ・鍵に使うだけ')
+        # 守る物のあるページ（0:1）は、開く・足すだけなら言わない。中を探す・消す・ほかへ渡すなら確認
+        pg, go = 'const p = await figma.getNodeByIdAsync("0:1"); ', 'await figma.setCurrentPageAsync(p); '
+        ck('なし', pg + go + out + 'n.name = "x"', pg + go + 'const f = figma.createFrame(); p.appendChild(f)', 'await figma.setCurrentPageAsync(await figma.getNodeByIdAsync("0:1")); ' + out + 'n.name = "x"', 'const P = "0:1"\nconst p = await figma.getNodeByIdAsync(P)\n' + go + out + 'n.name = "x"',
+           pg + 'if (!p) throw new Error("x"); if (figma.currentPage.id !== "0:1") ' + go + out + 'n.name = p.name', '(await figma.getNodeByIdAsync("0:1")).appendChild(figma.createFrame())', why='**ページを開くだけ・足すだけで、確認か知らせが出た**')
+        ck('知らせ', 'const p = figma.root.children.find(p => p.id === "0:1"); ' + out + 'n.name = "x"', pg + go + out + 'figma.currentPage.findAll(() => true).forEach(x => x.remove())', why='ページを開いて、全体から探す')
+        ck('確認', pg + go + 'p.children[0].remove()', pg + go + 'const q = await figma.getNodeByIdAsync("0:1"); q.children[0].remove()', pg + go + out + 'p.findAll(() => true).forEach(x => x.remove())', pg + 'p.remove()', pg + 'p.name = "x"', pg + go + 'figma.currentPage.remove()', pg + go + out + 'wipe(p)', pg + 'const q = p; q.children[0].remove()',
+           'const P = "0:1"; const p = await figma.getNodeByIdAsync(P); p.children[0].remove()', 'const P = "0:1"; wipe(P); ' + out + 'n.name = "x"', '(await figma.getNodeByIdAsync("0:1")).children[0].remove()', 'const {children} = await figma.getNodeByIdAsync("0:1"); children[0].remove()',
+           'for (const id of ["0:1", "1:5"]) { ' + by.format('id') + ' }', 'const p = await figma.getNodeByIdAsync(`0:1`); p.children[0].remove()', 'const p = figma.root.children.find(p => p.id === "0:1"); p.children[0].remove()', pg + go + 'const q = await figma.getNodeByIdAsync("1:1"); q.appendChild(p)',
+           'let p; p = await figma.getNodeByIdAsync("0:1"); for (const c of p.children) c.remove()', why='**ページの中を探す・消すのに、確認が出ない**', words=['料金の画面（12:9）'])
+        ck('確認', pg + go + get.format('12:10') + 'n.remove()', pg + go + get.format('1:1') + 'n.appendChild(p)', why='ページを開いて、守る物・外側の枠に書く')
         put('.git/harness-figma-guard/KEY/直し/after.json', '{')
         ck('知らせ', get.format('5:5') + 'n.remove()', why='壊れた写し', words=['写し 直し を読めません'])
         import shutil
