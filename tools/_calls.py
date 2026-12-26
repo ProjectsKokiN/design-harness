@@ -17,11 +17,17 @@
 - シェルで、値がこのファイルに無い変数だけで回す形（`step "名前" "$TOOL"`）
 
 **`--run` の側を変数に入れた形も、通していると読む**（#257）: `RUN="… --run docs --"` と `$RUN python3 x.py`、Python の
-`G + ['python3', 'x.py']`・`[*G, …]`・`[…, '--', *C]`、JS の `[...g, …]`・`['…', '--', ...c]`。その変数に別の値も入れている・道具の並びをほかでも使うときは、数える。
+`G + ['python3', 'x.py']`・`[*G, …]`・`[…, '--', *C]`、JS の `[...g, …]`・`['…', '--', ...c]`。
+**その変数が空になる道・別の値になる道が1つでもあれば、数える**（`G = []` のあと条件つきで入れる・`… if x else []`・`RUN=`・`unset RUN`・`read RUN`・
+`if` の中だけや `&&` の後ろで入れる・関数の引数で受け取る）。道具の並びをほかでも使うとき・コマンドを並べた一覧の中の別のコマンドも、数える。
 
-**正しいのに「`--run` を通さずに」と数える形**: 配列に入れた `"${RUN[@]}" python3 x.py`、並びを関数の引数で受け渡す形。`--run` は呼び出しの行に直接書く。
+**正しいのに「`--run` を通さずに」と数える形**: 配列に入れた `"${RUN[@]}" python3 x.py`、並びを関数の引数や戻り値で受け渡す形、`if` と `else` の両方で `RUN` に入れる形、
+`RUN` に入れる行が使う関数より後ろにある形。`--run` は呼び出しの行に直接書く。
+
+**`--run` を通していないのに、数えない形**: ほかのファイルが、この道具の並びの変数（`C`）を読み込んで直に回す形・関数の中で書き換えられて空になる `G`（`f(G)` の先の `clear()`）・`.` で読み込んだ先で空にする `RUN`。
 """
 import ast
+import bisect
 import io
 import json
 import posixpath
@@ -238,7 +244,66 @@ def lift(body):
     return "".join(out), inner
 
 
-def shell(text, out, first_line=1, inner_text=False, outer=None):
+class Flow:
+    """シェルの文の、どこがどの囲み（`if`・`case`・繰り返し・関数・かっこ）の中か。変数に必ず値が入っているかを見るのに使う（#257 の監査）。"""
+
+    OPEN, CLOSE = {"if", "case", "for", "while", "until", "select", "{"}, {"fi", "esac", "done", "}"}
+    HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"}      # この語の後ろは、また文の頭
+
+    def __init__(self, body):
+        # 引用符の中・説明の文を空白にした文。位置は変わらない
+        self.body = body.replace("\x00", " ")
+        self.plain = re.sub(r"\\[\s\S]|\"(?:\\[\s\S]|[^\"\\])*\"|'[^']*'|(?<![^\s;])#[^\n]*", lambda q: re.sub(r"[^\n]", "_" if q[0][0] != "#" else " ", q[0]), self.body)
+        self.marks, stack, head, n = [(0, ())], [], True, 0
+        for m in re.finditer(r"[\n;&|()]|[^\s;&|()]+", self.plain):
+            t, n = m[0], n + 1
+            top = stack[-1][0] if stack else ""
+            if t == "(":
+                stack.append(("(", n))
+                head = True
+            elif t == ")":
+                if top == "(":
+                    stack.pop()
+                head = top != "(" or self.plain[m.start() - 1] == "("       # `case` の `a)` と、関数の `f()` の後ろは文の頭
+            elif t in "\n;&|":
+                if top == "case" and self.plain.startswith(";;", m.start()):   # `case` の枝ごとに、別の囲みと見る
+                    stack[-1] = ("case", n)
+                head = True
+            elif head and t in self.CLOSE:
+                if stack:
+                    stack.pop()
+                head = False
+            else:
+                if head and t in self.OPEN:
+                    stack.append((t, n))
+                elif head and t in ("else", "elif") and stack:
+                    stack[-1] = ("if", n)
+                head = head and t in self.HEAD
+            self.marks.append((m.start(), tuple(stack)))
+
+    def at(self, pos):
+        return self.marks[bisect.bisect_right(self.marks, pos, key=lambda x: x[0]) - 1][1]
+
+    def holds(self, name, pos, already):
+        """pos の所で、name に `--run` を通す側が必ず入っているか。already は、外側で入っていたか。"""
+        empty = rf"\b(?:unset|read|mapfile|readarray|getopts|printf\s+-v)\b[^\n;&|]*(?<![\w$]){name}\b|\b(?:local|declare|typeset)\b[^\n;&|]*\s{name}(?![\w=+])|\b(?:for|select)\s+{name}\b"
+        if re.search(empty, self.plain):
+            return False
+        here, good = self.at(pos), already
+        for m in re.finditer(rf"(?<![\w${{.-]){name}=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)", self.body):
+            if self.plain[m.start()] == "_" and not self.plain.startswith(f"{name}=", m.start()):
+                continue                                               # 引用符の中の字
+            if not guards([m[1]]):
+                return False
+            before = re.sub(r"(?:\b(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s*)$", "", self.plain[:m.start()].rstrip()).rstrip(" \t")
+            own = self.at(m.start())
+            # 必ず通る所か: 使う所を囲む囲みの中・手前・`&&` や `|` の後ろでない・`RUN=… 命令` の、その命令だけの値でない
+            if m.start() < pos and here[:len(own)] == own and not before.endswith(("&&", "||", "|")) and re.match(r"[ \t]*(?:$|[\n;)}]|&&|\|\||(?<=\s)#)", self.plain[m.end():]):
+                good = True
+        return good
+
+
+def shell(text, out, first_line=1, inner_text=False, outer=None, sure=frozenset()):
     """シェルの文から、回す物を読む。inner_text は、引用符の中の字（案内の文かもしれないので、頭から回す形だけを読む）。outer は、外側で変数に入れた値。"""
     kept, end = [], None
     for line in text.splitlines():                                     # ヒアドキュメントの中身は、回す文ではない
@@ -269,27 +334,35 @@ def shell(text, out, first_line=1, inner_text=False, outer=None):
                 return v.split()[0]
         return w
 
-    def through(w):
-        """`RUN="… --run docs --"` のように、`--run` を通す側だけを入れた変数か。"""
-        m = VAR.fullmatch(w)
-        return bool(m and kept_vars.get(m[1])) and all(guards([v]) for v in kept_vars[m[1]])
-
     body, inner_parts = lift(body)
+    flow = Flow(body) if GUARD in body or sure else None
+
+    def through(name, pos):
+        """pos の所で、変数 name に `--run` を通す側（`RUN="… --run docs --"`）が必ず入っているか。空になりうるなら偽。"""
+        return flow is not None and flow.holds(name, pos, name in sure)
+
+    def guarded(w, pos):
+        v = VAR.fullmatch(w)
+        return bool(v) and through(v[1], pos)
+
+    def surely(pos):
+        return {n for n in kept_vars if through(n, pos)}
+
     for pos, part in inner_parts:
-        shell(part, out, first_line + body.count("\n", 0, pos) + body.count("\x00", 0, pos), inner_text, kept_vars)
+        shell(part, out, first_line + body.count("\n", 0, pos) + body.count("\x00", 0, pos), inner_text, kept_vars, surely(pos))
     at = 0
     for m in re.finditer(r"(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\n;&|\"'])+", body):
         cmd, at = m[0], first_line + body.count("\n", 0, m.start()) + body.count("\x00", 0, m.start())
         cmd = cmd.replace("\x00", " ")
         for inner in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", cmd) + re.findall(r"\$\(([^()]*)$", cmd):        # $( … ) の中も回る
-            shell(inner, out, at, outer=kept_vars)
+            shell(inner, out, at, outer=kept_vars, sure=surely(m.start()))
         cmd = re.sub(r"\s#.*$", "", cmd)
         for inner in re.findall(r"(?<!\\)`([^`\\]*)`", re.sub(r"(\"(?:\\.|[^\"\\])*\")|'[^']*'", lambda q: q[1] or "", cmd)) if not inner_text else ():       # `…` も同じ
-            shell(inner, out, at, outer=kept_vars)
+            shell(inner, out, at, outer=kept_vars, sure=surely(m.start()))
         if TALK.match(cmd) or GUARD in cmd and "--run" in cmd:
             continue
         ws = words(bare(cmd))
-        ws = [runner(w) for w in ws[:next((i for i, w in enumerate(ws) if through(w)), len(ws))]]     # `$RUN` の後ろは、`--run` を通している
+        ws = [runner(w) for w in ws[:next((i for i, w in enumerate(ws) if guarded(w, m.start())), len(ws))]]     # `$RUN` の後ろは、`--run` を通している
         if TALK.match(" ".join(ws[front(ws):])):                       # `do echo "$t"`
             continue
         code, got = sh_code(ws), target(ws)
@@ -379,6 +452,9 @@ def python(text, out):
         """回すコマンドの並び。inside は、回す関数にそのまま渡しているか。"""
         elts = node.elts
         if not elts or id(node) in safe or any(GUARD in t for x in elts for t in texts_in(x, env)) and any("--run" in texts_in(x, env) for x in elts):
+            if id(node) not in safe and any(isinstance(x, ast.Starred) for x in elts) and not all(map(any, zip(*(gives(x, True) for x in elts)))):
+                rest = ast.copy_location(ast.List(elts=[x for x in elts if not isinstance(x, ast.Starred)], ctx=ast.Load()), node)
+                listed(rest, inside)                                   # `[*G, …]` の G が空になりうる。G の無い形でも読む
             return
         i = 0
         if is_runner(elts[0], env):
@@ -415,17 +491,52 @@ def python(text, out):
     def chain(n):
         return [*chain(n.left), *chain(n.right)] if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) else [n]
 
-    safe, behind = set(), set()
+    bound = {}                                                         # 変数に入れる値の全部。何が入るか分からない入れ方（引数・繰り返し・取り出し）は None
+    plainly = {id(t): n.value for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign)) for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
+    plainly.update({id(n.target): "足す" for n in ast.walk(tree) if isinstance(n, ast.AugAssign) and isinstance(n.op, ast.Add)})
     for n in ast.walk(tree):
-        parts = chain(n) if isinstance(n, ast.BinOp) else n.elts if isinstance(n, (ast.List, ast.Tuple)) else []
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            if plainly.get(id(n)) != "足す":
+                bound.setdefault(n.id, []).append(plainly.get(id(n)))
+        elif isinstance(n, ast.arg):
+            bound.setdefault(n.arg, []).append(None)
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.attr in ("clear", "pop", "remove") or isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and not isinstance(n.ctx, ast.Load):
+            bound.setdefault(n.value.id, []).append(None)
+
+    def gives(x, one, deep=0):
+        """x が必ず持っている物 (道具の名前, --run)。どの道を通っても持つ物だけを言う。one は、x が並びの中の1語か（並びそのものなら、別のコマンド）。"""
+        if isinstance(x, ast.IfExp):
+            ways = [x.body, x.orelse]
+        elif isinstance(x, ast.Name):
+            ways = bound.get(x.id) or [None]
+        elif isinstance(x, ast.Starred):
+            return gives(x.value, False, deep) if one else (False, False)
+        elif isinstance(x, (ast.List, ast.Tuple)):
+            got = [] if one else [gives(e, True, deep) for e in x.elts]
+            return any(a for a, _ in got), any(b for _, b in got)
+        elif not one:
+            got = [gives(e, False, deep) for e in chain(x)] if isinstance(x, ast.BinOp) and isinstance(x.op, ast.Add) else []
+            return any(a for a, _ in got), any(b for _, b in got)
+        else:
+            got = texts_in(x, env)
+            return any(GUARD in t for t in got), "--run" in got
+        got = [gives(v, one, deep + 1) if v is not None and deep < 4 else (False, False) for v in ways]
+        return all(a for a, _ in got), all(b for _, b in got)
+
+    safe, behind = set(), set()
+    for n in ast.walk(tree) if GUARD in text else ():                  # 道具の名前が無いファイルでは、見る物が無い
+        joined = isinstance(n, ast.BinOp)
+        parts = chain(n) if joined else n.elts if isinstance(n, (ast.List, ast.Tuple)) else []
         tool = run = False                                             # 手前に、道具の名前と --run があったか
         for x in parts:
             if tool and run:
                 safe.add(id(n))
-                x = x.value if isinstance(x, ast.Starred) else x
-                (behind if isinstance(x, ast.Name) else safe).add(id(x))
-            got = texts_in(x, env)
-            tool, run = tool or any(GUARD in t for t in got), run or any("--run" in t for t in got)
+                if joined or isinstance(x, ast.Starred):               # 展開しないで並べた物は、別のコマンド
+                    x = x.value if isinstance(x, ast.Starred) else x
+                    (behind if isinstance(x, ast.Name) else safe).add(id(x))
+                continue
+            a, b = gives(x, not joined)
+            tool, run = tool or a, run or b
     loads = {}
     for n in ast.walk(tree):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
@@ -549,10 +660,20 @@ def script(text, out):
 
     plain = re.sub(STRING, lambda q: re.sub(r"[^\n]", " ", q[0]), text)       # 引用符の中を空白にした文。位置は変わらない
 
+    def certain(e):
+        """並びの中の1つが、必ず持っている字。そのままの字と、1回だけ `const` で入れた変数だけ。並びそのもの（別のコマンド）と、条件で変わる物は数えない。"""
+        if re.fullmatch(STRING, e):
+            return [e[1:-1]]
+        m = re.fullmatch(r"(?:\.\.\.)?([A-Za-z_$][\w$]*)", e)
+        once = m and re.findall(rf"(?<![\w$])(const|let|var)\s+{re.escape(m[1])}(?![\w$])", plain)
+        if once != ["const"] or len(env.get(m[1], ())) != 1 or re.search(r"\?|&&|\|\|", re.sub(STRING, "", env[m[1]][0])) or e.startswith("...") != env[m[1]][0].lstrip().startswith("["):
+            return []
+        return strings(e)
+
     def behind(at):
         """at の `[` から始まる並びが、変数に入れてあり、使う所が全部「`--run` を通す側の後ろの `...名前`」か（#257）。"""
         m = re.search(r"\b(?:const|let|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*$", text[max(0, at - 200):at])
-        if not m:
+        if not m or re.search(r"\bexport\s+$", text[max(0, at - 200):at][:m.start()]):          # 外から読み込まれる物は、どこで使うか分からない
             return False
         used = [u.start() for u in re.finditer(rf"(?<![\w$]){m[1]}(?![\w$])", plain) if not at - 200 <= u.start() < at]
         for u in used:
@@ -560,7 +681,7 @@ def script(text, out):
             while i > 0 and depth >= 0:
                 i -= 1
                 depth += {"]": 1, "[": -1}.get(plain[i], 0)
-            if not plain[:u].endswith("...") or depth >= 0 or not guards([s for e in elements(text[i + 1:u - 3]) for s in strings(e)]):
+            if not plain[:u].endswith("...") or depth >= 0 or not guards([s for e in elements(text[i + 1:u - 3]) for s in certain(e)]):
                 return False
         return bool(used)
 
