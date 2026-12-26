@@ -299,7 +299,8 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
     // スクロール枠の左は、送っても戻せない。省略の指定があっても、枠の外へはみ出した字は読めない
     'スクロール枠の左へはみ出した省略した題名': ['occluded', `<div style="width:200px;overflow:auto">${line('white-space:nowrap;margin:0 0 0 -60px')}</div>`],
     'スクロール枠の左へはみ出した、省略の起きない短い題名': ['occluded', `<div style="width:200px;overflow:auto">${line('white-space:nowrap;margin:0 0 0 -60px', '短い題名の文字')}</div>`],
-    '中央寄せの横送りで、左端が戻せない題名': ['occluded', `<div style="width:300px;overflow-x:auto;display:flex;justify-content:center"><div style="flex:none">${line('white-space:nowrap;margin:0', '一番目の見出し')}</div>${'<div style="flex:none;width:120px">見出し</div>'.repeat(2)}</div>`],
+    // WebKit は、中央寄せでも左端まで送れて読める（2026-12-26 に Chromium 153 と WebKit 26.6 で送って確かめた。#252）
+    '中央寄せの横送りで、左端が戻せない題名': ['occluded', `<div style="width:300px;overflow-x:auto;display:flex;justify-content:center"><div style="flex:none">${line('white-space:nowrap;margin:0', '一番目の見出し')}</div>${'<div style="flex:none;width:120px">見出し</div>'.repeat(2)}</div>`, 'chromium'],
     '幅の潰れたスクロール枠の省略した題名': ['occluded', `<div style="width:6px;overflow-x:auto">${line('white-space:nowrap')}</div>`],
     '折り返して重なる行': ['spill', line('line-height:8px')], '高さ0の行': ['spill', line('line-height:0;overflow:visible;margin:20px 0')],
   };
@@ -322,7 +323,7 @@ test('字の上に透明な層が載っただけのボタンと、省略記号�
       every(names, name => {
         const mine = rows.filter(r => r.name === name), hits = mine.filter(r => r.status === 'failed'), say = `${browser} ${name} ${JSON.stringify(mine)}`;
         assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
-        if (bad[name]) assert.ok(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, say);
+        if (bad[name] && (bad[name][2] ?? browser) === browser) assert.ok(hits.filter(r => r.check === bad[name][0] && r.target === '#t').length >= 2, say);
         // 中のリンクだけが枠で切れている指摘（clipped）は、この試験の対象の外
         else assert.deepEqual(hits.filter(r => !(r.check === 'clipped' && r.target === 'a')), [], say);
       });
@@ -481,6 +482,67 @@ test('書体の寸法が違っても、マウスが始めから左上に載っ�
   });
 });
 
+// 送れる向き・裏返し・拡大・縮小・背景の後ろの字・書体の上下の寸法・縦書きの端の線（#252・#253）。
+// 値は [見本, 止まるはずの検査（null なら通る）, 書体]。ブラウザで実際の見え方が違う物は {chromium, webkit} で書く
+test('枠を送れる向き・裏返し・縮小・背景の後ろの字・書体の寸法を、両方のブラウザで実際の見え方どおりに見る（#252・#253）', {timeout: 1200000}, async () => {
+  const title = (css = '', text = '一番目の見出し') => `<p id="t" style="width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${css}">${text}</p>`, long = '枠の幅よりずっと長い題名の文字列が続きます'.repeat(3);
+  const behind = (pseudo, layer, text = '<span id="t" style="position:relative;z-index:-1">一覧を見る</span>') => `<div style="position:relative;z-index:0"><style>#b{display:inline-block;background:none;border:0;padding:8px 16px;font:inherit}#b::${pseudo}{content:"";position:absolute;inset:0;z-index:-1;${layer}}</style><button id="b">${text}</button></div>`;
+  const row = (css, more = 'flex:none;width:120px') => `<div style="width:300px;overflow-x:auto;display:flex;${css}"><div style="flex:none">${title()}</div>${`<div style="${more}">見出し</div>`.repeat(2)}</div>`;
+  const frame = (css, inner) => `<p>上</p><div style="width:200px;overflow-x:auto;${css}">${inner}</div>`, wide = (left, w = 500) => `<div style="width:${w}px"><div style="margin-left:${left}px">${title()}</div></div>`;
+  const press = (a, tag = 'button') => `<style>#b{position:relative;display:inline-block;background:#06c;color:#fff;border:0;padding:8px 16px;font:inherit}#b::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,${a})}</style><${tag} id="b"><span id="t">申し込む</span></${tag}>`;
+  const tate = (size, lh, x, w, more = '') => `<div style="position:relative;margin:20px;width:${size * lh}px;height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;white-space:nowrap;font-size:${size}px;line-height:${lh}">縦に書いた長い文字の列</p><i style="position:absolute;left:${x}px;top:0;width:${w}px;height:180px;background:#d00"></i>${more}</div>`;
+  const head = (css, box = 'overflow:hidden;margin:20px', text = '設定をひらく') => `<div style="${box}"><h2 id="t" style="margin:0;font-size:40px;${css}">${text}</h2></div>`;
+  const only = {chromium: 'occluded', webkit: null};
+  const cases = {
+    // #252-1
+    '後ろへ下げた字と、その上の塗った層': [behind('after', 'background:#fff'), 'occluded'], '後ろへ下げた字の、そのまた後ろの層': [behind('before', 'background:#fff'), null], '後ろへ下げた字と、透明な層': [behind('after', ''), null],
+    '後ろへ下げた親の中の字と、塗った層': [behind('after', 'background:#fff', '<span style="position:relative;z-index:-1"><b id="t">一覧を見る</b></span>'), 'occluded'],
+    // #252-2。Chromium は左や上へ送れず、本当に読めない
+    '中央寄せの横送り': [row('justify-content:center'), only], '右寄せの横送り': [row('justify-content:flex-end'), only],
+    'grid の中央寄せ': ['<div style="width:300px;overflow-x:auto;display:grid;grid-template-columns:160px 160px 160px;justify-content:center"><div id="t">一番目の見出し</div><div>二</div><div>三</div></div>', only],
+    '縦の中央寄せ': [`<div style="height:60px;margin-top:60px;overflow-y:auto;display:flex;flex-direction:column;justify-content:center"><p id="t" style="flex:none">一行目</p>${'<p style="flex:none">行</p>'.repeat(5)}</div>`, only],
+    '余白で左へはみ出した題名': [`<div style="width:200px;overflow:auto">${title('margin:0 0 0 -60px')}</div>`, 'occluded'],
+    // #252-3
+    '180度回した枠の、左へはみ出した題名': [frame('transform:rotate(180deg)', wide(-60)), 'occluded'], '180度回した枠の、送れば読める題名': [frame('transform:rotate(180deg)', wide(120)), null],
+    '180度回した、枠線の太い枠の右の端': [frame('transform:rotate(180deg);border-left:30px solid #ccc', wide(150, 360)), null], '左右を裏返した枠の、左へはみ出した題名': [frame('transform:scaleX(-1)', wide(-60)), 'occluded'],
+    // #252-4・5
+    '半分に縮めた長い題名の、左の切れ': [`<div style="width:100px;overflow-x:auto">${title('width:200px;transform:scale(.5);transform-origin:0 0;margin-left:-60px', long)}</div>`, 'occluded'],
+    '半分に縮めた長い題名': [`<div style="width:120px;overflow-x:auto">${title('width:200px;transform:scale(.5);transform-origin:0 0', long)}</div>`, null],
+    '縮めた、低くて読めない枠': [`<div style="height:11px;overflow:auto;transform:scale(.5);transform-origin:0 0">${title()}</div>`, 'occluded'], '広げた、1行ぶんの枠': [`<div style="height:20px;overflow:auto;transform:scale(2);transform-origin:0 0">${title('line-height:20px')}</div>`, null],
+    // #253-1・2
+    '上下の広い書体で、画面の上の端の見出し': [head('line-height:1.2', ''), null, '上下が広い'], '上下の広い書体で、縮めた縦書き': ['<div style="transform:scale(.5);transform-origin:0 0"><p id="t" style="writing-mode:vertical-rl;height:180px;line-height:1;white-space:nowrap">縦に書いた長い文字の列</p></div>', null, '上下が広い'],
+    '画面の上に切れた見出し': [head('line-height:1.2', 'margin-top:-20px'), 'unseen', '上下が広い'], '縮めた、本当にはみ出す縦書き': ['<div style="transform:scale(.5);transform-origin:0 0"><p id="t" style="writing-mode:vertical-rl;height:60px;width:20px;line-height:1.2">縦に書いた長い文章が</p></div>', 'spill', '上下が広い'],
+    '隠し枠の中の、行の高さ1の見出し': [head('line-height:1'), null, 'Mac に近い'], '隠し枠の中の、行の高さ1.1の見出し': [head('line-height:1.1', undefined, '縦に書いた字'), null, '上下が広い'],
+    '隠し枠で上下が切れた見出し': [head('line-height:.7'), 'unseen', 'Mac に近い'], '隠し枠の上へずれた見出し': [head('line-height:1;margin-top:-12px', 'overflow:hidden;margin:20px;height:40px'), 'unseen', 'Mac に近い'],
+    // #253-3。押せる物の外から覆う幕は、薄くても止める
+    '押せるボタンの、薄い色の層': [press(.08), null], '押せるボタンの、濃い色の層': [press(.8), 'occluded'], '押せない見出しの、押せる薄い層': [press(.08, 'div'), 'occluded'],
+    'ボタンを外から覆う、押せる薄い幕': ['<div class="box"><button><span id="t">申し込む</span></button><i class="cover" style="background:rgba(0,0,0,.2)"></i></div>', 'occluded'],
+    // #253-5。字の幅の15%まで（箱が行の真ん中からずれる書体は、そのずれの分だけ広い）
+    '縦書きの左の端に、2割かかる線': [tate(16, 1, -2, 5.5), 'occluded', 'Linux に近い'], '縦書きの右の端に、2割かかる線': [tate(20, 1, 16.4, 5), 'occluded', '上下が広い'], '縦書きの左の端の傍線': [tate(16, 1, -3, 5), null, 'Linux に近い'], '縦書きの右の端の傍線': [tate(16, 1, 14, 2), null, 'Linux に近い'],
+  };
+  const names = Object.keys(cases), face = f => f ? `<style>@font-face{font-family:Box;src:url(data:font/ttf;base64,${FONTS[f]})} body{font-family:Box,sans-serif}</style>` : '';
+  await serve(Object.fromEntries(names.map((n, i) => ['/' + i, face(cases[n][2]) + cases[n][0]])), async url => {
+    const pages = names.map((name, i) => ({name, url: `${url}/${i}`, viewports: two, visible: /^(?:上下の広い|画面の上に|隠し枠)/.test(name) ? [{selector: '#t', at: 'load'}] : []}));
+    each(await check({...common, jobs: 4, pages}), (rows, browser) => {
+      every(names, name => {
+        const mine = rows.filter(r => r.name === name), hits = mine.filter(r => ['failed', 'unverified'].includes(r.status)), want = cases[name][1]?.[browser] === undefined ? cases[name][1] : cases[name][1][browser], say = `${browser} ${name} ${JSON.stringify(mine)}`;
+        assert.equal(mine.filter(r => r.status === 'checked').length, 2, say);
+        if (want === null || typeof want === 'object') assert.deepEqual(hits, [], say); else assert.equal(hits.filter(r => r.check === want && r.target === '#t').length, 2, say);
+      });
+    });
+  });
+});
+
+test('押せない閉じた部品の中に物が多くても、時間が中の物の数で延びない（#253）', {timeout: 600000}, async () => {
+  const page = n => `<style>.c{display:inline-block;width:180px;height:60px;margin:2px}</style>${Array.from({length: 100}, (_, i) => `<div class="c"><p>札の文 ${i}</p></div>`).join('')}<x-c style="position:fixed;inset:0;pointer-events:none"></x-c><script>document.querySelector('x-c').attachShadow({mode:'closed'}).innerHTML='<div style="position:absolute;right:0;bottom:0;width:200px;height:40px;overflow:hidden">'+'<b style="display:block"><i>札</i></b>'.repeat(${n})+'</div>'</script>`;
+  await serve({'/2': page(2), '/300': page(300)}, async url => {
+    const time = async n => { const at = Date.now(), {results} = await check({...common, browsers: ['chromium'], pages: [{url: `${url}/${n}`, viewports: [{width: 1280, height: 900}, {width: 1280, height: 700}]}]}); return [Date.now() - at, results.filter(r => r.status === 'failed').length]; };
+    const [few] = await time(2), [many, bad] = await time(300);
+    assert.ok(many < few * 4, `中の物 4個 ${few}ms・600個 ${many}ms`);
+    assert.equal(bad, 0);
+  });
+});
+
 // 許す型ごとの表（#233）。`stop` は main（許しを入れる前）で止まり、いまも止まる欠陥。`why` は main で止まり、いまは通る「意図した作り」の説明。
 // `more` は main では通っていて、いまは止まる物。**説明の無い差は1件も許さない**。
 // 前の版と比べるとき: HARNESS_BASE_RENDER=<前の版の engine/web_render_check.mjs> node --test --test-name-pattern "許す型" attack/web_render_test.mjs
@@ -618,7 +680,9 @@ const LINES = (() => {
       ...Object.fromEntries(EDGES.map(gap => [`字の端に触れる箱の外の線（字の間 ${gap}）`, atEnd(3, gap)])), '縦書きの、となりが大きな字の列': '<div style="display:flex;margin-left:20px"><p id="t" style="writing-mode:vertical-rl;line-height:1;height:100px">一列目の字</p><p style="writing-mode:vertical-rl;font-size:200px;line-height:1.4;height:220px;margin-left:-41px">大</p></div>', '足の長い字の、足だけを横切る下線': rule(1, 40, 'gypq gypq'), '足の無い字の、下の端に触れる線': rule(-3, 40, 'HEADING'),
       '縦書きの傍線': `<div class="box" style="height:200px"><p id="t" style="writing-mode:vertical-rl;height:180px;line-height:1;white-space:nowrap">縦に書いた長い文字の列</p><i id="v" style="position:absolute;left:14px;top:0;width:2px;height:180px;background:#d00"></i></div>`,
       // 位置を計算できない疑似要素（流れに並べて、少し上げた下線）
-      ...Object.fromEntries([[14, 2], [28, 4]].map(([size, h]) => [`流れに並べた下線（${size}px）`, `<style>#v{font-size:${size}px;line-height:1;display:inline-block;margin:20px}#v::after{content:"";display:block;position:relative;top:-${h}px;height:${h}px;background:#06c}</style><div id="v"><span id="t">Settings page</span></div>`])),
+      // 書体を名指しする。機体の Chrome は、日本語の設定だと sans-serif がヒラギノになり（試験用の Chromium は Helvetica）、字が 2px 下がって
+      // 太さ4pxの線が字の並びの線の 1px 上から始まる。本当に字の下の端へ少しかかるので、判定ではなく見本の側をそろえる（#253）
+      ...Object.fromEntries([[14, 2], [28, 4]].map(([size, h]) => [`流れに並べた下線（${size}px）`, `<style>#v{font-family:Helvetica,Arial,sans-serif;font-size:${size}px;line-height:1;display:inline-block;margin:20px}#v::after{content:"";display:block;position:relative;top:-${h}px;height:${h}px;background:#06c}</style><div id="v"><span id="t">Settings page</span></div>`])),
       '押せない閉じた部品の、空の入れ物': quietSealed(''), '押せない閉じた部品の、右下の札': quietSealed('<style>b{position:absolute;right:8px;bottom:8px;width:120px;height:40px;background:#000;box-shadow:0 2px 8px #000;color:#fff}</style><b>保存しました</b>'),
       '閉じた部品が字の右': box(sealed('<b style="position:absolute;left:200px;top:0;width:60px;height:24px;background:#fff"></b>')), '閉じた部品に差し込んだ字': sealed('<div style="padding:8px"><slot></slot></div>').replace('></x-c>', '><p id="t">部品の中の文です</p></x-c>'), '見えない閉じた部品': box(sealed('<b style="position:absolute;inset:0;background:#fff"></b>', '', 'style="opacity:0"')), '字の後ろの閉じた部品': box(sealed('<b style="position:absolute;inset:0;background:#eee"></b>', '<p id="t" style="position:relative">上に出した文字の列です</p>')).replace(/<p id="t" style="white.*?<\/p>/, ''),
       '縮小した縦書き': '<div style="transform:scale(.5);transform-origin:0 0"><p id="t" style="writing-mode:vertical-rl;height:120px;line-height:1">縦に書いた長い文章が何行にも折り返しても重ならない文です</p></div>',
@@ -785,7 +849,7 @@ test('書体が届くまで待ってから測り、届かなければ確かめ�
     each(report, (rows, browser) => {
       const say = `${browser} ${JSON.stringify(rows)}`;
       assert.ok(rows.filter(r => r.name === 'late').every(r => r.status === 'checked'), say);
-      assert.ok(rows.filter(r => r.name === 'never').every(r => r.status === 'unverified' && /書体/.test(r.why)), say);
+      assert.ok(rows.filter(r => r.name === 'never').every(r => r.status === 'unverified' && /書体の読み込みが終わりません: X（/.test(r.why)), say);     // どの書体かも言う（#253）
     });
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); }
 });
