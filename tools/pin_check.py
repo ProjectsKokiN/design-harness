@@ -13,7 +13,7 @@
     python3 design/harness/tools/pin_check.py 2>/dev/null || true
 
 **出力を捨てて、必ず成功します。** さらに実測で、この行を持っていたのは
-3案件のうち aub だけだった（FlashEnglish と planttalk は0箇所）。
+3案件のうち 案件A だけだった（FlashEnglish と planttalk は0箇所）。
 
 結果、FlashEnglish のピンは **ブランチの途中のコミット**で止まり、main から
 **16コミット遅れ**ていた。**すでに直してある欠陥を、もう一度踏んだ。**

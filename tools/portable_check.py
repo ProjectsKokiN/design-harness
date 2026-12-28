@@ -4,7 +4,7 @@
 ## なぜ要るか
 
 **検査そのものが macOS でしか回っていない。** そのため「Windows でだけ落ちる」
-バグが検査側に入り続ける。aub-familywalk では **3日で5件**見つかり、
+バグが検査側に入り続ける。案件A では **3日で5件**見つかり、
 **うち2件は「Windows 非互換を見つけるための検査」自身のバグ**だった。
 
 Windows は3台のうち1台（データ・ロジック担当）。そこで `verify.sh` が
@@ -178,7 +178,7 @@ def check_style(root, paths_only=False):
         # そこまで求めると**本物の罠を当てるために 71 件の指摘が邪魔をします**
         # （2026-09-10 実測: 案件の `design/gen` に当てたら 71 件のうち 70 件が これ。
         #  外したら**本物が2件**出た——`build_manifest.py:61` の `str(relative_to)` と
-        #  `gen_appicon_layers.py:90` の `encoding=` 無し）
+        #  ある生成器の `encoding=` 無し）
         if not paths_only and "import _utf8" not in src:
             ng.append((f.name, 1, "**`import _utf8` が無い**。"
                                   "絵文字を出した瞬間に cp932 で死ぬ"))
@@ -255,7 +255,7 @@ def check_style(root, paths_only=False):
                     name = node.func.id
                 # **`open` は素の呼び出しだけを見ます**（2026-09-10 実測）。
                 # `Image.open(...)`（PIL）は画像を開く別の関数で、`encoding=` を
-                # **取りません。** 名前だけで判定して aub の `gen_appicon_layers.py:90`
+                # **取りません。** 名前だけで判定して 案件A のある生成器
                 # を誤検出し、**直そうとしてファイルを壊しました。**
                 # `Path.read_text` / `Path.write_text` は属性でよい（それらは実在する）。
                 _bare_open = name == "open" and isinstance(node.func, ast.Name)

@@ -17,7 +17,7 @@ PlantTalk の取り込み（同日）で、もう 1 つ分かりました。
 - quick の出口は「まだ測れない段の宣言」を見ずに抜けていたため、**全体の検査なら宣言で
   覆われる段で、quick だけが 1 を返していた**（出口の扱いを finish にまとめた）
 
-文科省の案件（2026-12-16〜17・#240・#225）で、さらに 2 つ分かりました。
+案件B（2026-12-16〜17・#240・#225）で、さらに 2 つ分かりました。
 
 - 原本の置き場が無い段が echo だけで終わり、**通った段と同じ表示・終了コード 0** だった
 - 依存が無くて組み立てが落ち、**そこから先の 18 段が落ちた**（準備の問題かコードの問題か分からない）
@@ -917,7 +917,7 @@ def main(argv=None):
             parent = left_run_dir.parent
             ck(os.path.realpath(parent) == os.path.realpath(tmpdir),
                f"検査の作業フォルダが、$TMPDIR の下に作られていない: {left_run_dir}")
-            project_own = parent / f"mext-web-verify.試験{os.getpid()}"     # 案件が自分で残した物（印が無い）
+            project_own = parent / f"case-b-verify.試験{os.getpid()}"     # 案件が自分で残した物（印が無い）
             project_own.mkdir()
             (project_own / "out.bin").write_bytes(b"x")
             in_use = parent / f"harness_run.使用中{os.getpid()}"            # ほかの検査が使っている物（持ち主はこの試験）

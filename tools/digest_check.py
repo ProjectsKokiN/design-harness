@@ -15,7 +15,7 @@
 **一覧を持たない。** `design/figma/*.json` を全部歩き、`$meta.payloadDigest` を持つものは
 全部照合する。持たないものは「照合できない」と**名指しで出す**（飾りのハッシュを見つけるため）。
 
-## 式（aub の `design/gen/digests.py` と同じ。ここが正本になる）
+## 式（案件A の `design/gen/digests.py` と同じ。ここが正本になる）
 
     payload = $meta を除いた中身
     body    = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -158,7 +158,7 @@ def self_test():
         rc, out = run("--allow-missing", "b.json")
         if "2/3 件を照合" not in out:
             print(f"self-test NG: 足した書き出しが照合に入らない\n   {out[:200]}"); ok = False
-        # JS と同じ値になること（既知の値: aub の variants.json と同じ式）
+        # JS と同じ値になること（既知の値: 案件A の variants.json と同じ式）
         if fnv1a("") != 0x811C9DC5 or fnv1a("a") != 0xE40C292C:
             print("self-test NG: FNV-1a の値が既知の値と合わない"); ok = False
         # 空の置き場は 2

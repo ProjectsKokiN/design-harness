@@ -92,7 +92,7 @@ def impl_files(map_path, base):
     def add(x):
         """`impl` の書き方は1つではない。**実データから受ける形を増やす。**
 
-        aub: `"lib/ui/widgets/chips.dart#ChipsDefault"`（パス＋クラス）
+        案件A: `"lib/ui/widgets/chips.dart#ChipsDefault"`（パス＋クラス）
         FlashEnglish: `[{"path": "…", "class": "ButtonsM", "note": "…"}]`
         ひな形: `["AppButtonL"]`（クラス名の配列）
         """

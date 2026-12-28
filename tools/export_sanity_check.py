@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """書き出しの中だけで見つかる矛盾を、実装の前に出す（2026-09-04 新設・#24）。
 
-## 実害（aub-familywalk）
+## 実害（案件A）
 
 **書き出したデータの中だけで見つけられる矛盾**を見つけずに実装し、
 **3件とも実機・ユーザーの指摘で戻る**ことになりました。
 
 | どこ | 書き出しの値 | 親の中身の幅 | 結果 |
 |---|---|---|---|
-| カメラの正方形 | **FIXED 360** | 350 | **10 はみ出す** |
-| ALBUM の行 | **FIXED 355** | 350 | **5 はみ出す** |
-| ALBUM の行の中身 | 写真 187 ＋ 帯 148 = **335** | 350（余り **15**） | **実機の書体で 12px はみ出した** |
+| 正方形の枠 | **FIXED 360** | 350 | **10 はみ出す** |
+| LIST の行 | **FIXED 355** | 350 | **5 はみ出す** |
+| LIST の行の中身 | 写真 187 ＋ 帯 148 = **335** | 350（余り **15**） | **実機の書体で 12px はみ出した** |
 
 **どれも Figma を1回読めば分かる矛盾です。** 子の幅が親の中身より広い。
 3件目は「まだ収まっているが余裕が 15 しかない」ので、**書体が少し違うだけで
@@ -42,7 +42,7 @@
 **並び順を仮定しません。書き出しにある位置と幅をそのまま使います。**
 Auto Layout の中に絶対配置の子が混ざる設計（写真を散らす等）があり、
 「幅の合計＋すき間」で計算すると**数が嘘になります**
-（aub の ALBUM: 合計では 76 はみ出すのに、実際は 5.5 でした）。
+（案件A の LIST: 合計では 76 はみ出すのに、実際は 5.5 でした）。
 
 ## 捕まえないもの
 
@@ -50,7 +50,7 @@ Auto Layout の中に絶対配置の子が混ざる設計（写真を散らす�
 - 高さ。縦は文字の量で伸びるので、書き出しの1点では判定できない
 - `sz=FILL` の子。**親に合わせて縮む**ので、書かれた w は測ったときの値
 - **絶対配置の子**（`layoutPositioning="ABSOLUTE"`）。写真に重ねたバッジ・板の角の
-  ステッカーのような**意図した重ね**で、並びに入らない（2026-11-03・#181。aub の 11 件は
+  ステッカーのような**意図した重ね**で、並びに入らない（2026-11-03・#181。案件A の 11 件は
   すべてこれで、9/5 から「Figma 側の矛盾」と誤って宣言し続けていた）。
   **印の無い古い書き出しでは見分けられない**ので、そのときは取り直すよう案内する
 - 確かめた方法: --self-test（はみ出しと薄い余りを仕込むと落ちること）
@@ -148,7 +148,7 @@ def check_frame(name, rows, min_slack):
     **並び順を仮定しません。書き出しにある位置と幅をそのまま使います。**
 
     2026-09-04 の実測でそう変えました。最初は「横並びなら幅の合計＋すき間」で
-    計算しましたが、aub の ALBUM の行は Auto Layout の中に**絶対配置の子**
+    計算しましたが、案件A の LIST の行は Auto Layout の中に**絶対配置の子**
     （写真を散らす設計）を持っており、**合計では 76 はみ出すのに、実際の
     はみ出しは 5.5** でした。**仮定を置くと数が嘘になります。**
     """
@@ -221,8 +221,8 @@ def main(argv=None):
               f"  **0件は「矛盾なし」ではなく「見ていない」です。**", file=sys.stderr)
         return 2
 
-    # **Figma 側の矛盾を、理由と期限つきで宣言する口**（2026-09-05・aub の取り込みで新設）。
-    # aub には矛盾が 11 件あり（ALBUM の写真の行が 5.5 はみ出す等）、Figma を直すのは
+    # **Figma 側の矛盾を、理由と期限つきで宣言する口**（2026-09-05・案件A の取り込みで新設）。
+    # 案件A には矛盾が 11 件あり（LIST の写真の行が 5.5 はみ出す等）、Figma を直すのは
     # デザイナーの仕事。宣言が無いと push 前の関門が止まり続け、`--no-verify` へ逃げる
     # 誘因になる。**隠すのではなく、誰が・いつまで・なぜ、を書かせて注意に落とす。**
     declared = {}
@@ -328,22 +328,22 @@ def self_test():
             print(f"self-test NG: 収まっているのに落ちた（{rc}）\n   {out[:300]}")
             ok = False
 
-        # **はみ出す**（カメラの 360 / 中身 350）
-        rc, out = run({"1:1": {"name": "CAMERA", "rows": rows(
-            "0|CAMERA|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
+        # **はみ出す**（枠の 360 / 中身 350）
+        rc, out = run({"1:1": {"name": "DETAIL", "rows": rows(
+            "0|DETAIL|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
             "1|Images|INSTANCE|360|360|20|20|sz=FIXED,FIXED")}})
         if rc != 1 or "10 広い" not in out:
             print(f"self-test NG: はみ出しを見逃した（{rc}）\n   {out[:300]}"); ok = False
-        # ALBUM の 355
-        rc, out = run({"1:1": {"name": "ALBUM", "rows": rows(
-            "0|ALBUM|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
+        # LIST の 355
+        rc, out = run({"1:1": {"name": "LIST", "rows": rows(
+            "0|LIST|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
             "1|Row|FRAME|355|100|20|20|sz=FIXED,HUG")}})
         if rc != 1 or "5 広い" not in out:
             print(f"self-test NG: 5px のはみ出しを見逃した（{rc}）"); ok = False
 
         # **余りが薄い**（子の右端 343 / 使える右端 350 → 余り 7）
-        thinf = {"1:1": {"name": "ALBUM", "rows": rows(
-            "0|ALBUM|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
+        thinf = {"1:1": {"name": "LIST", "rows": rows(
+            "0|LIST|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
             "1|Row|FRAME|350|100|20|20|layout=0,0,0,0,8,HORIZONTAL,FIXED,HUG,MIN,MIN",
             "2|Photo|FRAME|187|100|0|0|sz=FIXED,FIXED",
             "2|Band|FRAME|148|100|195|0|sz=FIXED,FIXED")}}
@@ -355,7 +355,7 @@ def self_test():
         rc, out = run(thinf, "--expected-thin", "0")
         if rc != 1:
             print(f"self-test NG: 薄い余りの宣言を超えても通した（{rc}）"); ok = False
-        # **絶対配置の子が右へはみ出す**（aub の ALBUM の実際の形）
+        # **絶対配置の子が右へはみ出す**（案件A の LIST の実際の形）
         rc, out = run({"1:1": {"name": "X", "rows": rows(
             "0|X|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
             "1|Row|FRAME|350|100|20|20|layout=0,0,0,0,25,HORIZONTAL,FIXED,HUG,SPACE_BETWEEN,CENTER",
@@ -416,21 +416,21 @@ def self_test():
             print(f"self-test NG: 画面0枚で通した（{rc}）"); ok = False
         # ─── --declared（Figma 側の矛盾を理由と期限つきで宣言する）────────────
         dec = Path(td) / "declared.json"
-        CAM = {"1:1": {"name": "CAMERA", "rows": rows(
-            "0|CAMERA|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
+        CAM = {"1:1": {"name": "DETAIL", "rows": rows(
+            "0|DETAIL|FRAME|390|844|0|0|layout=20,20,20,20,0,VERTICAL,FIXED,FIXED,MIN,MIN",
             "1|Images|INSTANCE|360|360|20|20|sz=FIXED,FIXED")}}
 
         def with_decl(frames, d):
             dec.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
             return run(frames, "--declared", str(dec))
 
-        rc, out = with_decl(CAM, {"CAMERA / CAMERA": {"why": "Figma の Images が 360 のまま。デザイナーが直す", "reviewBy": "2099-01-01"}})
+        rc, out = with_decl(CAM, {"DETAIL / DETAIL": {"why": "Figma の Images が 360 のまま。デザイナーが直す", "reviewBy": "2099-01-01"}})
         if rc != 0 or "宣言あり" not in out:
             print(f"self-test NG: 理由つきで宣言したのに落ちた（{rc}）\n   {out[:300]}"); ok = False
-        rc, out = with_decl(CAM, {"CAMERA / CAMERA": {"why": "x", "reviewBy": "2020-01-01"}})
+        rc, out = with_decl(CAM, {"DETAIL / DETAIL": {"why": "x", "reviewBy": "2020-01-01"}})
         if rc != 1 or "期限" not in out:
             print(f"self-test NG: 期限切れの宣言を通した（{rc}）"); ok = False
-        rc, _ = with_decl(CAM, {"CAMERA / CAMERA": {"why": "  ", "reviewBy": "2099-01-01"}})
+        rc, _ = with_decl(CAM, {"DETAIL / DETAIL": {"why": "  ", "reviewBy": "2099-01-01"}})
         if rc != 1:
             print(f"self-test NG: 理由が空の宣言を通した（{rc}）"); ok = False
         # **直ったのに宣言が残っている**＝宣言のほうが古い → 落とす

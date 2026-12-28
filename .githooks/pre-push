@@ -1,0 +1,8 @@
+#!/bin/sh
+# このリポジトリ（design-harness）自身の push 前の検査（2026-12-28）。
+# 公開のリポジトリなので、公開しない案件の名前が、送る commit に入っていれば止める。
+# 有効にする（1つのクローンに1回）: git config core.hooksPath .githooks
+# 名前の一覧は、リポジトリの外にある（tools/_private.py）。**読めないときも止まる。**
+# 案件のほうの雛形は ci/app-pre-push で、これとは別の物です。
+PY=$(command -v python3 || command -v python) || { echo "python がありません。案件の名前を確かめられないので、送りません" >&2; exit 2; }
+exec "$PY" "$(git rev-parse --show-toplevel)/tools/names_check.py" --pre-push --remote "${1:-origin}"

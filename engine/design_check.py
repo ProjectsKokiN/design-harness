@@ -17,7 +17,7 @@
     Figma に画面が無いときは値ルールを警告に落とす（soften）………… qnd-database
   - require-near（不在検査）の実装 ……………………………………………… 新規。
     SKILL.md と rules-flutter.json が仕様として謳っていたのに実装が
-    どこにも無く、aub の require-semantics-on-tappable が一度も
+    どこにも無く、案件A の require-semantics-on-tappable が一度も
     走っていなかった（2026-08-28 の統合監査で発見）
 
 終了コード:
@@ -53,7 +53,7 @@ def _harness_sibling(name, folder):
     """ハーネスの兄弟の部品を、**別名で・ファイルの場所から**読む（#186）。
 
     案件がこの道具を部品として読み込むと、`sys.path` の先頭にハーネスの置き場所が残り、案件の同じ名前の部品
-    （aub の design/gen/digest_check.py・FlashEnglish の figma_names.py など）を隠していた。
+    （案件A の design/gen/digest_check.py・FlashEnglish の figma_names.py など）を隠していた。
     `sys.modules` も名前で共有されるので、検索パスを戻すだけでは、先に読まれた案件の部品を拾う。別名なら混ざらない
     """
     import importlib.util
@@ -255,7 +255,7 @@ SIBLINGS = "概念の対"
 
 
 def unrunnable_rules(config):
-    """実行できない形のルールを返す（aub 2026-08-28・最優先の指摘）。
+    """実行できない形のルールを返す（案件A 2026-08-28・最優先の指摘）。
 
     「12 → 13 とルール件数だけ増え、検査は1つも増えていない」を止める。
     require-semantics-on-tappable が実装の無いまま rules.json に載って
@@ -403,7 +403,7 @@ def is_ignored(lines, lineno, reason_min, require_expiry=False):
       None = 拒否なし / "no_reason" = 理由不足 / "expired" = 期限切れ /
       "no_expiry" = 期限なし（require_expiry の案件のみ）
 
-    期限（2026-08-29・aub の実害から）: `album.goal.height = 96` が
+    期限（2026-08-29・案件A の実害から）: `list.goal.height = 96` が
     harness-ignore で検査から外され、「あとで測る」のまま放置された。
     測れば分かる数（44 + 51.6）だった。**「あとで」が永久に有効な状態をやめる。**
     理由に `expires=YYYY-MM-DD` を書くと、その日を過ぎた除外は無効になる。
@@ -621,7 +621,7 @@ def scan(content, config, path, project_root, soften=False):
         if rule.get("type") == "require-near":
             # 不在検査: trigger に当たった行の前後 within 行以内に require が
             # 無ければ違反。2026-08-28 まで実装がどこにも無く、この型のルールは
-            # 一度も走っていなかった（aub の require-semantics-on-tappable）。
+            # 一度も走っていなかった（案件A の require-semantics-on-tappable）。
             trig = rule.get("trigger")
             req = rule.get("require")
             within = int(rule.get("within", 10))
@@ -769,7 +769,7 @@ def is_target(path, config, project_root):
 
     `exclude_files` は**完全一致・接尾辞・glob** の3通りで当てる（2026-08-29 に修正）。
     それまで完全一致だけだったため、テンプレートが配っていた `".g.dart"` /
-    `".freezed.dart"` が**1件も効いていなかった**。FlashEnglish と aub では
+    `".freezed.dart"` が**1件も効いていなかった**。FlashEnglish と 案件A では
     `exclude_paths` の `lib/theme/` が生成物を覆っていて表に出ず、
     「生成物は除外できている」と誤解されたまま全案件に配られていた。
 
@@ -957,7 +957,7 @@ def write_observations(log_path, observations):
     ログの77%が attack_test の一時ファイルで埋まり棚卸しが読めなかった）。
 
     **git が追跡している（または無視していない）なら書きません**（#245・2026-12-23）。検査を回すだけで
-    作業ツリーが汚れ、記録が commit に混ざるためです（文科省の案件で1回に 16,514 行）。
+    作業ツリーが汚れ、記録が commit に混ざるためです（案件B で1回に 16,514 行）。
     書かなかったことは、全体の検査の最後に言います（`log_note`）。"""
     if not observations or LOG_SOURCE == "test":
         return

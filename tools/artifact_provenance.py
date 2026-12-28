@@ -8,13 +8,13 @@
 配った TestFlight のビルドが手元のどの版なのか、**成果物の側からは辿れません。**
 
 **その名前は案件ごとに違います。** `.xcarchive` は `Runner.xcarchive` ですが、
-**`.ipa` は製品名（`PRODUCT_NAME`）で出ます** — aub-familywalk は `aub_familywalk.ipa`
+**`.ipa` は製品名（`PRODUCT_NAME`）で出ます** — 案件A は `case_a.ipa`
 でした（2026-09-07・Mac mini が実物で確認。**それまで `Runner.ipa` と書いていたのは
 誤りでした**）。**だからこの道具も、名前を決め打ちしません。**
 
 Android は両案件とも残しています。
 
-    aub-familywalk   iichoshi-walk-<版>-<YYYY-MM-DD>-<SHA>.apk
+    案件A   case-a-<版>-<YYYY-MM-DD>-<SHA>.apk
     FlashEnglish     FlashEnglish-<flavor>-<YYYYMMDD>-<SHA>[-dirty].apk
 
 **片側にしか無いので、共有の規約にできませんでした**（規約15 を取り下げた理由）。
@@ -133,7 +133,7 @@ def check(paths, root: Path):
             "  **名前にコミットを入れてください。**形は決めません——"
             "この repo に実在するコミットが名前から取り出せれば通ります。",
             "  Android の先例:",
-            "    `iichoshi-walk-<版>-<YYYY-MM-DD>-<SHA>.apk`（aub-familywalk）",
+            "    `case-a-<版>-<YYYY-MM-DD>-<SHA>.apk`（案件A）",
             "    `FlashEnglish-<flavor>-<YYYYMMDD>-<SHA>[-dirty].apk`（FlashEnglish）",
             "  **汚れた木から作ったなら `-dirty` を入れてください。**"
             "その SHA は中身を指していません。",
@@ -185,16 +185,16 @@ def self_test():
 
         # 2) **iOS がいま出す名前 → 落ちる**（ここが本体）。
         # 名前は 2026-09-07 に Mac mini が実物で見たもの（製品名で出る）
-        (out / "aub_familywalk.ipa").write_bytes(b"x")
+        (out / "case_a.ipa").write_bytes(b"x")
         rc, lines = check([out], root)
         ck(rc == 1, f"**素性の無い .ipa を通した**: {rc}")
-        ck(any("aub_familywalk.ipa" in x for x in lines), "どれが駄目かを出していない")
+        ck(any("case_a.ipa" in x for x in lines), "どれが駄目かを出していない")
 
-        # 3) aub の形 → 通る
-        (out / "aub_familywalk.ipa").unlink()
-        (out / f"iichoshi-walk-1.0.0-2026-09-07-{sha}.apk").write_bytes(b"x")
+        # 3) 案件A の形 → 通る
+        (out / "case_a.ipa").unlink()
+        (out / f"case-a-1.0.0-2026-09-07-{sha}.apk").write_bytes(b"x")
         rc, _ = check([out], root)
-        ck(rc == 0, f"aub の形を落とした: {rc}")
+        ck(rc == 0, f"案件A の形を落とした: {rc}")
 
         # 4) FlashEnglish の形（flavor と dirty）→ 通る。**dirty を報せる**
         (out / f"FlashEnglish-release-20260907-{sha}-dirty.apk").write_bytes(b"x")
@@ -244,12 +244,12 @@ def self_test():
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = main(["--root", str(root), str(out)])
         ck(rc == 2, f"入口が配布物なしで 2 を返さない: {rc}")
-        (out / "aub_familywalk.ipa").write_bytes(b"x")
+        (out / "case_a.ipa").write_bytes(b"x")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = main(["--root", str(root), str(out)])
         ck(rc == 1, f"入口が素性なしで 1 を返さない: {rc}")
-        (out / "aub_familywalk.ipa").unlink()
+        (out / "case_a.ipa").unlink()
         (out / f"MyApp-{sha}.ipa").write_bytes(b"x")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):

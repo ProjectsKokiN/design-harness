@@ -281,7 +281,7 @@ def load_config(argv=None):
     RENAMED = dict(conf.get("renamed", {}))
     # スタイルの書き出し（#187）。設定に無ければ、部品の書き出しの隣の styles.json を使う。
     # **落とすのは config に figma_styles を明示した案件だけ**（2026-11-04 Dev 判断）。見つけただけの案件で
-    # 落とすと、ハーネスを上げた途端に verify が赤くなる（aub で 11 件・414 で 15 件）。明示するまでは △ で報せる
+    # 落とすと、ハーネスを上げた途端に verify が赤くなる（案件A で 11 件・414 で 15 件）。明示するまでは △ で報せる
     STYLES_STRICT = bool(conf.get("figma_styles"))
     if conf.get("figma_styles"):
         FIGMA_STYLES = base / conf["figma_styles"]

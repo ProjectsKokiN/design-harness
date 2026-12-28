@@ -213,7 +213,7 @@ def main():
         expect_exit=2, expect_in=["一度も走らない"],
         label="--all: paths が全部潰されたルールで落ちる")
 
-    # --- harness-ignore の期限（aub 2026-08-29: 「あとで測る」が永久に有効だった）--
+    # --- harness-ignore の期限（案件A 2026-08-29: 「あとで測る」が永久に有効だった）--
     run(RULES, {"lib/a.dart":
             "// 仮の値。expires=2020-01-01 に測る harness-ignore\n" + BAD},
         stdin=file_input("lib/a.dart"),
@@ -229,7 +229,7 @@ def main():
         expect_exit=2, expect_in=["期限の無い"],
         label="harness-ignore: 期限必須の案件では期限なしを拒否")
 
-    # --- 実行できないルール（aub 2026-08-28・幽霊ルールの病そのもの）---------
+    # --- 実行できないルール（案件A 2026-08-28・幽霊ルールの病そのもの）---------
     run({**RULES, "rules": RULES["rules"] + [
             {"id": "ghost", "kind": "totally-unknown", "severity": "error"}]},
         {"lib/a.dart": GOOD}, stdin=file_input("lib/a.dart"),
@@ -418,7 +418,7 @@ def main():
         else:
             FAILED.append(("発火ログ", ["hook で書かれていない"], ""))
 
-    # **検査の前後で git status が変わらない**（#245・2026-12-23）。文科省の案件で、追跡している記録に
+    # **検査の前後で git status が変わらない**（#245・2026-12-23）。案件B で、追跡している記録に
     # 1回で 16,514 行が増え、commit に混ざった。違反は今までどおり出ることも一緒に見る
     for how in ("追跡している", "無視していない", "無視している"):
         with tempfile.TemporaryDirectory() as td:
@@ -553,7 +553,7 @@ def main():
 
     # --- exclude_files の照合（2026-08-29。テンプレの ".g.dart" が無効だった）---
     # 完全一致だけだったため、全案件に配っていた ".g.dart" / ".freezed.dart" が
-    # **1件も効いていなかった**。FlashEnglish と aub では exclude_paths の
+    # **1件も効いていなかった**。FlashEnglish と 案件A では exclude_paths の
     # lib/theme/ が生成物を覆っていて表に出ず、誤解されたまま配られていた。
     with tempfile.TemporaryDirectory() as td:
         d = Path(td) / "proj"

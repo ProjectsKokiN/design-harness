@@ -41,7 +41,7 @@ figma-fullexport.md が「Figma を触る作業の前に必ず回す」と書い
 
 画面は 2026-09-04 に足しました（#25）。**それまで部品とスタイルしか見ておらず、
 画面側の Figma の変更をこちらから知る手段が1つもありませんでした。**
-aub-familywalk の実測（2026-09-02〜03）で、ユーザーが直した4件は全部
+案件A の実測（2026-09-02〜03）で、ユーザーが直した4件は全部
 「修正しました」と口で言ってもらえたから助かっただけでした。
 
 条件4 は「部品の仕様が動いたら気づく」ために作りました。画面は当初、変更の頻度が
@@ -49,7 +49,7 @@ aub-familywalk の実測（2026-09-02〜03）で、ユーザーが直した4件�
 動きます。**
 
 画面は**1枚ごとにハッシュ**を持ちます。「どこかが変わった」では取り直す気になりませんが、
-「ALBUM_ScrapBoard が変わった」なら、その画面の実装を見直す動機になります。
+「LIST_Grid が変わった」なら、その画面の実装を見直す動機になります。
 
 ## 画面が動いたら、何が変わったかを名指しします（2026-09-28）
 
@@ -98,7 +98,7 @@ NET_TIMEOUT = int(os.environ.get('HARNESS_NET_TIMEOUT', '30'))
 SKIP_PAGES = ['{{下書きページ名}}', '{{AI出力ページ名}}']
 
 #: 参照してよいページの宣言（`design/figma/page-scope.json` の `allowed`）。
-#: **許可リスト方式**。2026-09-02 に aub-familywalk から回収した。
+#: **許可リスト方式**。2026-09-02 に 案件A から回収した。
 #:
 #: 除外方式（SKIP_PAGES）だと **Figma に新しいページが増えたとき黙って対象に入る**。
 #: しかも書き出し器は許可リスト方式なので、**器と鮮度検査が別のページを見る**状態に
@@ -109,7 +109,7 @@ SKIP_PAGES = ['{{下書きページ名}}', '{{AI出力ページ名}}']
 #: SKIP_PAGES に落ちるが、**弱い方式であることを毎回表示する。**
 PAGE_SCOPE = None
 
-#: スタイルの鮮度を見るための書き出し（2026-09-02 に aub から回収）。
+#: スタイルの鮮度を見るための書き出し（2026-09-02 に 案件A から回収）。
 #: 両方そろっているときだけスタイルを見る。無ければ component set だけを見て、
 #: **見ていないことを表示する**（黙って飛ばさない）。
 STYLES_EXPORT = None
@@ -439,8 +439,8 @@ def read_frames() -> dict | None:
 
     2026-09-04 新設（#25）。**それまで鮮度は部品とスタイルしか見ていなかった。**
 
-    aub-familywalk の実測（2026-09-02〜03）: ユーザーが Figma で画面を直した
-    4件（アルバムの行がフィル・カメラの正方形がフィル・シャッター 120・
+    案件A の実測（2026-09-02〜03）: ユーザーが Figma で画面を直した
+    4件（一覧の行がフィル・正方形の枠がフィル・丸いボタン 120・
     開始と終了の黒丸）を、**こちらから知る手段が1つも無かった**。
     毎回「修正しました」と口で言ってもらえたから助かっただけで、
     **言い忘れれば黙って古い値で実装し続ける。**
@@ -450,7 +450,7 @@ def read_frames() -> dict | None:
     画面はフィードバックのたびに動く。**
 
     画面ごとのハッシュにする。「どこかが変わった」では取り直す気にならないが、
-    「ALBUM_ScrapBoard が変わった」なら、その画面の実装を見直す動機になる。
+    「LIST_Grid が変わった」なら、その画面の実装を見直す動機になる。
 
     FRAMES_EXPORT が無ければ None（見ない）。
     """
@@ -665,10 +665,10 @@ def diff_nodes(old: dict, new: dict, old_names: dict, new_names: dict,
 def read_styles() -> dict | None:
     """**そのページで使われている**スタイルを 名前 → (種類, 説明) で返す。
 
-    2026-09-02 に aub-familywalk から回収した。
+    2026-09-02 に 案件A から回収した。
 
     REST の nodes 応答に入るのは「実際に当たっているスタイル」だけで、
-    ファイルにある全量ではない（aub の実測: 42 件のうち 18 件）。
+    ファイルにある全量ではない（案件A の実測: 42 件のうち 18 件）。
     **値も読めない。** それでも名前と説明のずれは拾える。
     全量と値は Plugin API 側（書き出し器）で見る。
 
@@ -722,7 +722,7 @@ def body_hash(doc: dict) -> str:
     検査は永久に緑になり、表示は「Figma は書き出しと同じです」と断言します。
     本体のハッシュを並べて持ち、「Figma は動いたのに本体は動いていない」を拒みます。
     """
-    # **単体 component も入れる**（2026-09-02 に aub から回収）。componentSets
+    # **単体 component も入れる**（2026-09-02 に 案件A から回収）。componentSets
     # だけを掛けていたので、Header / Footer / BottomNavigation / EmptyStates を
     # 取り直しても本体のハッシュが動かなかった——つまり「取り直し忘れの拒否」が
     # その4件については働いていなかった
@@ -831,7 +831,7 @@ def self_test() -> int:
             (_r / 'lib' / f'{f}.dart').write_text(f'{f}\n', encoding='utf-8')
         _map = _r / 'design' / 'component-map.json'
         _map.write_text(json.dumps({'$meta': {}, 'components': [
-            {'figma': 'Chips/Plain', 'impl': 'lib/chip.dart#Chip'},              # PlantTalk・aub の形
+            {'figma': 'Chips/Plain', 'impl': 'lib/chip.dart#Chip'},              # PlantTalk・案件A の形
             {'figma': 'Tabs', 'impl': [{'package': None, 'path': 'lib/tabs.dart',
                                         'class': 'Tabs'}]},                     # FlashEnglish の形
             {'figma': 'Card', 'impl': 'lib/card.dart#Card'},
@@ -1165,7 +1165,7 @@ def self_test() -> int:
         g6['FILE_KEY'] = keep6
         cases.append(('通信しない経路では FILE_KEY が雛形のままでも通る', ok6))
 
-        # **単体 component を書き出し側に数える**（2026-09-02 に aub から回収）。
+        # **単体 component を書き出し側に数える**（2026-09-02 に 案件A から回収）。
         # componentSets だけを見ていたため、書き出しにある Header が
         # 「Figma にしか無い」と報告されていた
         split = {'$meta': {'restDigests': dict(now)},
@@ -1341,10 +1341,10 @@ def self_test() -> int:
 
         # ─── 画面の鮮度（#25・2026-09-04）────────────────────────────
         # **画面はページ直下の FRAME。** 部品と切り分けられていることまで見る
-        SCREENS = {'ALBUM_ScrapBoard': {'id': '10:1', 'type': 'FRAME',
-                                        'name': 'ALBUM_ScrapBoard',
+        SCREENS = {'LIST_Grid': {'id': '10:1', 'type': 'FRAME',
+                                        'name': 'LIST_Grid',
                                         'itemSpacing': 20, 'children': []},
-                   'CAMERA': {'id': '10:2', 'type': 'FRAME', 'name': 'CAMERA',
+                   'DETAIL': {'id': '10:2', 'type': 'FRAME', 'name': 'DETAIL',
                               'itemSpacing': 0, 'children': []}}
 
         def fake_all(url, _s=SETS, _f=SCREENS):
@@ -1399,7 +1399,7 @@ def self_test() -> int:
 
         cases.append(('画面: ページ直下の FRAME を ID で拾う',
                       sorted(fnow) == ['10:1', '10:2']
-                      and FRAME_NAMES.get('10:2') == 'CAMERA'))
+                      and FRAME_NAMES.get('10:2') == 'DETAIL'))
         cases.append(('画面: 部品を画面に数えない',
                       'Buttons' not in fnow and 'Header' not in fnow))
 
@@ -1411,14 +1411,14 @@ def self_test() -> int:
         bad = {'$meta': {'restDigests': {**fnow, '10:2': 'x' + fnow['10:2'][1:]}}}
         rc, out = run_frames(bad)
         cases.append(('画面: ハッシュを変えたら落ちる',
-                      rc == 1 and 'CAMERA' in out and '画面が変わっています' in out))
+                      rc == 1 and 'DETAIL' in out and '画面が変わっています' in out))
 
         # 2. Figma 側で画面の余白を変える → 落ちる（**ここが本番**）
         edited = json.loads(json.dumps(SCREENS))
-        edited['ALBUM_ScrapBoard']['itemSpacing'] = 999
+        edited['LIST_Grid']['itemSpacing'] = 999
         rc, out = run_frames(ok_doc, screens=edited)
         cases.append(('画面: Figma で余白を変えたら、その画面を名指しで落ちる',
-                      rc == 1 and 'ALBUM_ScrapBoard' in out))
+                      rc == 1 and 'LIST_Grid' in out))
 
         # 3. 部品だけ変える → 画面の段は通る（切り分けができている）
         movedsets = json.loads(json.dumps(SETS))
@@ -1462,7 +1462,7 @@ def self_test() -> int:
                       and FRAME_NAMES.get('20:4') == 'Detail/Top'))
         cases.append(('画面: 画面の中の枠を画面と数えない', '20:5' not in snow))
 
-        exp = {'10:1': {'name': 'ALBUM_ScrapBoard'}, '10:2': {'name': 'CAMERA'},
+        exp = {'10:1': {'name': 'LIST_Grid'}, '10:2': {'name': 'DETAIL'},
                '20:2': {'section': 'Home', 'name': 'Top'},
                '20:4': {'section': 'Detail', 'name': 'Top'}}
         sec_doc = {'$meta': {'restDigests': dict(snow)}, 'frames': exp}
@@ -1484,7 +1484,7 @@ def self_test() -> int:
         rc, out = run_frames({'$meta': {'restDigests': {**fnow, '10:2': 'x'}},
                               'frames': exp})
         cases.append(('画面: 見ていない画面とずれが両方あれば 1',
-                      rc == 1 and '画面が変わっています: CAMERA' in out))
+                      rc == 1 and '画面が変わっています: DETAIL' in out))
 
         # ── 何が変わったかを名指しする（PlantTalk の依頼・2026-09-28）──────────
         # FlowerDetail の 2 画面でハッシュだけが変わり、書き出しは 1 行も違わなかった。
@@ -2136,7 +2136,7 @@ def impl_paths(value) -> list:
     """対応表の `impl` から、実装ファイルのパスだけを取り出す。**書き方は案件で違う。**
 
     3 案件の component-map.json を読んで確かめた形（2026-09-28）:
-      PlantTalk・aub: `"Sources/…/ChipsGroups.swift#ChipsGroups"`（パス＋クラス）
+      PlantTalk・案件A: `"Sources/…/ChipsGroups.swift#ChipsGroups"`（パス＋クラス）
       FlashEnglish: `[{"path": "lib/…/app_scaffold_parts.dart", "class": "ButtonsMIcon"}]`
       ひな形: `["AppButtonL"]`（クラス名だけ。**パスが無いので、どのファイルか分からない**）
     """
@@ -2274,7 +2274,7 @@ def _check() -> int:
     # Figma 側の名前が Charts/Pie / Progress / Charts/Pie/BuildingBlocks に
     # 変わっていた。書き出しの $meta は「全量 24 set」と言っていた）。
     excluded = set(doc['$meta'].get('excluded') or {})
-    # **単体 component も書き出し側に数える**（2026-09-02 に aub から回収）。
+    # **単体 component も書き出し側に数える**（2026-09-02 に 案件A から回収）。
     # componentSets だけを見ていたため、Header / Footer / BottomNavigation /
     # EmptyStates が書き出しにあるのに「Figma にしか無い」と報告されていた
     exported = (set(doc['componentSets'])
@@ -2299,7 +2299,7 @@ def _check() -> int:
     else:
         name_drift = False
 
-    # **スタイルの鮮度**（2026-09-02 に aub-familywalk から回収）。
+    # **スタイルの鮮度**（2026-09-02 に 案件A から回収）。
     # component set だけを見ていると、**スタイルの名前や説明が変わっても黙る**。
     # 設定が無ければ「見ていない」と表示する（黙って飛ばさない）。
     style_ng = []

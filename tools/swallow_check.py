@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """溜めた指摘を早期 `return 0` で捨てている検査を見つける（2026-09-05 新設・#69）。
 
-## 実害（aub-familywalk・2026-09-04〜05）
+## 実害（案件A・2026-09-04〜05）
 
 `machine_tasks_check.py` に「依頼 0 件を宣言して通す」を足したときの書き方が原因で、
 **受信箱（MACHINE_TASKS.md）が 3 回 33 行まで削られ、2 回は verify.sh が緑だった。**

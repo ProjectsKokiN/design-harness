@@ -1,5 +1,5 @@
 #!/bin/sh
-# アプリ案件向けの pre-push 雛形（aub-familywalk の実運用から 2026-08-28 に回収）。
+# アプリ案件向けの pre-push 雛形（案件A の実運用から 2026-08-28 に回収）。
 #
 # 導入:
 #   cp design/harness/ci/app-pre-push .githooks/pre-push
@@ -23,7 +23,7 @@ REFS=$(cat)
 #
 # **どのマシンからも `git push origin main` でよい。** 残っていた利点は PR の記録だけで、
 # それを見返す運用が無かった。一方で実害が出ていた——受信箱（MACHINE_TASKS.md）は
-# 既定ブランチにしか置けないため、Mac が受信箱に書けなかった（aub 2026-09-05）。
+# 既定ブランチにしか置けないため、Mac が受信箱に書けなかった（案件A 2026-09-05）。
 #
 # 検査は下の verify.sh と、main への push で走る CI が同じものを回す。
 # **`--no-verify` は引き続き禁止**（禁止の理由は中身を検査せずに送れてしまうこと）。

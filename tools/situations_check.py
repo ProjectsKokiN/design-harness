@@ -240,7 +240,7 @@ def main(argv=None):
             for g in gone}
     # **--check は読むだけ。** 検査の途中で design/ を書き換えると、design/ を担当しない
     # 機体（Windows）で verify.sh を回した瞬間に「担当外のパスを変えた」になる
-    # （aub 2026-09-05 の取り込みで気づいた）。導き直しと確認の記録だけが書く
+    # （案件A 2026-09-05 の取り込みで気づいた）。導き直しと確認の記録だけが書く
     if args.confirm or not args.check:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n",

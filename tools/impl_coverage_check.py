@@ -38,11 +38,11 @@
 config（パスはすべて config からの相対）:
 
     {
-      "export": "../aub-design-system/figma/components.json",
-      "frames_export": "../aub-design-system/figma/frames.json",
+      "export": "../case-a-design-system/figma/components.json",
+      "frames_export": "../case-a-design-system/figma/frames.json",
       "component_map": "design/component-map.json",
-      "tokens_export": "../aub-design-system/figma/variables.json",
-      "styles_export": "../aub-design-system/figma/styles.json",
+      "tokens_export": "../case-a-design-system/figma/variables.json",
+      "styles_export": "../case-a-design-system/figma/styles.json",
       "generated_by": "design/gen/",
       "theme_globs": ["lib/theme/*.dart"]
     }
@@ -182,7 +182,7 @@ def impl_targets(value):
 def repo_root_of(start):
     """設定の置き場からリポジトリの根を探す。
 
-    設定は案件の根に置くことも `design/` に置くこともある（aub は根、FlashEnglish は
+    設定は案件の根に置くことも `design/` に置くこともある（案件A は根、FlashEnglish は
     どちらでも拾う）。**`base.parent` と決め打ちすると片方で必ず外れる**（#64 と同じ形）。
     `.git` か `pubspec.yaml` を上へたどって探し、見つからなければ元の場所に倒す。
     """
@@ -482,7 +482,7 @@ def token_names(doc):
             inner = coll.get(layer)
             if isinstance(inner, dict):
                 names += [k for k in inner if isinstance(k, str) and not k.startswith("$")]
-    # collections 形式（aub / 414 の variables.json）
+    # collections 形式（案件A / 414 の variables.json）
     for c in doc.get("collections", []) if isinstance(doc.get("collections"), list) else []:
         for v in c.get("variables", []):
             if isinstance(v, dict) and v.get("name"):
@@ -550,7 +550,7 @@ def check_tokens(conf, base, today):
                 f"生成器の台帳がありません: {man}\n"
                 f"    **生成器があると宣言していますが、一覧が1か所にありません。**\n"
                 f"    一覧が複数あると、足し忘れた生成器を誰も回さず、生成物だけが"
-                f"古くなります（aub の 2026-08-29 の実害）")
+                f"古くなります（案件A の 2026-08-29 の実害）")
             return [], notes, problems
         r = subprocess.run(
             # **--root を渡さない。** gen_verify は台帳の場所からルートを決める（台帳の親の親の親）。

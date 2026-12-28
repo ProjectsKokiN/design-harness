@@ -59,7 +59,7 @@ AI が短くできない。
     }
 
 `notVerifiable` は **why（なぜ測れないか）と reviewBy（棚卸しの期限）が必須**
-（aub 提案8・2026-08-29）。理由が消えた項目が黙って素通りし続けるのを止める。
+（案件A 提案8・2026-08-29）。理由が消えた項目が黙って素通りし続けるのを止める。
 期限を過ぎたら落ちるので、そのとき「まだ測れないか」を確かめて期限を延ばすか、
 測れるようになっていたら宣言から消す。
 """
@@ -423,7 +423,7 @@ def main(argv=None):
     print(out)
     if any(r["unparsed"] for r in analysis):
         return 2
-    # 「見ない」の宣言が形を保っているか（aub 提案8・2026-08-29）。
+    # 「見ない」の宣言が形を保っているか（案件A 提案8・2026-08-29）。
     # 理由が消えた項目が黙って素通りし続けるのを止める
     if nv_problems:
         print("\n『見ない』の宣言が形を保っていません:", file=sys.stderr)
@@ -540,7 +540,7 @@ def self_test():
             if not good:
                 print(f"self-test NG: {msg}"); ok = False
 
-        # notVerifiable の形（aub 提案8）
+        # notVerifiable の形（案件A 提案8）
         cfgp = root / "design" / "gaps.json"
         base = {"rules": "design/rules.json", "seeds": "design/seeds"}
 

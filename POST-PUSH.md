@@ -5,7 +5,7 @@ design-harness を push したあと、各案件で1回ずつ実行します。
 
 ## 1. submodule を最新にする
 
-    git -C design/harness pull origin main        # FlashEnglish / aub / planttalk
+    git -C design/harness pull origin main        # FlashEnglish / 案件A / planttalk
     git -C site/design/harness/harness pull origin main   # qnd-database
 
 `__pycache__` で pull が止まる場合は先に:
@@ -38,7 +38,7 @@ design-harness を push したあと、各案件で1回ずつ実行します。
 | 案件 | 期待値の出どころ | 書き出しの器 | 条件9 |
 |---|---|---|---|
 | FlashEnglish | 14件 | 4件 | 0件 |
-| aub-familywalk | 10件 | 24件 | 0件 |
+| 案件A | 10件 | 24件 | 0件 |
 | planttalk | 18件 | 2件 | 7件 |
 | qnd-database | — | 2件 | — |
 

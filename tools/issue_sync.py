@@ -60,12 +60,14 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _private
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 from _gitenv import other_repo
 from _submodules import is_inside, submodule_paths
@@ -81,7 +83,7 @@ MARK_RX = re.compile(rf"<!--\s*{MARK}:\s*(.+?)\s*-->")
 SKIP_DIRS = ("node_modules", "__pycache__", "/build/", ".dart_tool", "/.git/")
 
 #: 宣言の書式。語彙が割れているので、ここで1つに正規化する。
-#: `what` / `why` / `how` / `blockedBy` / `issue` は aub-familywalk の
+#: `what` / `why` / `how` / `blockedBy` / `issue` は 案件A の
 #: `remaining.json` が先に使っていた語彙（2026-09-02 に採用）。
 WHY_KEYS = ("why", "reason")
 DUE_KEYS = ("reviewBy", "expires")
@@ -230,7 +232,55 @@ def body_of(fi, repo_hint=""):
           f"{repo_hint}\n")
 
 
+#: いま見ている案件の場所（`--root`）。main が入れる
+ROOT = Path(".")
+#: 外に出る文を渡す引数
+TEXT_FLAGS = ("--title", "--body", "--comment")
+
+
+def is_public(repo):
+    """書き先が公開か。**確かめられないときは公開とみなす**（名前の確かめを飛ばさない）。"""
+    if (repo or "").lower() == HARNESS_REPO.lower():
+        return True
+    try:
+        return _run_gh(["repo", "view", *([repo] if repo else []), "--json", "isPrivate", "-q", ".isPrivate"]).strip() != "true"
+    except (RuntimeError, OSError):
+        return True
+
+
+def here_names(root="."):
+    """いま居る案件の名前（フォルダと origin）。一覧に足し忘れた案件でも、名前を書いたら止めるため。"""
+    out = set()
+    for a in (["rev-parse", "--path-format=absolute", "--git-common-dir"], ["remote", "get-url", "origin"]):
+        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=other_repo())
+        v = r.stdout.strip().removesuffix("/.git").removesuffix(".git").rstrip("/")
+        if r.returncode == 0 and v:
+            out.add(re.split(r"[/:]", v)[-1])
+    return sorted(out - {HARNESS_REPO.split("/")[1]})
+
+
+def refuse(args, repo=None):
+    """公開の場所に書く文に、公開しない案件の名前があるか（2026-12-28）。None = 書いてよい / 文 = 書かない理由。
+
+    案件で見つけた課題を写す道具なので、宣言の場所や説明から案件の名前が入る。**一覧が読めないときも書かない。**
+    **仕組みのリポジトリの Issue では、どの案件の名前も書かない**（2026-12-28 ユーザー確定。一覧の `issue:` の語と、いま居る案件の名前）。
+    """
+    texts = [args[i + 1] for i, a in enumerate(args[:-1]) if a in TEXT_FLAGS]
+    if not texts or not is_public(repo):
+        return None
+    ours = (repo or HARNESS_REPO).lower() == HARNESS_REPO.lower()
+    return _private.problem(*texts, issue=ours, here=here_names(ROOT) if ours else ())
+
+
 def gh(args, repo=None):
+    why = refuse(args, repo)
+    if why:
+        raise RuntimeError(why)
+    return _run_gh(args, repo)
+
+
+def _run_gh(args, repo=None):
     cmd = ["gh", *args]
     if repo:
         cmd += ["--repo", repo]
@@ -276,6 +326,8 @@ def main(argv=None):
                     help="**網に触らず**、Issue の無い課題を数えて落ちる（CI 用）")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
+    global ROOT
+    ROOT = args.root
 
     if args.self_test:
         return self_test()
@@ -350,8 +402,13 @@ def main(argv=None):
         # `--new` は「宣言する場所が無い＝仕組みの側の話」なので、
         # **既定を design-harness にする。** 案件へ立てたいときは --repo で明示する。
         repo = args.repo or HARNESS_REPO
+        why = refuse(["--title", args.title, "--body", body], repo)
         if not args.apply:
             print(f"[下見] 作る（{repo}）: {args.title}\n{body}")
+        if why:
+            print(f"**このままでは書きません。** {why}", file=sys.stderr)
+            return 1
+        if not args.apply:
             return 0
         if not args.repo:
             print(f"（--repo がありません。**仕組みのリポジトリ {repo} に立てます。**"
@@ -363,7 +420,7 @@ def main(argv=None):
     root = args.root.resolve()
     all_found = findings(root)
     open_all = [f for f in all_found if is_open(f, args.due_within)]
-    # **既に Issue の URL を持つ宣言は作り直さない**（aub の remaining.json が
+    # **既に Issue の URL を持つ宣言は作り直さない**（案件A の remaining.json が
     # 先にこの形を使っていた。2026-09-02 に採用）
     filed = [f for f in open_all if f.get("issue")]
     found = {f["key"]: f for f in open_all if not f.get("issue")}
@@ -413,6 +470,14 @@ def main(argv=None):
         print(f"  ~ [{r}] #{n} {title_of(f)}")
     for k, n, title, _ in to_close:
         print(f"  - #{n} {title}（宣言が消えました）")
+
+    # **1件でも書けない物があれば、どれも書かない**（途中まで書いて止まらないように、先に全部を確かめる）
+    bad = [(r, f, why) for r, f in [*to_add, *((r, f) for r, _, f in to_edit)]
+           for why in [refuse(["--title", title_of(f), "--body", body_of(f)], r)] if why]
+    for r, f, why in bad:
+        print(f"**[{r}] {f['name']}（{f['file']}）は、このままでは書きません。** {why}", file=sys.stderr)
+    if bad:
+        return 1
 
     if not args.apply:
         if to_add or to_edit or to_close:
@@ -581,6 +646,7 @@ def self_test():
 
         keep_gh = g["gh"]
         g["gh"] = fake_gh
+        keep_low, g["_run_gh"] = g["_run_gh"], lambda args, repo=None: "true\n"     # 書き先は非公開の体
         try:
             (root / "keep.json").write_text(json.dumps({
                 "entries": [{"id": "kept", "why": "残っている理由", "expires": past}]}),
@@ -621,7 +687,72 @@ def self_test():
             check(any(a[0][:2] == ("issue", "close") for a in calls),
                   "**宣言が消えたのに Issue を閉じない**")
         finally:
-            g["gh"] = keep_gh
+            g["gh"], g["_run_gh"] = keep_gh, keep_low
+
+        # --- 公開の場所に、公開しない案件の名前を書かない（2026-12-28）------
+        import contextlib as _c, io as _i
+        wrote, private, keep_run = [], "false\n", g["_run_gh"]
+        keep_env = {k: os.environ.pop(k, None) for k in (_private.ENV, _private.ENV_FILE)}
+
+        def fake_run(args, repo=None):
+            if args[:2] == ["repo", "view"]:
+                if private is None:
+                    raise RuntimeError("見えない")
+                return private
+            if args[:2] == ["issue", "list"]:
+                return "[]"
+            wrote.append(args)
+            return "https://example.com/issues/1\n"
+
+        def go(*a):
+            wrote.clear()
+            b = _i.StringIO()
+            with _c.redirect_stdout(b), _c.redirect_stderr(b):
+                rc = main(list(a))
+            return rc, len(wrote), b.getvalue()
+        g["_run_gh"] = fake_run
+        os.environ[_private.ENV_FILE] = str(root / "no-such-names.txt")
+        try:
+            new = lambda t, *a: go("--new", "--title", t, "--why", "w", "--closes-when", "c", "--apply", *a)
+            rc, n, out = new("ふつうの題")
+            check(rc == 1 and n == 0 and "一覧が読めません" in out, f"**一覧が読めないのに Issue を書いた**: {rc} {n}")
+            os.environ[_private.ENV] = "zorbify\n"
+            check(new("ふつうの題")[1] == 0, "**案件の名前（issue:）の一覧が無いのに、仕組みの Issue を書いた**")
+            os.environ[_private.ENV] = "zorbify\nissue:plomkin\nissue:word:qxz\n"
+            for t in ("Plomkin の件", "plom_kin/lib/a.dart", "QXZ で見つけた"):
+                check(new(t)[:2] == (1, 0), f"**仕組みの Issue に案件の名前を書いた**: {t}")
+            check(new("plomkin", "--repo", "o/pub")[1] == 1, "案件の Issue で、その案件の名前まで止めた")
+            hr = root / "vuntrel"
+            for a in (["init", "-q", str(hr)], ["-C", str(hr), "remote", "add", "origin", "https://github.com/o/grobnik-app.git"]):
+                subprocess.run(["git", *a], check=True, capture_output=True, env=other_repo())
+            for t in ("Vuntrel で落ちる", "grobnik-app で落ちる"):
+                check(new(t, "--root", str(hr))[:2] == (1, 0), f"**一覧に無い、いま居る案件の名前を書いた**: {t}")
+            check(new("ある案件で落ちる", "--root", str(hr))[:2] == (0, 1), "名前の無い Issue を、案件の中から書けない")
+            check(new("ふつうの題")[:2] == (0, 1), "名前の無い Issue を書かなかった")
+            rc, n, out = new("Zorbify の件")
+            check(rc == 1 and n == 0, "**公開しない名前の入った Issue を書いた**")
+            check("一覧の 1 番目" in out and "zorbify" not in out.split("**")[-1].lower(), "止めた理由に名前を出した・場所を言わない")
+            check(new("zorbify", "--repo", "o/pub")[1] == 0, "ほかの公開リポジトリに名前を書いた")
+            private = "true\n"
+            check(new("zorbify", "--repo", "o/priv")[1] == 1, "非公開のリポジトリへの Issue まで止めた")
+            check(new("zorbify")[1] == 0, "ハーネスのリポジトリを公開とみなさなかった")
+            private = None
+            check(new("zorbify", "--repo", "o/x")[1] == 0, "**公開か確かめられないのに書いた**")
+            d2 = root / "sub"; d2.mkdir()
+            for nm in ("ok1", "zorbify2"):
+                (d2 / f"{nm}.json").write_text(json.dumps({"entries": [{"id": nm, "why": "課題の理由です", "expires": past}]}), encoding="utf-8")
+            rc, n, _ = go("--root", str(d2), "--repo", "o/x", "--apply")
+            check(rc == 1 and n == 0, f"**1件に名前があるのに、残りを書いた**: {rc} {n}")
+            try:
+                gh(["issue", "edit", "1", "--body", "zorbify"], "o/x"); check(False, "gh が名前の入った文を通した")
+            except RuntimeError:
+                pass
+        finally:
+            g["_run_gh"] = keep_run
+            for k, v in keep_env.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
 
         # 題と本文（鍵が読み戻せることは上で見た。what が題に出るか）
         fi = {"key": "k", "file": "f.json", "kind": "entries", "name": "n",

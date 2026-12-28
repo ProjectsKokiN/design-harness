@@ -6,12 +6,12 @@
     "いま残っている候補（2026-12-23）": {
       "export_io.py": "土台は gen_io.py に回収済み（2026-09-02）。FlashEnglish はまだ自前なので、読むようにするまで候補に出る",
       "verify.py": "共有層の gen_verify.py に回収済み（2026-09-02）。FlashEnglish はまだ自前",
-      "machine_tasks_check.py": "共有層の tools/machine_tasks_check.py に回収済み（2026-12-23）。aub・planttalk はまだ自前の写し",
+      "machine_tasks_check.py": "共有層の tools/machine_tasks_check.py に回収済み（2026-12-23）。案件A・planttalk はまだ自前の写し",
       "残る作業": "案件に新しい版を入れるときに揃える。それまで duplication_check は候補として挙げ続ける（**それが正しい**）"
     }
   },
   "roots": [
-    "~/dev/aub-familywalk",
+    "private:case-a",
     "~/dev/FlashEnglish",
     "~/dev/planttalk"
   ],
@@ -33,11 +33,11 @@
   "allow": [
     {
       "name": "gen_colors.py",
-      "why": "デザインシステムごとに書き出しの形と出し方が違う（aub は Primitive と Semantic の2クラスを1ファイルに、FlashEnglish は Primitive と明暗2つのテーマの2ファイルに出す。planttalk は design-systems の生成器を呼ぶだけ）",
+      "why": "デザインシステムごとに書き出しの形と出し方が違う（案件A は Primitive と Semantic の2クラスを1ファイルに、FlashEnglish は Primitive と明暗2つのテーマの2ファイルに出す。planttalk は design-systems の生成器を呼ぶだけ）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "files": [
-        "aub-familywalk/design/gen/gen_colors.py",
+        "case-a/design/gen/gen_colors.py",
         "FlashEnglish/design/gen/gen_colors.py",
         "planttalk/design/gen/gen_colors.py"
       ],
@@ -45,11 +45,11 @@
     },
     {
       "name": "gen_typography.py",
-      "why": "出す物が違う（aub は書体の枠つきの Dart、FlashEnglish は Dart の定数との対応表の JSON、planttalk は design-systems の生成器を呼ぶだけ）",
+      "why": "出す物が違う（案件A は書体の枠つきの Dart、FlashEnglish は Dart の定数との対応表の JSON、planttalk は design-systems の生成器を呼ぶだけ）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "files": [
-        "aub-familywalk/design/gen/gen_typography.py",
+        "case-a/design/gen/gen_typography.py",
         "FlashEnglish/design/gen/gen_typography.py",
         "planttalk/design/gen/gen_typography.py"
       ],
@@ -57,22 +57,22 @@
     },
     {
       "name": "gen_surfaces.py",
-      "why": "部品の書き出しの形と、面の畳み方が違う（aub は畳み済みの surfaces を読む。FlashEnglish は変異ごとの行を読み、State を4つの塗りに畳む）",
+      "why": "部品の書き出しの形と、面の畳み方が違う（案件A は畳み済みの surfaces を読む。FlashEnglish は変異ごとの行を読み、State を4つの塗りに畳む）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "files": [
-        "aub-familywalk/design/gen/gen_surfaces.py",
+        "case-a/design/gen/gen_surfaces.py",
         "FlashEnglish/design/gen/gen_surfaces.py"
       ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/198"
     },
     {
       "name": "gen_component_specs.py",
-      "why": "読む書き出しと、出す型が違う（aub は寸法・制約・折り返しなど10本ほど、FlashEnglish は変異ごとの行など3本から作る）",
+      "why": "読む書き出しと、出す型が違う（案件A は寸法・制約・折り返しなど10本ほど、FlashEnglish は変異ごとの行など3本から作る）",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "files": [
-        "aub-familywalk/design/gen/gen_component_specs.py",
+        "case-a/design/gen/gen_component_specs.py",
         "FlashEnglish/design/gen/gen_component_specs.py"
       ],
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/199"
@@ -89,7 +89,7 @@
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「違っていてよい」の記録を残し、期限をやめてよいかへの答え。原文: 「期限をやめて閉じる」）",
       "files": [
-        "aub-familywalk/design/verify.sh",
+        "case-a/design/verify.sh",
         "FlashEnglish/design/verify.sh",
         "planttalk/design/verify.sh"
       ],
@@ -101,7 +101,7 @@
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「案件ごとに中身が違う次の3種のファイルを、違ったままで認めてよいですか」への答え。原文: 「良いです」。確かめた案件とファイルだけに効く）",
       "files": [
-        "aub-familywalk/design/gen/figma_names.py",
+        "case-a/design/gen/figma_names.py",
         "FlashEnglish/design/gen/figma_names.py"
       ]
     },
@@ -117,11 +117,11 @@
     },
     {
       "name": "export_io.py",
-      "why": "違ってよいのは土台（読む・数える・書く）以外。aub は別名の解決と部品の参照、FlashEnglish は --check・断り書き・レジストリとの振り分けを持つ。土台は揃えるので、どちらも gen_io を読むまでは許さない",
+      "why": "違ってよいのは土台（読む・数える・書く）以外。案件A は別名の解決と部品の参照、FlashEnglish は --check・断り書き・レジストリとの振り分けを持つ。土台は揃えるので、どちらも gen_io を読むまでは許さない",
       "permanent": true,
       "decidedBy": "2026-12-23 ユーザー確定（「案件ごとに中身が違う次の3種のファイルを、違ったままで認めてよいですか」への答え。原文: 「良いです」。確かめた案件とファイルだけに効く）",
       "files": [
-        "aub-familywalk/design/gen/export_io.py",
+        "case-a/design/gen/export_io.py",
         "FlashEnglish/design/gen/export_io.py"
       ],
       "imports": "gen_io"

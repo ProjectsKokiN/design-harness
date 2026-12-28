@@ -13,7 +13,7 @@
 
 実害:
 
-- **aub の `require-semantics-on-tappable`**: 幽霊ルールだった。SKILL.md にも
+- **案件A の `require-semantics-on-tappable`**: 幽霊ルールだった。SKILL.md にも
   rules.json にも書いてあるのに実装がどこにも無く、**一度も走っていなかった**。
   種まきがあれば初日に赤くなっていた（「seed に違反があるのに0件」）
 - **正規表現の微妙なズレ**: `Color\\(0x…\\)` を見るルールは `Color.fromARGB(...)` を
@@ -42,7 +42,7 @@ expected に現れることを要求する**（種を書き忘れたルールを
 ## この検査が捕まえないもの
 
 - 正規表現が**広すぎる**こと（本物のコードでの誤検出）。それは実運用と warn が見る
-- 宣言に無いキー・rules.json に無い id は**落とす**（黙って捨てない・aub 提案9）
+- 宣言に無いキー・rules.json に無い id は**落とす**（黙って捨てない・案件A 提案9）
 - ルールの内容が正しいか（禁止すべきものを禁止しているか）。それは人が決める
 - 確かめた方法: --self-test（ルールを壊したら落ちること・種の書き忘れで落ちること）
 """
@@ -135,7 +135,7 @@ def main(argv=None):
     problems = []
     for rid, want in sorted(expected.items()):
         got = counts.get(rid, 0)
-        # 台帳が知らないキーを黙って扱わない（aub 提案9・2026-08-29）。
+        # 台帳が知らないキーを黙って扱わない（案件A 提案9・2026-08-29）。
         # rules.json に無い id を「死んでいる」と報告すると、綴り間違いが
         # 「ルールの不具合」に化けて、直す場所を間違える
         if rid not in declared_ids:

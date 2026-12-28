@@ -137,7 +137,7 @@ def is_cross(text):
     """横断の受信箱か。**宣言（ファイル名・パス）ではなく、受信箱が自分で説明している書式から導く。**
 
     machine-relay の `MACHINE_TASKS.md` は冒頭で `対象: <リポジトリ名>@<sha>` を要求しています。
-    案件の受信箱（flash-compose / aub-familywalk）にはこの説明がありません。
+    案件の受信箱（flash-compose / 案件A）にはこの説明がありません。
     """
     return CROSS_DOC_RX.search(text) is not None
 
@@ -537,7 +537,7 @@ def do_check_target(path, root, require_for, archive=None):
         rc, _ = git(target_root, "merge-base", "--is-ancestor", sha, "HEAD")
         if rc != 0:
             errs.append(f"  {date} 宛先: {to} — {title}: **いまの HEAD は依頼の対象（{label}）より古い。**"
-                        f"このまま作ると直す前の版を配ります（aub で 2 回起きた）。先に取り込んでください")
+                        f"このまま作ると直す前の版を配ります（案件A で 2 回起きた）。先に取り込んでください")
     for w in warns:
         print(f"注意: {w.strip()}")
     print(f"対象の commit: 未対応 {len(secs)} 件のうち対象あり {seen} 件")

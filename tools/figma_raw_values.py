@@ -102,7 +102,7 @@ def scan_rows(where, rows, has_bind):
                 found.append(("角丸", place, seg["radius"]))
         sw = seg.get("strokeWeight")
         # **線の無い節点は数えない。** 器は線の有無にかかわらず strokeWeight を書く（既定 1）。
-        # 2026-11-03、aub で取り直した書き出しに当てると「線の太さ 860 件」と出た（線の無い節点の既定値）
+        # 2026-11-03、案件A で取り直した書き出しに当てると「線の太さ 860 件」と出た（線の無い節点の既定値）
         if sw and "stroke" in seg and "strokeWeight" not in raw and NUM_RX.match(sw) and float(sw) != 0:
             found.append(("線の太さ", place, sw))
         if kind == "TEXT" and "ts" not in seg and "textStyle" not in raw:

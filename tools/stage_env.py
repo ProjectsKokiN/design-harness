@@ -12,7 +12,7 @@
 
 ## 空き容量（#247）
 
-実害（2026-12-14〜17・文科省の案件）: 検査の一時フォルダ（1個 約1.7GB）が17個残り、空きが
+実害（2026-12-14〜17・案件B）: 検査の一時フォルダ（1個 約1.7GB）が17個残り、空きが
 117MB になった。別の日は空きが尽きて画面の段が3つ落ち、**空きを作ると通った**。どれも
 「通常の不合格」として出たので、コードの問題かどうかを人が切り分けた。
 
@@ -23,7 +23,7 @@
 
 ## ポートとサーバー（#248）
 
-実害（2026-12-10・12-16・文科省の案件）: 親・制作・監査が同じポート（5311・5320・5322）で
+実害（2026-12-10・12-16・案件B）: 親・制作・監査が同じポート（5311・5320・5322）で
 検査を並べて回し、互いのサーバーを止め合った。残った古いサーバーの画面を読んで2段が落ち、
 別の日はポートがぶつかって4段が落ちた（**回し直すと通った**）。
 
@@ -953,7 +953,7 @@ def self_test():
         gone.wait()
         dead = folder('harness_run.dead', pid=gone.pid)
         mine = folder('harness_run.live')                       # 持ち主はこのプロセス（生きている）
-        plain = folder('mext-web-verify.AAAA', marked=False)    # 案件が残した物（印が無い）
+        plain = folder('case-b-verify.AAAA', marked=False)    # 案件が残した物（印が無い）
         other_tool = folder('harness_run.tool', pid=gone.pid, tool='別の道具')
         other_schema = folder('harness_run.schema', pid=gone.pid, schema=99)
         other_host = folder('harness_run.host', pid=gone.pid, host='別の機体.invalid')

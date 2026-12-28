@@ -1,6 +1,6 @@
 # アプリ案件の関門（2026-09-02 新設）。
 #
-# それまで Dart の3案件（aub-familywalk / FlashEnglish / planttalk）は
+# それまで Dart の3案件（案件A / FlashEnglish / planttalk）は
 # **CI が無く**、submodule の道具20個のうち実際に走るのは1個だけだった。
 # 関門は `design/verify.sh` を人が手で叩いたときだけで、push しても何も走らない。
 #

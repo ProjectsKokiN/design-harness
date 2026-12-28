@@ -4,7 +4,7 @@
   "なぜここにあるか": "デザインシステムの値に依存しない禁止（生値の直書き）は、どのデザインシステムでも同じ。案件ごと・DS ごとに手で写すと、直しが他へ届かない（engine・DESIGN.md と同じ病）。2026-08-29 に FlashEnglish の実績あるルールを引き上げた。",
   "継承の鎖": "design-harness/rules/<stack>.json ← <DS>/rules/<stack>.generated.json（tokens から生成）← <DS>/rules/<stack>.json（命名・セマンティック規約）← <案件>/design/rules.json",
   "ここに置かないもの": "段の値が入るもの（角丸・ウェイトのスケール）は gen_rules.py が生成する。命名やセマンティックの用途規約は DS 依存なので DS 側に置く。",
-  "A層に入れる基準（2026-08-29 に明文化）": "**生値の直書きを禁じるものだけ。** どの案件でも同じ答えになるものに限る。建築上の好み（import の層構造・命名・ファイル分割）は入れない——案件ごとに答えが違うため。実例: no-direct-generated-import を一度ここに上げたところ、FlashEnglish で8件の違反が出た。aub の設計判断であって、FlashEnglish は意図的に逆の作りにしていた。rules/flutter-optional.json へ移した。"
+  "A層に入れる基準（2026-08-29 に明文化）": "**生値の直書きを禁じるものだけ。** どの案件でも同じ答えになるものに限る。建築上の好み（import の層構造・命名・ファイル分割）は入れない——案件ごとに答えが違うため。実例: no-direct-generated-import を一度ここに上げたところ、FlashEnglish で8件の違反が出た。案件A の設計判断であって、FlashEnglish は意図的に逆の作りにしていた。rules/flutter-optional.json へ移した。"
  },
  "file_extensions": [
   ".dart"
@@ -43,7 +43,7 @@
    "pattern": "fontSize:\\s*[0-9]",
    "forbidden": "fontSize に数値を直書きすること",
    "instead": "タイポグラフィのスタイルを使う。スタイルが無ければ token-missing で報告する",
-   "note": "定数経由（fontSize: kBodySize）は正規表現では拾えない。AST 化の候補（2026-08-29 の実測では FlashEnglish 3件・aub 0件）",
+   "note": "定数経由（fontSize: kBodySize）は正規表現では拾えない。AST 化の候補（2026-08-29 の実測では FlashEnglish 3件・案件A 0件）",
    "_selftest": {
     "bad": [
      "fontSize: 16",

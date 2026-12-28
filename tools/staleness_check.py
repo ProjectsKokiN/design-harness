@@ -158,7 +158,7 @@ def main(argv=None):
                 print(f"`--only` で {len(dropped)} 件の対を外しました"
                       f"（他の案件の分）。見るのは {len(pairs)} 件です。")
 
-    # **対を手で書かない。台帳から導く**（#73）。aub の staleness.json は3組で、
+    # **対を手で書かない。台帳から導く**（#73）。案件A の staleness.json は3組で、
     # 書き出し35件のうち pairs に現れるのは2件だった。残り33件の鮮度差は誰も見ていなかった。
     # 生成器の台帳（generators.json）は「何を読んで（in）何を書くか（out）」を持つので、
     # 上流＝figma/<in>・下流＝<out> の対をそこから全部作る
@@ -178,7 +178,7 @@ def main(argv=None):
         for g in gens if isinstance(gens, list) else []:
             ins = g.get("in") or g.get("reads") or []
             ins = [ins] if isinstance(ins, str) else ins
-            # aub の台帳は "in": "components.json + wrap.json" のように + / , で束ねる
+            # 案件A の台帳は "in": "components.json + wrap.json" のように + / , で束ねる
             ins = [x.strip() for s in ins for x in re.split(r"\s*[+,]\s*", str(s)) if x.strip()]
             out = g.get("out")
             for i in ins:

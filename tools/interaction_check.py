@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """押した状態を試験が一度も描かないのを止める（2026-09-04 新設・#27 / #28）。
 
-## 実害（aub-familywalk）
+## 実害（案件A）
 
 **試験 816 件が緑のまま、実機のリリース版が落ちていました。**
 開いているタブのボトムナビを押すと、画面が灰色の箱になって帯ごと消えます。
@@ -121,7 +121,7 @@ def tests_without_hold(test_dir, targets):
         if not f.is_file() or f.suffix != ".dart":
             continue
         text = f.read_text(encoding="utf-8", errors="ignore")
-        # **コメントの中の名前は「触っている」に数えない。** aub の実測（2026-09-05）:
+        # **コメントの中の名前は「触っている」に数えない。** 案件A の実測（2026-09-05）:
         # catalog_test.dart は `Images` をコメントで1回書いているだけなのに
         # 「Images を tap だけで触っている」と出た。分母に入れるのはコードの行だけ
         code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("//"))

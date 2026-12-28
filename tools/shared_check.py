@@ -34,7 +34,7 @@
 機能しなくなります。**受信箱だけの枝は許します**（Mac は main へ直接 push しないので、
 司令塔は PR で受信箱に書く。すぐマージして届ける前提）。コードと一緒の枝は落とします。
 あわせて `受信箱の必須の節`（#69）を見ます: 宣言した節が受信箱から消えていたら落とす
-（aub で 3 回、受信箱が 33 行まで削られ、2 回は緑だった）。
+（案件A で 3 回、受信箱が 33 行まで削られ、2 回は緑だった）。
 
     "inbox": ["MACHINE_TASKS.md", "SESSION_LOG.md", "MACHINE_TASKS_ARCHIVE.md"],
     "受信箱の必須の節": {"MACHINE_TASKS.md": ["## セッションログの書き方", "## 未対応の依頼（索引）"]}
@@ -232,7 +232,7 @@ def check_shared(root, conf_path, inbox=INBOX):
     """3台の受信箱が、既定ブランチにあるか（#42）。
 
     `machine-scope.json` の `shared` は「誰が編集してもよい」の宣言で、
-    **受信箱とは別の概念**。aub の取り込み（2026-09-05）で、`shared` に載る
+    **受信箱とは別の概念**。案件A の取り込み（2026-09-05）で、`shared` に載る
     試験ファイルを枝で直しただけで push が止まった。落とすのは受信箱だけにし、
     それ以外の共有物は注意にとどめる。
     """
@@ -263,7 +263,7 @@ def check_shared(root, conf_path, inbox=INBOX):
               "受信箱を入れるか、inbox に名前を宣言してください")
 
     # ── 必須の節（#69）: 受信箱が丸ごと削られても誰も気づかなかった ──────────
-    # aub 2026-09-04〜05: MACHINE_TASKS.md が 3 回 33 行まで削られ、2 回は verify.sh が緑。
+    # 案件A 2026-09-04〜05: MACHINE_TASKS.md が 3 回 33 行まで削られ、2 回は verify.sh が緑。
     # 消えたのは「セッションログの書き方」「ビルドを頼むときの決まり」「完了した依頼の扱い」
     # 「未対応の依頼（索引）」——依頼を受けた機体が書き方を知る唯一の場所。
     # どの節が無いと運用が止まるかは案件が宣言する（machine-scope.json の「受信箱の必須の節」）
@@ -281,7 +281,7 @@ def check_shared(root, conf_path, inbox=INBOX):
             if missing:
                 errs.append(f"  **{fname} に必須の節がありません**（{len(missing)}/{len(heads)}）: "
                             + " / ".join(missing) + "\n"
-                            f"    丸ごと削られた形です（aub 2026-09-04〜05 に 3 回）。"
+                            f"    丸ごと削られた形です（案件A 2026-09-04〜05 に 3 回）。"
                             f"git で戻してください")
         req_names = {Path(k).name for k in req}
         n_req = len([f for f in inbox_shared if Path(str(f).rstrip("/")).name in req_names])
@@ -310,7 +310,7 @@ def check_shared(root, conf_path, inbox=INBOX):
         return errs
     # **受信箱だけの枝は、すぐマージして届ける前提で許す。** Mac は main へ直接 push しない
     # （2026-08-19 ユーザー確定）ので、machine-relay の司令塔は PR で受信箱に書く。
-    # それを落とすと Mac は受信箱に一生書けない（aub 2026-09-05 に実際に詰まった）。
+    # それを落とすと Mac は受信箱に一生書けない（案件A 2026-09-05 に実際に詰まった）。
     # コードと一緒の枝は今までどおり落とす（コードのレビュー待ちで受信箱が止まる）
     if diff and all(Path(f).name in inbox for f in diff):
         print(f"注意: 受信箱だけの枝（{head}・{len(set(stuck))} 件）。**PR をすぐにマージして"
@@ -501,7 +501,7 @@ def self_test():
         rc, out = call("--shared", ms)
         if rc != 1 or "受信箱として" not in out:
             print(f"self-test NG: 枝に取り残された受信箱を見逃した（{rc}）"); ok = False
-        # **受信箱でない共有物**（docs/）は注意にとどめる（aub の取り込みで過剰に止まった）
+        # **受信箱でない共有物**（docs/）は注意にとどめる（案件A の取り込みで過剰に止まった）
         g("checkout", "-q", "main", cwd=work); g("checkout", "-q", "-b", "w2", cwd=work)
         # main には machine-scope.json が無い（mine で足した）ので、この枝にも置く
         Path(ms).parent.mkdir(parents=True, exist_ok=True)

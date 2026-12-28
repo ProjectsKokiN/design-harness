@@ -9,7 +9,7 @@
 |---|---|---|
 | 5案件の複製 | 2026-08-28 | 検査エンジン（最大515行乖離していた） |
 | FlashEnglish | 2026-08-30 | 余白の見張り（`no-raw-edgeinsets`） |
-| aub-familywalk | 2026-09-02 | 識別子の規則・べき等検査・単体 component の収集 |
+| 案件A | 2026-09-02 | 識別子の規則・べき等検査・単体 component の収集 |
 
 **回収の候補を見つけるのは、毎回手作業でした。** この道具はそれを機械にします。
 
@@ -28,7 +28,7 @@
 
     {"name": "gen_colors.py", "why": "…", "permanent": true,
      "decidedBy": "2026-12-23 ユーザー確定（原文: 期限をやめて閉じる）",
-     "files": ["aub-familywalk/design/gen/gen_colors.py", "FlashEnglish/design/gen/gen_colors.py"]}
+     "files": ["case-a/design/gen/gen_colors.py", "FlashEnglish/design/gen/gen_colors.py"]}
 
 - `decidedBy` は**誰がいつ決めたか**（日付が要る）。AI が自分の判断で期限を外さないため
 - `permanent` も `reviewBy` も無ければ、**書き忘れとして落とします**（期限なしとは読まない）。両方あっても落とします
@@ -51,7 +51,7 @@
     python3 tools/duplication_check.py --config duplication.json
 
     {
-      "roots": ["~/dev/aub-familywalk", "~/dev/FlashEnglish", "~/dev/planttalk"],
+      "roots": ["private:case-a", "~/dev/FlashEnglish", "~/dev/planttalk"],
       "scope": ["design"],
       "suffixes": [".py", ".js", ".mjs", ".sh"],
       "exclude": ["harness/", "__pycache__/", "seeds/"],
@@ -71,6 +71,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _private
 import _utf8  # noqa: F401  出力の文字コードで死なない（tools/_utf8.py）
 
 DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -128,11 +129,34 @@ def outside(e, hits, texts):
     return out
 
 
-def scan(roots, scope, suffixes, exclude):
+def places(roots):
+    """`{案件の名前: 置き場}` と、置き場の分からない仮の名前。
+
+    公開しない案件は、`roots` に `private:case-a` と仮の名前で書く。実在の置き場は、リポジトリの外の一覧
+    （`tools/_private.py`）から読む。読めないときは、手元に無い案件と同じ扱いにして、**そう言う**。
+    """
+    out, lost, alias = {}, [], None
+    for r in roots:
+        if not str(r).startswith("private:"):
+            p = Path(r).expanduser()
+            out[p.name] = p
+            continue
+        n = r[len("private:"):]
+        if alias is None:
+            try:
+                alias = _private.load()[1]
+            except _private.Unreadable:
+                alias = {}
+        if n not in alias:
+            lost.append(n)
+        out[n] = alias.get(n) or Path("/nonexistent") / n
+    return out, lost
+
+
+def scan(by_name, scope, suffixes, exclude):
     """name → [(案件, 大きさ, ハッシュ)] を返す。"""
     seen = {}
-    for root in roots:
-        root = Path(root).expanduser()
+    for proj, root in by_name.items():
         if not root.exists():
             continue
         for sub in scope:
@@ -146,7 +170,7 @@ def scan(roots, scope, suffixes, exclude):
                 if any(x in rel for x in exclude):
                     continue
                 seen.setdefault(f.name, []).append(
-                    (root.name, f.stat().st_size,
+                    (proj, f.stat().st_size,
                      hashlib.sha256(f.read_bytes()).hexdigest()[:8], rel))
     return seen
 
@@ -205,7 +229,10 @@ def main(argv=None):
                             f"まだ案件ごとに違ってよいか、見直してください")
         allow[e["name"]] = e
 
-    seen = scan(roots, conf.get("scope") or ["design"],
+    by_name, lost = places(roots)
+    if lost:
+        print(f"置き場が分からないので、見ていない案件: {'、'.join(lost)}（tools/_private.py の一覧に alias: を書くと見ます）")
+    seen = scan(by_name, conf.get("scope") or ["design"],
                 tuple(conf.get("suffixes") or [".py", ".js", ".mjs", ".sh"]),
                 conf.get("exclude") or ["harness/", "__pycache__/"])
     if not seen:
@@ -215,7 +242,6 @@ def main(argv=None):
         return 2
 
     candidates = []
-    by_name = {Path(r).expanduser().name: Path(r).expanduser() for r in roots}
     for name, hits in sorted(seen.items()):
         if len(hits) < 2:
             continue
@@ -374,6 +400,29 @@ def self_test():
                            ("from base_io import load\nB = 1\n", 0)):
             b.write_text(text, encoding="utf-8")
             check(main(cfg(allow=[based])) == want, f"土台の条件の判定が違う: {text!r}")
+
+        # **仮の名前で書いた案件**（2026-12-28）: 置き場は外の一覧から読む。読めなければ、見ていないと言う
+        import contextlib, io, os
+        keep = {k: os.environ.pop(k, None) for k in (_private.ENV, _private.ENV_FILE)}
+        os.environ[_private.ENV_FILE] = str(base / "none.txt")
+        def said(**kw):
+            o = io.StringIO()
+            with contextlib.redirect_stdout(o):
+                rc = main(cfg(**kw))
+            return rc, o.getvalue()
+        a.write_text("A = 1\n", encoding="utf-8")
+        pr = {"roots": ["private:case-z", str(base / "projB")]}
+        alias = {**good, "files": ["case-z/design/same.py", both[1]]}
+        rc, out = said(**pr)
+        check(rc == 0 and "見ていない案件: case-z" in out, f"置き場が分からない案件を、黙って飛ばした: {rc}")
+        os.environ[_private.ENV] = f"zorbify\nalias:case-z={base / 'projA'}\n"
+        rc, out = said(**pr)
+        check(rc == 1 and "case-z" in out and "projA" not in out, f"仮の名前の案件を見ていない・実の名前を出した: {rc}")
+        check(said(**pr, allow=[alias])[0] == 0, "仮の名前で書いた許しが効かない")
+        for k, v in keep.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
 
         # 走査が空振り → 落ちる
         check(main(cfg(scope=["no_such_dir"])) == 2, "空振りなのに通した")

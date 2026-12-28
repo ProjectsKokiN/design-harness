@@ -56,7 +56,7 @@
 必ず出します。
 
 **実測（2026-09-11・名前は出しません）**: design-harness（**公開**）0 件／
-FlashEnglish 16 件（うち利用者名 5）／aub-familywalk 10 件（1）／
+FlashEnglish 16 件（うち利用者名 5）／案件A 10 件（1）／
 claude-dotfiles 34 件（13）／machine-relay 466 件（17）。**公開しているのは
 design-harness だけで、そこは 0 件です。**
 

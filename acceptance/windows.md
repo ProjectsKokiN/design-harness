@@ -122,9 +122,9 @@ git のサブプロセス呼び出し・日付比較はどちらも Windows で�
 
 ## 手順9: 既存3案件での実行
 
-`~/dev` に FlashEnglish / aub-familywalk / planttalk のクローンあり。
+`~/dev` に FlashEnglish / 案件A / planttalk のクローンあり。
 
-- **aub-familywalk**: `design/design_check.py` が存在しない（`find` で該当0件）。
+- **案件A**: `design/design_check.py` が存在しない（`find` で該当0件）。
   スキップした。
 - **FlashEnglish**: `design/design_check.py`（351行、独自コピー）を実行。
   ```

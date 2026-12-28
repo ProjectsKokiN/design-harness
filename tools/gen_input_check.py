@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """生成器の入力が Figma の機械書き出しだけかを見る（記録層の廃止・2026-08-29）。
 
-aub-familywalk の実害: `gen_chrome_specs.py` が **AI の手書き記録**
+案件A の実害: `gen_chrome_specs.py` が **AI の手書き記録**
 （design/values/chrome.json）を読んで `chrome_specs.g.dart` を吐いていた。
 誤った手書きの値が「自動生成。手で編集しない。」というヘッダを付けて出てくるので、
 下流からは機械生成の値と見分けが付かない（**誤りの洗浄**）。

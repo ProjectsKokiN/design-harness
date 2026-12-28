@@ -15,9 +15,9 @@ PDF やページから文を取り込んだ案件で、網羅の表が「先頭1
 `design/full-match.json`:
 
     {"pairs": [{
-      "name": "国語",
-      "source": "design/original/kokugo.json",      原本から作った一覧
-      "taken":  "design/taken/kokugo.json",         取り込んだ物から作った一覧
+      "name": "本文",
+      "source": "design/original/book.json",        原本から作った一覧
+      "taken":  "design/taken/book.json",           取り込んだ物から作った一覧
       "exclude":    [{"text": "第1章", "page": 3, "why": "つめ"}],   page は省いてよい
       "emptyPages": [{"page": 12, "why": "写真だけの頁。目で読んで文が無いことを確かめた"}]
     }]}
@@ -287,12 +287,12 @@ def self_test():
     import tempfile
 
     good_s = {"readBy": "pdftotext", "pages": [1, 2], "items": [
-        {"page": 1, "text": "第1章"}, {"page": 1, "text": "言葉による見方・考え方を働かせ、言語活動を通す"},
+        {"page": 1, "text": "第1章"}, {"page": 1, "text": "青い鳥が窓・ベランダに来て、小さな声で歌う"},
         {"page": 2, "text": "同じ文"}, {"page": 2, "text": "同じ文"}]}
     good_t = {"readBy": "公開したページの DOM", "items": [
-        {"page": 1, "text": "言葉による見方・考え方を\n 働かせ、言語活動を通す"},
+        {"page": 1, "text": "青い鳥が窓・ベランダに\n 来て、小さな声で歌う"},
         {"page": "2", "text": "同じ文"}, {"page": 2, "text": "同じ　文"}]}
-    pair = {"name": "国語", "source": "s.json", "taken": "t.json",
+    pair = {"name": "本文", "source": "s.json", "taken": "t.json",
             "exclude": [{"text": "第1章", "page": 1, "why": "見出し"}]}
     fails = []
 
@@ -322,13 +322,13 @@ def self_test():
     def less(base, i):
         return {**base, "items": [x for n, x in enumerate(base["items"]) if n != i]}
 
-    case("空白だけの違いは一致", 0, ["完全に一致", "除外 原本 1 件", "国語: 除外「第1章」（1 頁） — 見出し", "| 国語 | 2 | 2 | 2 | 2 | 0 |"])
+    case("空白だけの違いは一致", 0, ["完全に一致", "除外 原本 1 件", "本文: 除外「第1章」（1 頁） — 見出し", "| 本文 | 2 | 2 | 2 | 2 | 0 |"])
     case("表をファイルへ", 0, ["| **合計** | 2 頁 | 3 | 3 | 3 | 0 |"], table_to="o.md")
     case("途中で切れた文は一致にしない", 1, ["抜け 1 件", "余り 1 件", "一部だけが入っています"],
-         t=swap(good_t, 0, text="言葉による見方・考え方を働かせ、"))
+         t=swap(good_t, 0, text="青い鳥が窓・ベランダに来て、"))
     case("読点の違いも落とす", 1, ["抜け 1 件"],
-         t=swap(good_t, 0, text="言葉による見方・考え方を働かせ言語活動を通す"))
-    case("抜け", 1, ["抜け 1 件", "1 頁「言葉"], t=less(good_t, 0))
+         t=swap(good_t, 0, text="青い鳥が窓・ベランダに来て小さな声で歌う"))
+    case("抜け", 1, ["抜け 1 件", "1 頁「青い"], t=less(good_t, 0))
     case("2回ある文が1回しか無い", 1, ["抜け 1 件"], t=less(good_t, 1))
     case("余り", 1, ["余り 1 件"],
          t={**good_t, "items": good_t["items"] + [{"page": 2, "text": "原本に無い"}]})
@@ -370,7 +370,7 @@ def self_test():
     case("設定が無い", 2, ["設定 を読めません"], conf="無い")
     case("組が0件", 2, ["0 件です"], conf={"pairs": []})
     case("組の書き方", 2, ["name・source・taken"], conf={"pairs": [{"name": "x"}]})
-    case("一部の組だけ読めない", 2, ["国語: 原本", "無い: 原本の一覧 を読めません"],
+    case("一部の組だけ読めない", 2, ["本文: 原本", "無い: 原本の一覧 を読めません"],
          conf={"pairs": [pair, {"name": "無い", "source": "n.json", "taken": "t.json"}]})
     for f in fails:
         print("NG", f)

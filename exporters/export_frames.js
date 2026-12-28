@@ -1,9 +1,9 @@
 // frames.json を作る。**画面のノード木の機械書き出し。**
 //
-// 2026-09-04 に aub-familywalk から回収した（#14）。
+// 2026-09-04 に 案件A から回収した（#14）。
 // `production-gate.md` は「画面固有の値の照合先は figma/frames.json（画面の
 // ノード木の機械書き出し）。これが無い案件は記録層を消せない」と書いていたのに、
-// **その書き出し器が共有層に無かった。** aub には在り、414 と FlashEnglish には
+// **その書き出し器が共有層に無かった。** 案件A には在り、414 と FlashEnglish には
 // 無い（414 の frames.json は `surfaces`＝部品にならない枠で、画面ではない）。
 //
 // 結果、FlashEnglish の手書きの記録層は 63 件 assert したまま残り、
@@ -50,7 +50,7 @@
 //     parsing a string` になる。**大きさに関係なく、その画面は何度回しても落ちる。**
 //     返す直前に JSON の書き方で逃がす（`safe()`）。JSON として読めば元の文字に戻る
 //   - **切り詰めて返る**: 20KB を超えると `// truncated to 20kb` が付いて返る。ONLY_IDS で分ける
-//   - **同じ形の兄弟は畳む**（ビンゴの 5x5 は 25 行ではなく 1 行 + 位置の列）
+//   - **同じ形の兄弟は畳む**（5x5 の盤 は 25 行ではなく 1 行 + 位置の列）
 function h(s){let x=0x811c9dc5;for(let i=0;i<s.length;i++){x^=s.charCodeAt(i)&0xFF;x=(x+((x<<1)+(x<<4)+(x<<7)+(x<<8)+(x<<24)))>>>0;}return x>>>0;}
 function hex(c){const b=x=>Math.round(x*255).toString(16).padStart(2,'0');const a=c.a==null?1:c.a;return '#'+b(c.r)+b(c.g)+b(c.b)+(a===1?'':b(a));}
 const R = x => x == null ? null : Math.round(x * 100) / 100;
@@ -393,8 +393,8 @@ async function shape(n) {
       // **寸法だけは画面が正**（Figma でインスタンスの寸法は上書きできる）。
       // 上書きが行に出ないと、読む側は部品の定義の固定値を写す。
       //
-      // aub の実害: `Images` の定義は固定 48。カメラは 360、スクラップボードは
-      // 334、ALBUM は別の値で上書きしていた。**画面が全部 48 で描かれ、
+      // 案件A の実害: `Images` の定義は固定 48。ある画面は 360、別の画面は
+      // 334、LIST は別の値で上書きしていた。**画面が全部 48 で描かれ、
       // 写真が潰れた。** 定義と実寸の両方が行にあれば気づける。
       if (R(m.width) !== R(n.width) || R(m.height) !== R(n.height)) {
         p.push('override=' + R(m.width) + 'x' + R(m.height) +

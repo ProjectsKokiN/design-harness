@@ -121,7 +121,7 @@ def captured(exporter_paths):
 def _portable(p, base=None):
     """**機体に依らない書き方で出す。**
 
-    2026-09-06 実測（aub-familywalk）: `$読んだ器` に `str(p)` をそのまま書いていたため、
+    2026-09-06 実測（案件A）: `$読んだ器` に `str(p)` をそのまま書いていたため、
     ホームが違う機体で生成し直すと**中身と関係なく必ず食い違った**
     （機体ごとに `/Users/<誰か>/...` のホームの名前が違うため）。
     `--check` は文字列で比べるので、**どちらの機体で作り直しても、もう片方が落ちる**。
@@ -287,7 +287,7 @@ def self_test():
         if sorted(nc) != ["itemReverseZIndex", "paddingTop", "strokeBottomWeight", "strokeTopWeight"]:
             print(f"self-test NG: 読めていないキーが違う: {sorted(nc)}"); ok = False
 
-        # **機体に依らないか**（2026-09-06・aub で実際に落ちた形）。
+        # **機体に依らないか**（2026-09-06・案件A で実際に落ちた形）。
         # 生成物にホームや置き場を含む絶対パスが入ると、**別の機体で作り直しただけで
         # 中身と関係なく --check が落ちる**（MacBook Air と Mac mini はホームが違う）。
         # 置き場を変えて生成し、**同じ中身になること**を見る。

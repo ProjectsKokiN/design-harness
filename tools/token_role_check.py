@@ -12,7 +12,7 @@
    書き出しに scopes が無いときは、役割の名前から導く（**そう導いたと出す**）。
 2. **組み合わせ（CSS）**: Figma の書き出し（画面・部品）の中で、**実際に「この文字色がこの面の上にある」**と
    出てくる組み合わせを集め、CSS の**同じ規則の中で** `color` と `background` に表に無い組み合わせを書いたら落とす。
-3. **Flutter 向けの規則を生成する**（`--emit-flutter`）: aub に手書きで入っていた scope-* の規則を、
+3. **Flutter 向けの規則を生成する**（`--emit-flutter`）: 案件A に手書きで入っていた scope-* の規則を、
    Figma から作る。`--check-flutter` で、生成物が古くなっていないかを見る。
 
 ## 見ないもの（限界）
@@ -59,7 +59,7 @@ PROP_USAGE = {"color": {"text", "shape"}, "background": {"surface", "shape"},
 #: （2026-11-03 portfolio に当てて、影と読んで 30 件以上の偽の指摘を出した）
 RING_RX = re.compile(r"^(?:inset\s+)?0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+(?:[\d.]+(?:px|rem|em)?|var\([^()]*\)|calc\((?:[^()]|\([^()]*\))*\))\s+var\(")
 USAGE_JA = {"text": "文字", "surface": "面", "shape": "図形・アイコン", "stroke": "線", "effect": "影"}
-#: Flutter の書き方 → 用途（aub の手書きの scope-* と同じ形）
+#: Flutter の書き方 → 用途（案件A の手書きの scope-* と同じ形）
 FLUTTER_SHAPES = {
     "text": r"(?:TextStyle\(|\.copyWith\()(?:[^()]|\([^()]*\)){0,300}?color:\s*",
     "surface": r"BoxDecoration\((?:[^()]|\([^()]*\)){0,400}?color:\s*",
@@ -308,7 +308,7 @@ def check(cfg_path):
 
 
 #: Flutter の書き方ごとに受ける用途。丸などの図形も BoxDecoration で描くので、面は図形も受ける
-#: （2026-11-03 aub に当てて、手書きの規則より1件多く当たった原因）
+#: （2026-11-03 案件A に当てて、手書きの規則より1件多く当たった原因）
 FLUTTER_ACCEPT = {"text": {"text"}, "surface": {"surface", "shape"}, "stroke": {"stroke"}, "effect": {"effect"}}
 
 
@@ -440,7 +440,7 @@ def self_test():
         rc, out = run(".a{padding:var(--gap-m)}\n")
         ck(rc == 2, f"役割のトークンの使用が 0 件なのに 2 でない: {rc}")
 
-        # scopes の無い書き出し（aub・414）は、役割の名前から導き、そう言う
+        # scopes の無い書き出し（案件A・414）は、役割の名前から導き、そう言う
         (root / "figma" / "variables.json").write_text(json.dumps({"collections": [{"name": "ColorSemantic",
             "variables": [{"name": "Frame/Neutral/Default", "type": "COLOR"},
                           {"name": "Text/Neutral/Default", "type": "COLOR"}]}]}), encoding="utf-8")

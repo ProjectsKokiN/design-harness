@@ -83,7 +83,7 @@ def count_values(obj):
 def check_per_screen(base, conf, index):
     """画面ごとの書き出しが、全画面を覆っているかを見る（2026-09-04・#48）。
 
-    実害（aub-familywalk・2026-09-04）: `export_instance_overrides.js` が
+    実害（案件A・2026-09-04）: `export_instance_overrides.js` が
     **画面フレームの直下のインスタンスだけ**を見ており、ダイアログのように
     1段深いところにあるボタンが**4画面すべてで0行**だった。
 
@@ -254,7 +254,7 @@ def self_test():
         cp = root / "design" / "screens-check.json"
         vp = root / "design" / "values" / "layout.json"
         sp.write_text(json.dumps({"screens": [
-            {"node": "1:1", "name": "ALBUM"}, {"node": "2:2", "name": "CAMERA"}]}),
+            {"node": "1:1", "name": "LIST"}, {"node": "2:2", "name": "DETAIL"}]}),
             encoding="utf-8")
         vp.write_text(json.dumps({"body": {"margin": 20}, "Illusts": {"gap": 8}}),
                       encoding="utf-8")
@@ -273,8 +273,8 @@ def self_test():
             return rc, buf.getvalue()
 
         full = {"$meta": {"declared": 2},
-                "frames": {"1:1": {"name": "ALBUM", "rows": ["0|a|FRAME", "1|b|TEXT"]},
-                           "2:2": {"name": "CAMERA", "rows": ["0|c|FRAME", "1|d|TEXT"]}}}
+                "frames": {"1:1": {"name": "LIST", "rows": ["0|a|FRAME", "1|b|TEXT"]},
+                           "2:2": {"name": "DETAIL", "rows": ["0|c|FRAME", "1|d|TEXT"]}}}
         rc, out = run(full)
         if rc != 0:
             print(f"self-test NG: そろっているのに落ちた（{rc}）\n   {out[:300]}"); ok = False
@@ -284,7 +284,7 @@ def self_test():
         del one["frames"]["2:2"]
         one["$meta"]["declared"] = 1
         rc, out = run(one)
-        if rc != 1 or "CAMERA" not in out or "照合先がありません" not in out:
+        if rc != 1 or "DETAIL" not in out or "照合先がありません" not in out:
             print(f"self-test NG: 画面が欠けたのに落ちなかった（{rc}）"); ok = False
 
         # 「在る」だけで木になっていない（FlashEnglish の形）

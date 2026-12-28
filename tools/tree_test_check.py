@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """条件9（見本と相互作用）の網羅を、書き出しから導いて見る（2026-08-29 新設）。
 
-## 実害（aub-familywalk 2026-08-29）
+## 実害（案件A 2026-08-29）
 
 > Figma に **8セットぶん**の `Hovered` / `Pressed` があるのに、駆動するものがゼロ。
 > **「描ける」で完成と見なしていた**。バリアントは全部揃っているので網羅の検査は通った
@@ -111,7 +111,7 @@ def main(argv=None):
         return 2
 
     # **状態語を手で持たない。** 書き出しの軸の名前に State が入っていれば状態を持つ、と見る
-    # （#73: DEFAULT_STATES に Disabled が無く、aub の Disabled しか持たないセットは
+    # （#73: DEFAULT_STATES に Disabled が無く、案件A の Disabled しか持たないセットは
     #  「状態が無い」と読まれて widget test の要求から外れていた）。
     # 軸の情報が無い古い書き出しだけ、語の一覧に落ちる（設定 state_words か既定）
     states = conf.get("state_words") or DEFAULT_STATES
@@ -162,7 +162,7 @@ def main(argv=None):
             continue
         # **セット名そのもの**で照合する。先頭の部品名（Buttons/M/Default →
         # Buttons）まで許すと、名前が似た別のテストで通ってしまい、関門が緩む。
-        # aub の実データでは対象17セット全部が完全名で一致した（2026-08-29）ので、
+        # 案件A の実データでは対象17セット全部が完全名で一致した（2026-08-29）ので、
         # 厳密にしても実運用の負担にならないことを確認済み
         if name in blob:
             continue

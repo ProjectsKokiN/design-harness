@@ -1,16 +1,16 @@
 """Figma の名前 → Dart の識別子。**規則はここ1つだけ。**
 
-**この実装が正本です**（2026-09-02 に aub-familywalk から共有層へ回収）。
+**この実装が正本です**（2026-09-02 に 案件A から共有層へ回収）。
 生成器も検査も、ここを import します。案件側に複製しないでください。
 
 回収の理由: `impl_coverage_check.identifier_of` が別実装を持っており、
 文書の「唯一の正」と食い違っていました（`Icon/XXL` → 実装 `iconXXL`・
 文書 `iconXxl`）。planttalk の実測では、この差が誤検出164件のうち21件の
-原因になっていました。**aub の実装だけが文書の3例すべてに一致します。**
+原因になっていました。**案件A の実装だけが文書の3例すべてに一致します。**
 
 なお planttalk が提案した1行の修正（区切りの中も全部小文字にする）は
 **誤りです**。実測すると `ChipsGroups` → `chipsgroups`・
-`BottomNavigationBuildingBlocksIcon` → 全部小文字になり、414 と aub の
+`BottomNavigationBuildingBlocksIcon` → 全部小文字になり、414 と 案件A の
 部品の識別子が9〜10件壊れます。**頭字語だけを Title 化する**のが正しい規則で、
 それを実装しているのが下の `_CAMEL` です。
 

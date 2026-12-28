@@ -16,7 +16,7 @@ def _harness_sibling(name, folder):
     """ハーネスの兄弟の部品を、**別名で・ファイルの場所から**読む（#186）。
 
     案件がこの道具を部品として読み込むと、`sys.path` の先頭にハーネスの置き場所が残り、案件の同じ名前の部品
-    （aub の design/gen/digest_check.py・FlashEnglish の figma_names.py など）を隠していた。
+    （案件A の design/gen/digest_check.py・FlashEnglish の figma_names.py など）を隠していた。
     `sys.modules` も名前で共有されるので、検索パスを戻すだけでは、先に読まれた案件の部品を拾う。別名なら混ざらない
     """
     import importlib.util

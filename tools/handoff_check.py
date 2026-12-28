@@ -6,7 +6,7 @@
 **次のマシンが読むのは `SESSION_LOG.md` です。** 先頭のエントリが古いと、
 そこから間違いが始まります。
 
-aub-familywalk の実害（2026-08-29）: 先頭のエントリが「verify.sh は 12 段・
+案件A の実害（2026-08-29）: 先頭のエントリが「verify.sh は 12 段・
 テスト 149 件」と書いたまま、**その後の 64 コミットが1行も入っていませんでした**
 （そのとき実際は 26 段・604 件）。
 
@@ -16,13 +16,13 @@ aub-familywalk の実害（2026-08-29）: 先頭のエントリが「verify.sh �
 
 | 案件 | 実装 |
 |---|---|
-| aub-familywalk | Python（`design/gen/session_log_check.py`） |
+| 案件A | Python（`design/gen/session_log_check.py`） |
 | FlashEnglish | Dart（`test/design/session_log_test.dart`） |
 | PlantTalk | **1つも無し** |
 
 PlantTalk では書式がもともと文書化されていたのに機械で見ておらず、
 **書いたエントリが書式を外しても誰も気づきませんでした**。
-aub の実装を写して入れましたが、**それで実装が3案件に複製されました**
+案件A の実装を写して入れましたが、**それで実装が3案件に複製されました**
 （`design_check.py` が5案件に複製されて 515 行乖離した件と同じ形です）。
 
 **だからここに置き、案件側は書式の宣言だけを持ちます。**

@@ -13,7 +13,7 @@
 素の shell なので `--self-test` を持てません。**元ファイルからその段だけを
 取り出して、作り物のリポジトリに当てます。**
 
-## 実害（2026-09-09・aub-familywalk で実測）
+## 実害（2026-09-09・案件A で実測）
 
 `design/harness/tools/machine_scope.py` の `main` を `return 0` に書き換えて
 `design/verify.sh` を回したところ、**結果は1文字も変わりませんでした**

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """検査が回っているのに何も見ていない書き方を見つける（2026-09-04 新設・#17）。
 
-## 実害（aub-familywalk・2026-09-02〜03）
+## 実害（案件A・2026-09-02〜03）
 
 2日で**5件**出た。**全部「緑」だった。うち3件は実機とユーザーが見つけている。**
 
@@ -38,7 +38,7 @@
 | 7 文字幅を素のスタイルで測る | `TextPainter` に `DefaultTextStyle` を混ぜず、文字倍率も落としている |
 | 8 打ち消し合い（#70） | `expect` の**両辺が同じ実装ファイルの関数**を呼んでいて、その検査ファイルが描いた値（`getSize` / `getRect`）も書き出しも**1度も読んでいない**。実装を壊しても両辺で打ち消し合って通る |
 
-形6 の実害（aub-familywalk・2026-09-02）: 画面のコードが Figma の幅 390 に
+形6 の実害（案件A・2026-09-02）: 画面のコードが Figma の幅 390 に
 焼き付いていた（`MediaQuery` の使用が **0件**）。**照合は 390 の1点だけ**なので、
 伸びるべきものを固定値で書いても**必ず通る**。ユーザーが4機種で確認して
 **14件**のずれが出た。個別の不具合ではなく、**写し方の誤りが14通りに現れたもの**。
@@ -48,7 +48,7 @@
 > 応じて縦幅横幅を変更するようにしてほしいです。（2026-09-02 ユーザー）
 
 守るべき幅は案件が宣言する（`design/devices.json`）。**形は案件によって違う**
-（aub は `min` / `max`、FlashEnglish は `widths`）ので、**数だけを拾う**。
+（案件A は `min` / `max`、FlashEnglish は `widths`）ので、**数だけを拾う**。
 
 形2（空の状態しか描かない）は静的には見つからない。`--sabotage` の記録で見る。
 
@@ -58,7 +58,7 @@
 - 期待値が正しいか。**この道具は「誰も見ていない書き方」だけを見る**
 - 検査が自分で書いた補助関数が、その中で実装を呼んでいる形（2段目の自己参照）。
   検査ファイルが自分で宣言した名前は分母から外している（そうしないと、
-  期待値を自分で組み直しただけの正しい書き方を咎める。aub 実測で8件が誤検出）
+  期待値を自分で組み直しただけの正しい書き方を咎める。案件A 実測で8件が誤検出）
 - 確かめた方法: --self-test（5形それぞれを仕込むと落ちること）
 """
 
@@ -109,7 +109,7 @@ def statements(text):
     """Dart のソースを「文」に割る。**丸括弧の中の改行では割らない。**
 
     行で見ると `expect(\\n  tester.takeException(),\\n  isNull)` を
-    **「戻り値を捨てている」と誤って読む**（aub に実在する書き方）。
+    **「戻り値を捨てている」と誤って読む**（案件A に実在する書き方）。
 
     括弧を積んで見る。`;` で割るのは、**いちばん内側の開き括弧が `{` のとき**
     （か何も開いていないとき）だけ。Dart の検査は
@@ -369,7 +369,7 @@ EXPORT_READ_RX = re.compile(r"figma/|design/|\.json['\"]|loadExport|readExport")
 def check_same_source(tests, base, sym_files, allow):
     """形8: 期待値と実測が**同じ実装**から来ていて、別経路と1度も突き合わせていない。
 
-    aub 2026-09-04（#70）: `expect(cropFraction(...) を戻したもの, square(...))` は両辺が
+    案件A 2026-09-04（#70）: `expect(cropFraction(...) を戻したもの, square(...))` は両辺が
     同じ `square()` を呼ぶので、**`square()` を壊しても両辺で打ち消し合って通った。**
     描いた四角（`tester.getRect`）と突き合わせて初めて落ちた。
 
@@ -443,7 +443,7 @@ def check_self_reference(tests, base, symbols):
         # **その検査ファイルが自分で宣言している名前は外す。**
         # 検査が期待値を自分で組み直すのは正しい書き方で、たまたま実装と
         # 同じ名前になっただけのものを咎めると誤検出になる
-        # （aub 実測: `naka` `tabOf` の8件が全部これだった）
+        # （案件A 実測: `naka` `tabOf` の8件が全部これだった）
         mine = set(DECL_RX.findall(text)) | set(CONST_RX.findall(text))
         here = symbols - mine
         if not here:
@@ -460,7 +460,7 @@ def check_self_reference(tests, base, symbols):
             # 書き出しを鍵で引いており、鍵の文字列に名前が入っているだけだった（7件誤検出）
             expected = re.sub(r"'[^']*'|\"[^\"]*\"", "''", args[1])
             # **実際の側が「描いた値」のときだけ見る。** 形3 の実害は
-            # 「描いた位置を、実装の計算で採点した」（aub の hardAreasFor / FlashEnglish の
+            # 「描いた位置を、実装の計算で採点した」（案件A の hardAreasFor / FlashEnglish の
             # getSize vs heightFor）。純粋な関数どうしの整合性の試験
             # （`expect(levels(), questionsByLevel().keys)`）は Figma と無関係で、
             # 実装を呼ぶのが自然（FlashEnglish 2026-09-05: 10件が全部これだった）
@@ -600,7 +600,7 @@ def check_loose_css_finder(tests, base):
 def check_unmatched_strings(lib, tests, exports, base):
     """形5: 画面に直書きされていて、誰も突き合わせていない文字。
 
-    aub の実害: アプリ名を変えても `verify.sh` も **805件の試験も全部通った**。
+    案件A の実害: アプリ名を変えても `verify.sh` も **805件の試験も全部通った**。
     """
     corpus = []
     for f in tests:
@@ -631,7 +631,7 @@ def check_unmatched_strings(lib, tests, exports, base):
 def declared_widths(path):
     """案件が宣言した画面幅を集める。**形は案件によって違うので数だけ拾う。**
 
-    aub:            {"min": [{"size": [360, 640]}], "max": [...]}
+    案件A:            {"min": [{"size": [360, 640]}], "max": [...]}
     FlashEnglish:  {"widths": [{"dp": 320}, ...], "height": {"dp": 844}}
 
     どちらの形も「幅らしい数」を拾えばよい。**共通の形を決めない**
@@ -681,7 +681,7 @@ def check_widths(tests, widths):
             f"試験が使っているのは {used or 'なし'} だけです。\n"
             f"    **1点でしか測らない照合は、伸びるべきものを固定値で写しても"
             f"必ず通ります。**\n"
-            f"    aub の実測: 390 の1点だけで回していて、実機で14件出ました。"]
+            f"    案件A の実測: 390 の1点だけで回していて、実機で14件出ました。"]
 
 
 #: 文字幅を測っている箇所
@@ -743,7 +743,7 @@ def check_text_measure(files, base):
 def check_sabotage(config_path, base):
     """仕込み試験の記録が、検査の最後の変更より古くないか。
 
-    aub では**5件のうち3件が仕込み試験で見つかった**。回すかどうかが人の記憶に
+    案件A では**5件のうち3件が仕込み試験で見つかった**。回すかどうかが人の記憶に
     依っているのが、いちばん薄いところ。だから**記録として残させる。**
     """
     errs = []
@@ -932,7 +932,7 @@ def self_test():
         conf = root / "design" / "hollow.json"
         lib.write_text(
             "List<double> hardAreasFor(double w) => [w];\n"
-            "Widget build() => Text('いい調子Walk');\n", encoding="utf-8")
+            "Widget build() => Text('アプリの名前');\n", encoding="utf-8")
         conf.write_text(json.dumps({"文字の照合": {"expectedUnmatched": 1}}),
                         encoding="utf-8")
         argv = ["--config", str(conf), "--root", str(root)]
@@ -1041,13 +1041,13 @@ def self_test():
 
         # 形5: 誰も見ていない文字（ラチェット）
         lib.write_text(lib.read_text(encoding="utf-8")
-                       + "Widget b2() => Text('ファミリーウォーク');\n", encoding="utf-8")
+                       + "Widget b2() => Text('アプリの副題');\n", encoding="utf-8")
         rc, out = run(CLEAN)
         if rc != 1 or "誰も見ていない文字" not in out:
             print(f"self-test NG: 文字が増えたのに落ちなかった（{rc}）"); ok = False
         # 検査に書けば「見ている」ことになる
         rc, out = run(CLEAN.replace("expect(w, 100.0);",
-                                    "expect(find.text('ファミリーウォーク'), findsOne);"))
+                                    "expect(find.text('アプリの副題'), findsOne);"))
         if rc != 0:
             print(f"self-test NG: 検査が突き合わせているのに落ちた（{rc}）\n   {out[:300]}")
             ok = False
@@ -1085,11 +1085,11 @@ def self_test():
         conf.write_text(json.dumps({"文字の照合": {"expectedUnmatched": 2},
                                     "devices": "design/devices.json"}),
                         encoding="utf-8")
-        # aub の形（min / max に size: [w, h]）
+        # 案件A の形（min / max に size: [w, h]）
         dev.write_text(json.dumps({"min": [{"size": [360, 640]}],
                                    "max": [{"size": [440, 956]}]}), encoding="utf-8")
         if declared_widths(dev) != [360, 440]:
-            print(f"self-test NG: aub の形から幅を拾えない: {declared_widths(dev)}")
+            print(f"self-test NG: 案件A の形から幅を拾えない: {declared_widths(dev)}")
             ok = False
         rc, out = run(CLEAN + "// 360 だけ\n    expect(w, 360.0);\n")
         if rc != 1 or "1つの幅でしか回らない" not in out:

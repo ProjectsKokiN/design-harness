@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""verify.sh の各段が「落ちるところを見た」道具かを見る（aub 提案10・2026-08-29）。
+"""verify.sh の各段が「落ちるところを見た」道具かを見る（案件A 提案10・2026-08-29）。
 
 ## 実害
 
-> 何も見ていない検査が緑で並ぶ。**この日だけで2回踏んだ**（aub-familywalk）
+> 何も見ていない検査が緑で並ぶ。**この日だけで2回踏んだ**（案件A）
 
 「落ちることを見てから採用する」は文章の決まりとして書いてあったが、
 文章では守れなかった。**手順ではなく検査にする。**
@@ -157,7 +157,7 @@ PROJ_EXC_KEY = "self-test を持たない道具"
 def project_exceptions(proj, today=None):
     """案件の `design/stages.json` の宣言を読み、(効いている名前 → 期限, 効かない名前 → 理由) を返す。
 
-    aub の実害（2026-09-30）: #136 で案件の道具にも self-test を求めたところ、試験の無い道具が
+    案件A の実害（2026-09-30）: #136 で案件の道具にも self-test を求めたところ、試験の無い道具が
     22 本あり、例外表がハーネスの README にしか無いので**案件の中からは何も宣言できず**、
     push できなくなった。**理由（why）と期限（reviewBy）つきで宣言した道具だけ**を例外にし、
     期限が過ぎたら落とす。**案件の道具だけに効く**（ハーネスの道具は README の表で扱う）。
@@ -1380,7 +1380,7 @@ def removed_stages(verify_path):
         if (m := STEP_RX.match(line))}
     now_n = {_norm_label(x) for x in now}
 
-    # **改名は「外した」ではない**（2026-09-15・aub で実物に当てて分かった）。
+    # **改名は「外した」ではない**（2026-09-15・案件A で実物に当てて分かった）。
     # 見出しを変えただけで道具の呼び出しが今も在るなら、仕事は続いている。
     # 見出しだけで判定すると、改名のたびに宣言を求めることになる。
     #
@@ -1545,8 +1545,8 @@ def check_prepush(template, project, waivers, shared=True):
     2026-09-04 新設（#60）。**`verify.sh` と CI だけを見ていたので、
     push 前のフックから段が落ちているのが見えなかった。**
 
-    実測: `pin_check.py` を呼ぶ行を持っていたのは3案件のうち aub だけ
-    （FlashEnglish と planttalk は0箇所）。しかもその aub でも
+    実測: `pin_check.py` を呼ぶ行を持っていたのは3案件のうち 案件A だけ
+    （FlashEnglish と planttalk は0箇所）。しかもその 案件A でも
     `2>/dev/null || true` で**出力を捨てて必ず成功**していた。
     結果、ピンが枝の途中で16コミット遅れたまま誰も気づかなかった。
     """
@@ -1640,7 +1640,7 @@ def matrix(template, projects):
     PLAN.md に測った日の値が1行残っているだけで、次に知りたくなったら人が手で組み直す
     ことになります。**「宣言しない。導出する」に反したまま**でした。
 
-        python3 tools/stage_check.py --matrix ~/dev/aub-familywalk ~/dev/FlashEnglish
+        python3 tools/stage_check.py --matrix ~/dev/case-a ~/dev/FlashEnglish
 
     案件ごとに `design/verify.sh` と `.github/workflows/` を読み、雛形の段が
     走っているか（○）・理由つきで不在か（宣言）・宣言も無く落ちているか（**×**）を出します。
@@ -2678,7 +2678,7 @@ def self_test():
         if run('step "案件の道具（無し）" "$PY" design/local_bad.py\n') != 1:
             print("self-test NG: **案件の道具の self-test 無しを見逃しました**"); ok = False
 
-        # ── **案件が期限つきで宣言した道具だけ例外にする**（2026-09-30・aub の 22 本）──────
+        # ── **案件が期限つきで宣言した道具だけ例外にする**（2026-09-30・案件A の 22 本）──────
         _sj = base / "design" / "stages.json"
 
         def exc(v):
