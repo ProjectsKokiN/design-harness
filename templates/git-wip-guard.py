@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse の hook のひな形: **書きかけを消す・隠す git の操作だけ、本人に確認を出す**（#237・2026-12-24）。
+"""PreToolUse の hook のひな形: **書きかけを消す・隠す git の操作だけ、本人に確認を出す。1人で使う作業ツリーでは、控えを取って進める**（#237・2026-12-24、控えは 2026-12-30）。
 
 同じ作業ツリーで複数の AI が動いているとき、1つが `git stash` すると、ほかの AI の書きかけが丸ごと隠れます。
 消したほうにも、消されたほうにも、知らせは出ません。
@@ -8,6 +8,25 @@
 - 誰の書きかけかは分からないので、自分の物でも出ます。確認の文に、件数・名前・最後に変わった時刻を書きます
 - 消す・隠す操作なのに、書きかけを調べられなかったとき（場所を読めない・git が答えない）も、黙って通さず確認を出します
 - 入れ方と、作業ツリーを分ける手順は `docs/parallel-sessions.md`
+
+## 専用の作業ツリーでは、控えを取って、確認を出さずに進める
+
+次の全部を満たすときだけです。1つでも欠けるか、読めなければ、今までどおり確認を出します。
+
+1. `git worktree add` で作った作業ツリーである（元のリポジトリは、いつも共有とみなす）
+2. 基準の時刻より後に、会話の記録（`~/.claude/projects`・`~/.codex`）で、**ほかのセッションにもサブエージェントにも、そこで書いた跡が無い**。
+   読むだけの命令と道具は数えない。基準の時刻は、作業ツリーを作った時刻か、この hook が最後に「書きかけが1つも無い」と見た時刻の、新しいほう
+3. このセッションには、そこで書いた記録がある
+4. 同じ文の中で、消す操作より先に、ほかの命令がファイルを書かない（書いた分は控えに入らないため）
+5. 本人が画面の前にいる使い方である（`CLAUDE_CODE_ENTRYPOINT` が cli か claude-desktop）。定期実行では今までどおり断られる。Windows では、見分けを確かめていないので、いつも確認を出す
+6. 控えが欠けずに取れた。空きが無い・写せない・時間切れ・中に別のリポジトリや submodule がある、などでは取れなかったとみなす
+
+`stash drop`・`stash clear` は、stash が全部の作業ツリーで共有なので、いつも確認を出します。
+
+- **置き場所**: `~/.local/state/git-wip-guard/backups/<日時>-<作業ツリーの名前>-<印>/`（`GIT_WIP_BACKUP_DIR` で変えられる。git のリポジトリと Syncthing の共有フォルダの中なら使わない）。
+  `files/` は変更した・新しいファイルそのまま、`blobs/` は add した中身、`gitdir/` は index と途中の merge などの記録。git が無視しているファイル（鍵など）は、操作で消えるときだけ入る
+- **戻し方**: `--list` で名前を見て `--restore <名前>`。作業ツリーを消したあとや、別の commit に移ったあとは `--to <まだ無い場所>` を付ける。いまある書きかけは上書きせず、止まる
+- **片づけ**: 次に控えを取るとき、14日を過ぎた物を消す。合計が 5GB を超えたら、3日を過ぎた物を古い順に消し、それでも超えるなら控えを取らずに確認を出す
 
 ## 見る操作
 
@@ -37,20 +56,29 @@
 - `git add -A && git commit -m x && git reset --hard` は、先に commit されることまでは見ないので、確認が出ます
 - `git clone … && cd 新しい場所 && git reset --hard` は、まだ無い場所へ移れないと読むので、いまの場所の書きかけで確認が出ます
 - 確認のあとに、ほかの AI が書いた分
+- 専用かどうかの見分けで: 本人がエディタやターミナルで書いた分、名前を書かずに作業ツリーへ移る命令（`for d in */; do cd $d; …`）、基準の時刻より1時間以上前に始めて裏で動き続けている命令
+- `--force` の無い `git worktree remove` で、git が無視しているファイルが一緒に消えること
 
 ## 使い方
 
     （hook として）標準入力に Claude Code の JSON を受け取り、確認が要るときだけ JSON を返す
     git-wip-guard.py --asks       同じ入力を受け取り、確認が要るなら 10、要らなければ 0 で終わる
                                   （PermissionRequest で自動の許可をしている機体は、これで除く）
+    git-wip-guard.py --list       控えの一覧
+    git-wip-guard.py --restore <名前> [--to <まだ無い場所>]
     git-wip-guard.py --self-test
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 
 SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh'}
 #: 値を1つ取る、git の本体のオプション
@@ -236,6 +264,7 @@ class Place:
 
     def __init__(self, where, env, cwd):
         self.where, self.env, self.cwd, self.added = where, env, cwd, []
+        self.targets, self.refs, self.risky = [], None, False       # 消す作業ツリー・移る先の版（None は「分からない」）・先に何か書くか
 
     def ask(self, *args):
         return git(self.where, *args, env=self.env)
@@ -413,9 +442,28 @@ def lost(place, sub, args):
     if sub == 'submodule' and flags(args, 'f', ('--force',)) and words[:1] in (['update'], ['deinit']):
         return 'submodule の中の書きかけを消します', place.changed()
     if sub == 'worktree' and words[:1] == ['remove'] and flags(args, 'f', ('--force',)):
-        there = [Place(['-C', os.path.join(place.cwd, os.path.expanduser(p))], place.env, place.cwd) for p in [*words[1:], *after]]
+        there = place.targets = [Place(['-C', tree_at(place, p)], place.env, place.cwd) for p in [*words[1:], *after]]
         return '作業ツリーごと書きかけを消します', [x for t in there for x in t.changed(untracked=True)]
     return None
+
+
+def tree_at(place, name):
+    """`worktree remove 名前` の場所。git は、場所の終わりの部分だけの名前（../wt/a を a）も受け取る。"""
+    path = os.path.join(place.cwd, os.path.expanduser(name))
+    if not os.path.isdir(path):
+        trees = [x[9:] for x in (place.ask('worktree', 'list', '--porcelain') or '').split('\n') if x.startswith('worktree ')]
+        path = next((x for x in trees if x.endswith('/' + name.strip('/'))), path)
+    return path
+
+
+def moves_to(place, sub, rest):
+    """この操作で移る先の版の並び。None なら、git が無視しているファイルも全部消えるかもしれない。"""
+    if None in rest or sub not in ('reset', 'checkout', 'switch', 'restore', 'stash', 'rm', 'clean'):
+        return None
+    if sub == 'stash' and flags(rest, 'a', ('--all',)) or sub == 'clean' and flags(rest, 'xX'):
+        return None
+    names = ['@{-1}' if a == '-' else re.sub(r'^(?:--source=|-s)', '', a) for a in rest]
+    return [a for a in names if a and not a.startswith('-') and place.is_ref(a)]
 
 
 def exists(place, paths):
@@ -430,6 +478,7 @@ class Look:
         self.found, self.cwd, self.vars = [], cwd, {}
         self.old, self.dirs = os.environ.get('OLDPWD'), []      # cd - の行き先・pushd で積んだ場所
         self.added = []                                         # この文の中で add した場所
+        self.risky, self.cleaned = False, set()                 # 控えに無い中身を、先に書いたかもしれないか・印を見た場所
 
     def state(self):
         return self.cwd, dict(self.vars), self.old, list(self.dirs)
@@ -488,6 +537,7 @@ class Look:
                 piped = False
                 continue
             if kind == ')':
+                self.risky |= toks[i - 1][0] == '('             # 関数の定義。中の命令が、いつ動くか分からない
                 if stack:
                     here, piped, was = stack.pop()
                     self.back(here)
@@ -498,8 +548,10 @@ class Look:
                         blocks.append((piped, was))
                         piped = False
                         was = self.state()
+                    self.risky |= heads[0] in ('while', 'until')     # 2周目の前に、中の命令が書いているかもしれない
                     if heads[0] in ('for', 'case', 'select'):
-                        i = self.each(toks, i, heads, depth)
+                        was_at, i = i, self.each(toks, i, heads, depth)
+                        self.risky |= heads[0] != 'case' and i == was_at
                         break
                     heads = heads[1:]
                 for _, inner in words:
@@ -539,6 +591,10 @@ class Look:
         return j - 1
 
     def command(self, words, depth, sep=';'):
+        self.one(words, depth, sep)
+        self.risky |= not calm(words, GIT_KEEPS)
+
+    def one(self, words, depth, sep):
         env = {}
         while words and re.match(r'^\w+=', words[0]):
             k, _, v = words[0].partition('=')
@@ -564,6 +620,7 @@ class Look:
                         if name == 'eval':
                             return
             elif name == 'git' or name.startswith('git-') and i == 0:
+                self.risky |= i > 0 and os.path.basename(words[0]) not in WRAPS
                 fed = any(os.path.basename(x) in ('xargs', 'find', 'parallel') for x in words[:i])
                 self.git(words[i + 1:] if name == 'git' else [name[4:], *words[i + 1:]], env, depth, fed, sep)
                 return
@@ -589,6 +646,7 @@ class Look:
             args = [*op.split(), *args[1:]] or ['']
         elif cwd is not None and None not in keep.values():
             place = Place(['-C', cwd, *where], keep, cwd)
+            place.risky = True
             self.found.append(('git', '書きかけを消すかもしれません（変数の中身を読めません）', place.changed(untracked=True), place))
             return
         else:
@@ -604,6 +662,9 @@ class Look:
                 raise Unsure('git がどこで動くかを読めません')
             return
         place = Place(['-C', cwd, *where], keep, cwd)
+        if cwd not in self.cleaned and not where and not keep:
+            self.cleaned.add(cwd)
+            mark_clean(cwd)
         if sub in ('add', 'stage') and not flags(rest_known(rest), 'nu', ('--dry-run', '--update')):
             read = rest_known(rest)
             words, after, _ = split_paths(read)
@@ -623,7 +684,8 @@ class Look:
             return
         unread = None in rest
         got = lost(place, sub, ['.' if a is None else a for a in rest]) if not unread else lost_any(place, sub, rest)
-        if got and got[1]:
+        if got and (got[1] or place.targets):
+            place.risky, place.refs = self.risky or sub == 'submodule', moves_to(place, sub, rest)
             self.found.append((f'git {sub}', got[0], got[1], place))
 
 
@@ -652,28 +714,601 @@ def lost_any(place, sub, rest):
     return got
 
 
+# ── 専用の作業ツリーなら、控えを取って進める ──────────────────────────────
+
+#: 中身を変えない命令。ここに無い物は「何か書くかもしれない」とみなす
+READS = set('cd pushd popd ls cat head tail wc grep egrep rg echo printf find diff cmp stat test [ [[ pwd sort uniq cut tr sleep date du file which '
+            'basename dirname realpath true false jq shasum md5 : exit sed set wait gh'.split())
+WRAPS = {'command', 'builtin', 'env', 'timeout', 'nohup', 'nice', 'xargs', 'time', 'find'}
+GIT_READS = {'status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file', 'describe', 'blame', 'grep', 'shortlog', 'rev-list',
+             'merge-base', 'show-ref', 'for-each-ref', 'remote', 'fetch', 'push', 'branch', 'name-rev'}
+#: 消す操作の前にあっても、控えに無い中身を作らない操作（消す操作そのものは、控えを取ってから動く）
+GIT_KEEPS = GIT_READS | {'add', 'stage', 'commit', 'config', 'tag', 'stash', 'reset', 'checkout', 'switch', 'restore', 'clean', 'rm', 'mv', 'worktree'}
+#: 書かない道具（ほかのセッションの記録を読むとき）
+QUIET_TOOLS = {'Read', 'Grep', 'Glob', 'LS', 'SendMessage', 'Agent', 'Task', 'ToolSearch', 'Skill', 'WebFetch', 'WebSearch', 'TodoWrite',
+               'AskUserQuestion', 'SendUserFile', 'EnterPlanMode', 'ExitPlanMode', 'MarkChapter', 'ReportFindings'}
+#: 本人が画面の前にいる使い方。これ以外（`claude -p` の定期実行など）では、いつも確認の側（＝断られる）
+ATTENDED = {'cli', 'claude-desktop'}
+KEEP_DAYS, KEEP_BYTES, ONE_BYTES, SPARE_BYTES = 14, 5 << 30, 3 << 30, 1 << 30
+SECONDS = 40            # hook の時間切れ（60 秒）では、操作が黙って進む。その前に、自分であきらめて確認を出す
+LOOKBACK = 3600         # 基準の時刻より前に始まって、まだ終わっていない命令を探す幅
+STAMP = 'git-wip-guard-clean'
+STARTED = time.monotonic()
+
+
+def left():
+    s = SECONDS - (time.monotonic() - STARTED)
+    if s <= 0:
+        raise Unsure('時間内に終わりませんでした')
+    return s
+
+
+def raw(top, *args, feed=None):
+    """git の答え（バイト列）。失敗したら Unsure。"""
+    try:
+        r = subprocess.run(['git', '-C', top, *args], input=feed, capture_output=True, timeout=left(), env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0', 'LC_ALL': 'C'})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unsure(f'git が答えません（{type(e).__name__}）') from e
+    if r.returncode:
+        raise Unsure(f'git が答えません: {r.stderr.decode("utf-8", "replace").strip()[:120]}')
+    return r.stdout
+
+
+def listed(out):
+    return [os.fsdecode(x) for x in out.split(b'\0') if x]
+
+
+def calm(words, gits):
+    """この命令が、ファイルの中身を変えないと言い切れるか。gits は、許す git の操作。"""
+    while words and (re.match(r'^\w+=', words[0]) or words[0] in MIDDLE | CLOSES | {'{', 'if', 'while', 'until', 'export'}):
+        words = words[1:]
+    if not words or words[0] in ('for', 'case', 'select'):
+        return True
+    name = os.path.basename(words[0])
+    if name in WRAPS and any(os.path.basename(w) == 'git' for w in words):
+        while os.path.basename(words[0]) != 'git':
+            words = words[1:]
+        name = 'git'
+    elif name in WRAPS - {'find'}:
+        words = words[1:]
+        while words and re.match(r'-|\d|\w+=', words[0]):
+            words = words[1:]
+        return calm(words, gits)
+    if name == 'git':
+        words = words[1:]
+        while words and words[0].startswith('-'):
+            words = words[2 if words[0] in GIT_VALUE else 1:]
+        if words[:1] == ['stash']:
+            return 'stash' in gits and words[1:2] not in (['pop'], ['apply'], ['branch']) or words[1:2] in (['list'], ['show'])
+        return not words or words[0] in gits and not any(w.startswith('--output') for w in words) or words[:2] in (['worktree', 'list'], ['worktree', 'add'])
+    if name == 'find':
+        return not any(re.match(r'-(delete|exec|ok|fprint|fls)', w) for w in words)
+    if name == 'sed':
+        return not any(re.match(r'-[a-zA-Z]*i|--in-place', w) or re.search(r'\bw\s', w) for w in words[1:])
+    return name in READS and not (name == 'sort' and any(w.startswith(('-o', '--output')) for w in words))
+
+
+def no_heredocs(text):
+    return re.sub(r'(<<-?[ \t]*(["\']?)([^\s"\';&|()<>]+)\2[^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\3[ \t]*(?=\n|$)', r'\1', text)
+
+
+def writes_out(text, name):
+    """出力の行き先に、作業ツリーの中かもしれない物があるか。言い切れない物は、あるとみなす。"""
+    for to in re.findall(r'>[>|]?[ \t]*("[^"\n]*"|\'[^\'\n]*\'|[^\s;|()<>]*)', no_heredocs(text)):
+        to = to.strip('"\'')
+        if to == '/dev/null' or re.fullmatch(r'&[\d-]*', to) or re.match(r'/dev/null&', to):
+            continue
+        if not to.startswith(('/', '~/')) or '$' in to or '..' in to or named(name, to):
+            return True
+    return False
+
+
+def only_reads(text, name):
+    def look(text, depth):
+        return depth < 6 and all(kind != 'cmd' or calm([w for w, _ in words], GIT_READS) and all(look(b, depth + 1) for _, inner in words for b in inner)
+                                 for kind, words, _ in lex(text))
+    try:
+        return not writes_out(text, name) and look(text, 0)
+    except Unsure:
+        return False
+
+
+def named(name, text):
+    return bool(re.search(rf'(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)', text))
+
+
+def linked(at):
+    """at を含む、`git worktree add` で作った作業ツリーの (一番上, その管理の場所)。元のリポジトリ・submodule・リポジトリの外なら None。"""
+    at = os.path.realpath(at)
+    while not os.path.lexists(os.path.join(at, '.git')):
+        if os.path.dirname(at) == at:
+            return None
+        at = os.path.dirname(at)
+    if not os.path.isfile(os.path.join(at, '.git')):
+        return None
+    gitdir, common = (os.path.realpath(os.fsdecode(raw(at, 'rev-parse', '--path-format=absolute', x)).rstrip('\n')) for x in ('--git-dir', '--git-common-dir'))
+    return (at, gitdir) if os.path.dirname(gitdir) == os.path.join(common, 'worktrees') else None
+
+
+def mark_clean(at):
+    """書きかけの無い作業ツリーに、「この時刻には何も無かった」と印を付ける。これより前に居た AI の物は、もう残っていない。"""
+    try:
+        got = linked(at)
+        now = time.time()
+        if got and not raw(got[0], 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'):
+            part = os.path.join(got[1], f'{STAMP}.{os.getpid()}')
+            with open(part, 'w', encoding='ascii') as f:
+                f.write(repr(now))
+            os.replace(part, os.path.join(got[1], STAMP))
+    except (OSError, Unsure):
+        pass            # 印が無ければ、確認の側に倒れるだけ
+
+
+def since(gitdir, ignored):
+    """ほかの AI の物が残っていないと言える、いちばん新しい時刻。作った時刻か、上の印。"""
+    born = os.stat(os.path.join(gitdir, 'commondir')).st_mtime
+    if ignored:
+        return born         # 印は、git が無視しているファイルまでは見ていない
+    try:
+        with open(os.path.join(gitdir, STAMP), encoding='ascii') as f:
+            return max(born, min(float(f.read()), time.time()))
+    except (OSError, ValueError):
+        return born
+
+
+def config_home():
+    return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+
+
+def stamp_of(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+
+
+WHEN = re.compile(rb'"timestamp":"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
+
+
+def tail(path, after):
+    """記録の、after より後ろ（後ろから読む）。"""
+    with open(path, 'rb') as f:
+        at, parts = f.seek(0, 2), []
+        while at:
+            left()
+            size = min(at, 8 << 20)
+            at -= size
+            f.seek(at)
+            parts.append(f.read(size))
+            times = WHEN.findall(parts[-1])
+            if times and max(times) < after:
+                break
+    body = b''.join(reversed(parts))
+    return body[body.find(b'\n') + 1:] if at else body          # 途中から読んだ1行目は、欠けているので捨てる
+
+
+def alone(top, gitdir, data, ignored):
+    """この作業ツリーに、基準の時刻より後で書いたのが自分だけなら None。そうでなければ、その理由。"""
+    start = since(gitdir, ignored)
+    days = 30
+    try:
+        with open(os.path.join(config_home(), 'settings.json'), encoding='utf-8') as f:
+            days = min(days, int(json.load(f).get('cleanupPeriodDays', days)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    if time.time() - start > (days - 2) * 86400:
+        return '古い作業ツリーで、会話の記録がもう残っていないかもしれません'
+    name, session, agent = os.path.basename(top), str(data.get('session_id') or ''), data.get('agent_id')
+    me = f'agent-{str(agent).removeprefix("agent-")}' if agent else session
+    if not session:
+        return 'どのセッションか分かりません'
+    branch = os.fsdecode(raw(top, 'rev-parse', '--abbrev-ref', 'HEAD')).strip()
+    rx = re.compile(rf'(?<![\w/.-])(?:refs/heads/|(?:refs/remotes/)?origin/)?{re.escape(branch)}(?![\w/.-])') if '/' in branch else None
+    after, begin, key = stamp_of(start - LOOKBACK).encode(), stamp_of(start), name.encode()
+    escaped = json.dumps(name)[1:-1].encode()
+    homes = {os.path.join(config_home(), 'projects')}
+    if data.get('transcript_path'):
+        homes.add(os.path.dirname(os.path.dirname(os.path.expanduser(str(data['transcript_path'])))))
+    mine = False
+    for home, codex in [*((h, False) for h in homes), *((os.path.expanduser(f'~/.codex/{x}'), True) for x in ('sessions', 'archived_sessions'))]:
+        for at, _, files in os.walk(home):
+            for file in files:
+                path = os.path.join(at, file)
+                if not file.endswith('.jsonl') or os.stat(path).st_mtime < start - 1:
+                    continue
+                body, own = tail(path, after), file == me + '.jsonl'
+                if key not in body and escaped not in body:
+                    continue
+                for line in body.split(b'\n'):
+                    if key not in line and escaped not in line:
+                        continue
+                    if codex:
+                        t = WHEN.search(line)
+                        if not t or t[1] >= after:
+                            return '別の道具（Codex）のセッションの記録に、この作業ツリーが出てきます'
+                        continue
+                    if used(line, body, name, rx, begin, after.decode(), None if not own else data.get('tool_use_id')):
+                        if not own:
+                            return 'ほかのセッション（かサブエージェント）が、ここで書いた跡があります'
+                        mine = True
+    return None if mine else 'この書きかけを、このセッションが書いた記録がありません'
+
+
+def used(line, body, name, branch, begin, after, current):
+    """記録の1行が、この作業ツリーに書いたかもしれない道具の呼び出しか。"""
+    try:
+        d = json.loads(line)
+        content = (d.get('message') or {}).get('content') if isinstance(d.get('message'), dict) else None
+        calls = [c for c in content if isinstance(c, dict) and c.get('type') == 'tool_use'] if isinstance(content, list) else []
+    except (ValueError, AttributeError):
+        return b'"tool_use"' in line            # 書いている途中などで読めない行
+    inside = f'/{name}/' in str(d.get('cwd') or '') + '/'
+    for c in calls:
+        if current and c.get('id') == current:
+            continue
+        tool, given = str(c.get('name')), c.get('input') if isinstance(c.get('input'), dict) else {}
+        if tool in QUIET_TOOLS or tool.startswith('mcp__ccd_') or tool == 'mcp__terminal__read_terminal':
+            continue
+        if tool in ('Edit', 'Write', 'NotebookEdit', 'MultiEdit'):
+            hit = f'/{name}/' in str(given.get('file_path') or given.get('notebook_path') or '/' + name + '/')
+        elif tool == 'Bash':
+            text = str(given.get('command') or '')
+            seen = branch.sub('', text) if branch else text
+            hit = (inside or named(name, seen)) and not only_reads(text, name)
+        else:
+            hit = inside or named(name, json.dumps(given, ensure_ascii=False))
+        if not hit:
+            continue
+        at = str(d.get('timestamp') or '9')
+        if at >= begin or given.get('run_in_background') and at >= after:
+            return True
+        if at >= after:             # 基準の時刻より前に始まった物は、終わった時刻で見る
+            k = body.find(b'"tool_use_id":"' + str(c.get('id')).encode() + b'"')
+            end = body[body.rfind(b'\n', 0, k) + 1:(body.find(b'\n', k) + 1 or len(body) + 1) - 1] if k >= 0 else b''
+            t = WHEN.search(end)
+            if not t or t[1].decode() >= begin:
+                return True
+    return False
+
+
+# ── 控え ───────────────────────────────────────────────
+
+def backup_home():
+    return os.environ.get('GIT_WIP_BACKUP_DIR') or os.path.expanduser('~/.local/state/git-wip-guard/backups')
+
+
+def safe_home():
+    """控えの置き場所。git と Syncthing の中なら使わない（控えには、鍵などの秘密のファイルも入る）。"""
+    home = os.path.realpath(backup_home())
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    os.chmod(home, 0o700)
+    at = home
+    while True:
+        for mark, what in (('.git', 'git のリポジトリ'), ('.stfolder', 'Syncthing の共有フォルダ')):
+            if os.path.lexists(os.path.join(at, mark)):
+                raise Unsure(f'控えの置き場所が {what}の中にあります')
+        if os.path.dirname(at) == at:
+            return home
+        at = os.path.dirname(at)
+
+
+def backups():
+    """[(場所, 中身の記録)] 新しい順。この道具が最後まで書いた物だけ。"""
+    home, out = backup_home(), []
+    for x in sorted(os.listdir(home), reverse=True) if os.path.isdir(home) else []:
+        try:
+            with open(os.path.join(home, x, 'info.json'), encoding='utf-8') as f:
+                info = json.load(f)
+            if info.get('format') == 1:
+                out.append((os.path.join(home, x), info))
+        except (OSError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def tidy():
+    """古い控えを消す。14日を過ぎた物と、合計が 5GB を超えたときは3日を過ぎた物を古い順に。"""
+    all_, now = backups(), time.time()
+    total = sum(i['bytes'] for _, i in all_)
+    for at, info in reversed(all_):
+        age = (now - info['made']) / 86400
+        if age > KEEP_DAYS or total > KEEP_BYTES and age > 3:
+            shutil.rmtree(at, ignore_errors=True)
+            total -= info['bytes']
+    for x in os.listdir(backup_home()):         # 途中で止まった控え
+        at = os.path.join(backup_home(), x)
+        if x.startswith('.part-') and now - os.lstat(at).st_mtime > 86400:
+            shutil.rmtree(at, ignore_errors=True)
+    return total
+
+
+def clone(src, dst):
+    """写す。Mac の APFS なら、場所を取らない写し（clonefile）。"""
+    if sys.platform == 'darwin':
+        try:
+            if CLIB().clonefile(os.fsencode(src), os.fsencode(dst), 1) == 0:
+                return
+        except (OSError, AttributeError):
+            pass
+    shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def CLIB(kept=[]):          # noqa: B006  1回だけ読む
+    if not kept:
+        import ctypes
+        kept.append(ctypes.CDLL(None))
+    return kept[0]
+
+
+def in_danger(top, refs):
+    """refs の版に移ると上書きされる、git が無視しているファイル。"""
+    names = listed(raw(top, 'ls-files', '-z', '-o', '-i', '--exclude-standard'))
+    if not names:
+        return []
+    there = {x for r in refs for x in listed(raw(top, 'ls-tree', '-r', '-z', '--name-only', '--full-tree', r))}
+    dirs = {x[:i] for x in there for i, c in enumerate(x) if c == '/'}
+    return [x for x in names if x in there or x in dirs or any(x[:i] in there for i, c in enumerate(x) if c == '/')]
+
+
+def contents(top, gitdir, refs):
+    """控えに入れる物。refs が None なら、git が無視しているファイルも全部。"""
+    if raw(top, 'rev-parse', '--shared-index-path').strip():
+        raise Unsure('index が2つに分かれています')
+    if any(x[:1].islower() or x[:1] == 'S' for x in listed(raw(top, 'ls-files', '-v', '-z'))):
+        raise Unsure('変更を見ない印（assume-unchanged・skip-worktree）の付いたファイルがあります')
+    if os.path.isdir(os.path.join(gitdir, 'modules')):
+        raise Unsure('submodule があります')
+    head = raw(top, 'rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
+    names = [os.fsdecode(x[3:]) for x in raw(top, 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none').split(b'\0') if len(x) > 3]
+    names += listed(raw(top, 'ls-files', '-z', '-o', '-i', '--exclude-standard')) if refs is None else in_danger(top, ['HEAD', *refs])
+    files, gone, size = [], [], 0
+    for x in sorted(set(names)):
+        path = os.path.join(top, x)
+        try:
+            s = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            gone.append(x)
+            continue
+        if x.endswith('/') or stat.S_ISDIR(s.st_mode) and raw(top, 'ls-files', '-s', '-z', '--', ':(top,literal)' + x).startswith(b'160000'):
+            raise Unsure('中に別のリポジトリ（作業ツリーか submodule）があります')
+        if stat.S_ISDIR(s.st_mode):
+            gone.append(x)              # ファイルを消して、同じ名前のフォルダを作った
+            continue
+        if not (stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode)):
+            raise Unsure('写せない種類のファイルがあります')
+        files.append([x, s.st_size, s.st_mtime_ns, s.st_ctime_ns])
+        size += s.st_size
+    blobs = {}
+    for x in raw(top, 'diff-index', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev', 'HEAD').split(b'\0')[:-1]:
+        if x.startswith(b':'):
+            entry = x.split()
+            last = entry[3].decode() if entry[1] != b'160000' else ''
+        else:
+            blobs[os.fsdecode(x)] = last
+    unmerged = {x.split()[1].decode() for x in raw(top, 'ls-files', '-u', '-z').split(b'\0') if x}
+    with open(os.path.join(gitdir, 'index'), 'rb') as f:
+        index = hashlib.sha256(f.read()).hexdigest()
+    mark = hashlib.sha256(json.dumps([head, index, files, gone]).encode()).hexdigest()
+    return {'head': head, 'files': files, 'gone': gone, 'staged': blobs, 'unmerged': sorted(unmerged), 'bytes': size, 'index': index, 'mark': mark}
+
+
+def whole(at, info):
+    """控えが、書いたときのまま全部あるか。"""
+    try:
+        return all(os.lstat(os.path.join(at, 'files', x[0])).st_size == x[1] for x in info['files']) and os.path.isfile(os.path.join(at, 'gitdir', 'index'))
+    except OSError:
+        return False
+
+
+def back_up(top, gitdir, what, data, command):
+    """控えを取って、その場所を返す。少しでも欠けたら Unsure か OSError。"""
+    home = safe_home()
+    if what['bytes'] > ONE_BYTES or tidy() + what['bytes'] > KEEP_BYTES:
+        raise Unsure('控えが大きすぎます')
+    if shutil.disk_usage(home).free < what['bytes'] + SPARE_BYTES:
+        raise Unsure('ディスクの空きが足りません')
+    part = tempfile.mkdtemp(prefix='.part-', dir=home)
+    try:
+        os.mkdir(os.path.join(part, 'files'))
+        for x, size, mtime, ctime in what['files']:
+            left()
+            src, dst = os.path.join(top, x), os.path.join(part, 'files', x)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            clone(src, dst)
+            s = os.lstat(src)
+            if (s.st_size, s.st_mtime_ns, s.st_ctime_ns) != (size, mtime, ctime) or os.lstat(dst).st_size != size:
+                raise Unsure('写している間に、ファイルが変わりました')
+        os.mkdir(os.path.join(part, 'blobs'))
+        ids = sorted({x for x in [*what['staged'].values(), *what['unmerged']] if x.strip('0')})
+        out, at = raw(top, 'cat-file', '--batch', feed='\n'.join(ids).encode() + b'\n') if ids else b'', 0
+        if len(out) > ONE_BYTES:
+            raise Unsure('控えが大きすぎます')
+        for x in ids:
+            line, at = out[at:out.index(b'\n', at)], out.index(b'\n', at) + 1
+            if line.split()[1:2] != [b'blob']:
+                raise Unsure('add した中身を読めません')
+            n = int(line.split()[2])
+            with open(os.path.join(part, 'blobs', x), 'wb') as f:
+                f.write(out[at:at + n])
+            at += n + 1
+        shutil.copytree(gitdir, os.path.join(part, 'gitdir'), symlinks=True, ignore=shutil.ignore_patterns('modules', '*.lock', STAMP + '*'))
+        with open(os.path.join(part, 'gitdir', 'index'), 'rb') as f:
+            if hashlib.sha256(f.read()).hexdigest() != what['index']:
+                raise Unsure('写している間に、index が変わりました')
+        info = {'format': 1, 'made': time.time(), 'tree': top, 'common': os.path.dirname(os.path.dirname(gitdir)), 'session': str(data.get('session_id')),
+                'command': hashlib.sha256(command.encode('utf-8', 'surrogatepass')).hexdigest(), **what, 'bytes': what['bytes'] + len(out)}
+        with open(os.path.join(part, 'info.json'), 'w', encoding='utf-8') as f:
+            json.dump(info, f)
+            f.flush()
+            os.fsync(f.fileno())
+        final = os.path.join(home, f'{dt.datetime.now():%Y%m%d-%H%M%S}-{os.path.basename(top)}-{os.path.basename(part)[6:]}')
+        os.rename(part, final)
+        return final
+    except BaseException:
+        shutil.rmtree(part, ignore_errors=True)
+        raise
+
+
+def keep(found, data, command):
+    """(控えの場所の並び, None) か、(None, 確認の文に足す理由)。理由が '' なら、専用の作業ツリーの話ではないか、残す物が無い。"""
+    try:
+        return try_keep(found, data, command)
+    except (Unsure, OSError, shutil.Error, ValueError, KeyError) as e:
+        return None, f'控えを取れませんでした（{e if isinstance(e, Unsure) else type(e).__name__}）'
+
+
+def try_keep(found, data, command):
+    if os.environ.get('CLAUDE_CODE_ENTRYPOINT') not in ATTENDED or os.environ.get('CLAUDE_CODE_SESSION_ATTENDED', '1') != '1':
+        return None, ''         # 定期実行など。今までどおり
+    if os.name == 'nt':
+        return None, ''         # Windows は場所の書き方が違い、見分けを確かめていない
+    trees = {}
+    for _, _, _, place in found:
+        for at in place.targets or [place]:
+            got = linked(at.where[1])
+            if not got or place.targets and got[0] != os.path.realpath(at.where[1]):
+                return None, ''
+            refs = trees.setdefault(got, [])
+            trees[got] = None if refs is None or place.refs is None else [*refs, *place.refs]
+    for _, what, names, place in found:
+        if what[:2] == 'しま':
+            return None, 'しまった書きかけ（stash）は、同じリポジトリの全部の作業ツリーで共有しています'
+        if names and place.risky:
+            return None, '同じ文の中で、ほかの命令が先に書くかもしれないか、何の操作かを読めません'
+        if place.where[:1] != ['-C'] or set(place.where[2:]) - {'--no-pager', '-P'} or place.env:
+            return None, 'git の動く場所が、オプションか環境変数で変えてあります'
+    if re.search(r'\bGIT_(?:DIR|WORK_TREE|INDEX|COMMON|OBJECT|ALTERNATE|NAMESPACE|CONFIG)', command) or any(k in os.environ for k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')):
+        return None, 'git の動く場所が、環境変数で変えてあります'
+    if any(writes_out(command, os.path.basename(top)) for top, _ in trees):
+        return None, '同じ文の中で、作業ツリーの中に出力を書くかもしれません'
+    out, digest = [], hashlib.sha256(command.encode('utf-8', 'surrogatepass')).hexdigest()
+    old = [(at, i) for at, i in backups() if time.time() - i['made'] < 86400]
+    for (top, gitdir), refs in trees.items():
+        what = contents(top, gitdir, refs)
+        if not (what['files'] or what['gone'] or what['staged']):
+            if any(names for _, _, names, _ in found):
+                raise Unsure('残っている書きかけを読めません')
+            continue
+        same = [(at, i) for at, i in old if i['tree'] == top and i['mark'] == what['mark'] and whole(at, i)]
+        # 同じ文を、いま見たばかり（PermissionRequest の hook からの2回目）なら、記録を読み直さない
+        if not any(i['session'] == str(data.get('session_id')) and i['command'] == digest and time.time() - i['made'] < 600 for _, i in same):
+            why = alone(top, gitdir, data, refs is None)
+            if why:
+                return None, f'この作業ツリーを1人で使っているとは言い切れません（{why}）'
+        out.append(same[0][0] if same else back_up(top, gitdir, what, data, command))
+    return out, None if out else ''
+
+
+def present(top, x):
+    """いまのファイルの中身。無ければ None。"""
+    path = os.path.join(top, x)
+    if os.path.islink(path):
+        return b'->' + os.fsencode(os.readlink(path))
+    if not os.path.isfile(path):
+        return None
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def restore(name, to=None):
+    """控えから戻す。いまある書きかけは上書きしない。"""
+    global SECONDS
+    SECONDS = 3600              # 手で動かすときは、hook の時間切れが無い
+    found = [(at, i) for at, i in backups() if os.path.basename(at) == os.path.basename(name.rstrip('/'))]
+    if not found:
+        raise Unsure(f'控えがありません: {name}')
+    at, info = found[0]
+    if not whole(at, info):
+        raise Unsure(f'控えが欠けています: {at}')
+    top, saved = info['tree'], os.path.join(at, 'files')
+    if to:
+        top = os.path.abspath(to)
+        if os.path.lexists(top):
+            raise Unsure(f'もうあります: {top}')
+        raw(info['common'], 'worktree', 'add', '-q', '--detach', top, info['head'])
+    other = '別の場所へ戻すなら --to <まだ無い場所> を付けてください'
+    here = linked(top) if os.path.isdir(top) else None
+    if not here:
+        raise Unsure(f'元の作業ツリーがありません: {top}。{other}')
+    now = contents(*here, [])
+    if now['head'] != info['head']:
+        raise Unsure(f'元の作業ツリーが、控えのときと違う commit にいます。{other}')
+    ours, tracked = {x[0] for x in info['files']}, set(listed(raw(top, 'ls-files', '-z')))
+    dirty = {x[0] for x in now['files']}
+
+    def in_backup(x):
+        """いまの中身が、控えにもあるか（add した分の中身でもよい）。"""
+        blob = os.path.join(at, 'blobs', info['staged'].get(x) or '?')
+        return present(top, x) in ([present(saved, x)] if x in ours else []) + ([present(*os.path.split(blob))] if os.path.isfile(blob) else [])
+    # 書き換えるのは、控えにある場所だけ。そこに、控えに無い中身があれば止まる
+    clash = [x for x in [*ours, *info['gone']] if present(top, x) is not None and (x in dirty or x not in tracked) and not in_backup(x)]
+    clash += [x for x, b in now['staged'].items() if b.strip('0') and info['staged'].get(x) != b]
+    if clash:
+        raise Unsure(f'いまの作業ツリーに、控えに無い書きかけがあります: {"、".join(sorted(set(clash))[:SHOWN])}。{other}')
+    for x in info['gone']:
+        path = os.path.join(top, x)
+        if os.path.islink(path) or os.path.isfile(path):
+            os.unlink(path)
+    for x in ours:
+        dst = os.path.join(top, x)
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            os.rmdir(dst)               # 空でなければ、ここで止まる
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.lexists(dst):
+            os.unlink(dst)
+        clone(os.path.join(saved, x), dst)
+    for x in os.listdir(os.path.join(at, 'blobs')):
+        with open(os.path.join(at, 'blobs', x), 'rb') as f:
+            if raw(top, 'hash-object', '-w', '--no-filters', '--stdin', feed=f.read()).decode().strip() != x:
+                raise Unsure('add した中身が、控えと合いません')
+    lock = os.path.join(here[1], 'index.lock')
+    with open(lock, 'xb') as f, open(os.path.join(at, 'gitdir', 'index'), 'rb') as g:
+        f.write(g.read())
+    os.replace(lock, os.path.join(here[1], 'index'))
+    away = [x for x in now['gone'] if x not in ours and x not in info['gone'] and not os.path.lexists(os.path.join(top, x))]
+    if away:                    # 控えのときは変わっていなかったのに、いまは消えている物
+        raw(top, 'checkout-index', '-q', '-z', '--stdin', feed=b''.join(os.fsencode(x) + b'\0' for x in away))
+    for x in ('MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'):       # 途中だった merge など
+        if os.path.isfile(os.path.join(at, 'gitdir', x)) and not os.path.lexists(os.path.join(here[1], x)):
+            shutil.copy2(os.path.join(at, 'gitdir', x), os.path.join(here[1], x))
+    subprocess.run(['git', '-C', top, 'update-index', '-q', '--refresh'], capture_output=True)
+    return top, len(ours), len(info['gone'])
+
+
 def verdict(data):
-    """確認の文。要らなければ None。"""
+    """(確認の文, AI に渡す控えの知らせ)。どちらも、要らなければ None。"""
     command = str((data.get('tool_input') or {}).get('command') or '')
     if 'git' not in command:
-        return None
+        return None, None
     look = Look(str(data.get('cwd') or os.getcwd()))
     why = None
     try:
         look.text(command)
     except Unsure as e:
         why = str(e)
+    # 名前の無い物は、git が無視しているファイルだけが残る作業ツリーの削除。専用のときだけ控えを取り、ほかは今までどおり黙って通す
+    only = [f for f in look.found if not f[2] and any(os.path.isdir(t.where[1]) for t in f[3].targets)]
     look.found = [f for f in look.found if f[2]]
+    reason = ''
+    if (look.found or only) and not (why and SUSPECT.search(command)):
+        kept, reason = keep([*look.found, *only], data, command)
+        if kept:
+            return None, told(kept)
+        if not look.found:
+            return (f'作業ツリーを消すと、git が無視しているファイルも消えます。{reason}。消えてよければ許可してください。' if reason.startswith('控え') else None), None
     if look.found:
         parts = []
         for op, what, names, place in look.found:
             some = '、'.join(f'{x}（{place.when(x)}）' if what[:2] != 'しま' else x for x in names[:SHOWN])
             parts.append(f'`{op}` は{what}: {len(names)} 件。{some}{" ほか" if len(names) > SHOWN else ""}')
         return ('この作業ツリーに、まだ commit していない書きかけが残っています。' + ' ／ '.join(parts)
-                + '。ほかのセッションの書きかけかもしれません。消えて（隠れて）よければ許可してください。')
+                + '。ほかのセッションの書きかけかもしれません。消えて（隠れて）よければ許可してください。'
+                + (f'（控えで進めなかった理由: {reason}）' if reason else '')), None
     if why and SUSPECT.search(command):
-        return f'書きかけを消す・隠すかもしれない git の操作ですが、書きかけが残っているかを調べられませんでした（{why}）。消えてよいか分からなければ、断ってください。'
-    return None
+        return f'書きかけを消す・隠すかもしれない git の操作ですが、書きかけが残っているかを調べられませんでした（{why}）。消えてよいか分からなければ、断ってください。', None
+    return None, None
+
+
+def told(kept):
+    return ('この作業ツリーを使っているのはこのセッションだけなので、書きかけの控えを取って、確認を出さずに進めました（git-wip-guard.py）。控え: ' + '、'.join(kept)
+            + f'。戻すとき: python3 "{os.path.abspath(__file__)}" --restore <控えの名前>。{KEEP_DAYS}日で消えます。')
 
 
 NOTE = ('書きかけを消す・隠す git の操作は、本人が許可を押したときだけ実行されます（git-wip-guard.py）。断られたら、同じ操作を別の書き方で試さないでください。'
@@ -683,9 +1318,23 @@ NOTE = ('書きかけを消す・隠す git の操作は、本人が許可を押
 def main(argv):
     if '--self-test' in argv:
         return self_test()
+    if '--list' in argv:
+        for at, i in backups():
+            print(f'{os.path.basename(at)}  ファイル {len(i["files"])}・消してある {len(i["gone"])}・add {len(i["staged"])}  {i["tree"]}')
+        return 0
+    if '--restore' in argv:
+        try:
+            rest = argv[argv.index('--restore') + 1:]
+            top, n, gone = restore(rest[0], rest[rest.index('--to') + 1] if '--to' in rest else None)
+        except (Unsure, OSError, IndexError) as e:
+            print(f'戻せませんでした: {e}', file=sys.stderr)
+            return 1
+        print(f'戻しました: {top}（ファイル {n}・消してある物 {gone}）')
+        return 0
+    note = None
     try:
         data = json.loads(sys.stdin.buffer.read().decode('utf-8', 'replace'))
-        text = verdict(data) if isinstance(data, dict) else None
+        text, note = verdict(data) if isinstance(data, dict) else (None, None)
     except ValueError:
         return 0                # 入力が hook の形でない。ほかの道具の邪魔をしない
     except Exception as e:      # noqa: BLE001  守りが壊れたことを、黙って通さない
@@ -695,20 +1344,317 @@ def main(argv):
     if text:
         answer = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'ask',
                                          'permissionDecisionReason': text, 'additionalContext': NOTE}}
+    elif note:                  # 許可の判断は付けない。いつもの許可の流れのまま
+        answer = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': note}}
+    if text or note:
         sys.stdout.buffer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode('utf-8'))
     return 0
 
 
 # ── 自己試験 ────────────────────────────────────────────────
 
+def solo_test(td, bad):
+    """専用の作業ツリー: 実際に消し、控えから戻して、前と全部同じかを見る。共有・控えの失敗では、確認が残るか。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    class World:
+        """捨てのリポジトリと、そこから作った作業ツリー solo。会話の記録と控えの置き場所も、この中だけ。"""
+
+        def __init__(self, name):
+            self.at = td / name
+            self.main, self.tree, self.home = self.at / 'main', self.at / 'wt/solo', self.at / 'home'
+            self.main.mkdir(parents=True)
+            self.home.mkdir()
+            self.env = {**os.environ, 'HOME': str(self.home), 'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop'}
+            for k in ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_SESSION_ATTENDED', 'GIT_WIP_BACKUP_DIR'):
+                self.env.pop(k, None)
+            self.git('init', '-q', '-b', 'main', at=self.main)
+            for n, x in (('a.txt', '1\n'), ('b.txt', '1\n'), ('c.txt', '1\n'), ('src/d.txt', '1\n'), ('.gitignore', '.env\nignored/\n')):
+                (self.main / n).parent.mkdir(exist_ok=True)
+                (self.main / n).write_text(x, encoding='utf-8')
+            self.git('add', '.', at=self.main)
+            self.git('commit', '-qm', '1', at=self.main)
+            self.git('checkout', '-qb', 'topic', at=self.main)
+            (self.main / 'a.txt').write_text('topic\n', encoding='utf-8')
+            (self.main / 'new.txt').write_text('topic\n', encoding='utf-8')
+            self.git('add', '.', at=self.main)
+            self.git('add', '-f', '.gitignore', at=self.main)
+            self.git('commit', '-qm', '2', at=self.main)
+            self.git('checkout', '-q', 'main', at=self.main)
+            self.git('worktree', 'add', '-q', '-b', 'work/solo', str(self.tree), 'main', at=self.main)
+
+        def git(self, *a, at=None, ok=True):
+            r = subprocess.run(['git', '-C', str(at or self.tree), '-c', 'user.name=t', '-c', 'user.email=t@t', *a], capture_output=True, env=self.env)
+            if ok and r.returncode:
+                raise RuntimeError(f'{a}: {r.stderr.decode()}')
+            return r.stdout
+
+        def say(self, session='me', tool='Edit', given=None, cwd='/', ago=0.0, ended=None, agent=None, codex=False):
+            """会話の記録に、道具の呼び出しを1つ足す。"""
+            path = self.home / ('.codex/sessions/x' if codex else '.claude/projects/p') / (f'{session}/subagents/agent-{agent}.jsonl' if agent else f'{session}.jsonl')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            now, uid = time.time(), f'toolu_{time.monotonic_ns()}'
+            rows = [{'type': 'assistant', 'cwd': str(cwd), 'message': {'content': [{'type': 'tool_use', 'id': uid, 'name': tool, 'input': given or {'file_path': str(self.tree / 'a.txt')}}]}, 'timestamp': stamp_of(now - ago)}]
+            if ended is not None:
+                rows.append({'type': 'user', 'cwd': str(cwd), 'message': {'content': [{'tool_use_id': uid, 'type': 'tool_result', 'content': 'ok'}]}, 'timestamp': stamp_of(now - ended)})
+            with open(path, 'a', encoding='utf-8') as f:
+                f.writelines(json.dumps(r, ensure_ascii=False, separators=(',', ':')) + '\n' for r in rows)
+
+        def dirty(self):
+            t = self.tree
+            (t / 'a.txt').write_text('書きかけ\n', encoding='utf-8')
+            (t / 'b.txt').write_text('add した中身\n', encoding='utf-8')
+            self.git('add', 'b.txt')
+            (t / 'b.txt').write_text('add のあとの中身\n', encoding='utf-8')
+            (t / 'c.txt').unlink()
+            (t / 'added.txt').write_text('add した新しいファイル\n', encoding='utf-8')
+            self.git('add', 'added.txt')
+            (t / 'new.txt').write_bytes(b'\0\xff new')
+            (t / 'メモ dir').mkdir()
+            (t / 'メモ dir/x y.sh').write_text('#!/bin/sh\n', encoding='utf-8')
+            (t / 'メモ dir/x y.sh').chmod(0o755)
+            (t / 'link').symlink_to('a.txt')
+            (t / '.env').write_text('KEY=test\n', encoding='utf-8')
+            (t / 'ignored').mkdir()
+            (t / 'ignored/k').write_text('k', encoding='utf-8')
+
+        def state(self, at=None):
+            t, out = at or self.tree, {}
+            for p in sorted(t.rglob('*')):
+                if p.is_symlink():
+                    out[str(p.relative_to(t))] = os.readlink(p)
+                elif p.is_file() and p.name != '.git':
+                    out[str(p.relative_to(t))] = (p.read_bytes(), p.stat().st_mode & 0o777)
+            return out, self.git('status', '--porcelain', '-z', '-uall', '--ignored', at=t), self.git('ls-files', '-s', at=t)
+
+        def hook(self, command, *args, cwd=None, env=None, **more):
+            data = {'tool_name': 'Bash', 'session_id': 'me', 'cwd': str(cwd or self.tree), 'tool_input': {'command': command}, **more}
+            r = subprocess.run([sys.executable, __file__, *args], input=json.dumps(data).encode(), capture_output=True, env={**self.env, **(env or {})})
+            if args:
+                return r.returncode
+            if r.returncode or r.stderr:
+                bad.append(f'落ちた: {command}: {r.stderr.decode()[-300:]}')
+            out = json.loads(r.stdout)['hookSpecificOutput'] if r.stdout else {}
+            return out.get('permissionDecision'), out.get('permissionDecisionReason') or out.get('additionalContext') or ''
+
+        def kept(self):
+            at = self.home / '.local/state/git-wip-guard/backups'
+            return sorted(x.name for x in at.iterdir()) if at.is_dir() else []
+
+        def back(self, *args):
+            return subprocess.run([sys.executable, __file__, '--restore', self.kept()[-1], *args], capture_output=True, env=self.env)
+
+    def lose(i, command, prepare=None, to=False):
+        """消して、戻して、比べる。"""
+        w = World(f'lose{i}')
+        w.dirty()
+        if prepare:
+            prepare(w)
+        w.say()
+        command = command.replace('TREE', str(w.tree))
+        before, where = w.state(), w.main if to else w.tree
+        got = w.hook(command, cwd=where)
+        if got[0] or '控え' not in got[1]:
+            return bad.append(f'専用の作業ツリーで、控えを取って進めない: {command} → {got}')
+        if w.hook(command, '--asks', cwd=where) or len(w.kept()) != 1:
+            bad.append(f'2回目の呼び出しで、確認になるか控えが増えた: {command} → {w.kept()}')
+        subprocess.run(['bash', '-c', command], cwd=where, capture_output=True, env={**w.env, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'})
+        if (w.tree.exists() if to else w.state() == before):
+            return bad.append(f'試験の操作で、何も消えていない: {command}')
+        moved = not to and w.git('rev-parse', 'HEAD') != w.git('rev-parse', 'main')
+        dest = w.at / 'back' if to or moved else None
+        r = w.back(*(['--to', str(dest)] if dest else []))
+        after = w.state(dest) if not r.returncode else None
+        if moved and after:             # 無視しているファイルは、消えた物だけが控えに入る
+            before, after = ([x[0].items(), x[2]] for x in (before, after))
+            lost_now = set(before[0]) - set(w.state()[0].items())
+            before, after = [lost_now - set(after[0]), before[1]], [set(), after[1]]
+        if after is None or before != after:
+            bad.append(f'控えから元どおりに戻らない: {command}: {r.stderr.decode()[-200:]}' + (f' {[k for k in set(before[0]) | set(after[0]) if before[0].get(k) != after[0].get(k)]}' if after and isinstance(before[0], dict) else ''))
+
+    def track_env(w):           # 移る先の版が、いま無視しているファイルを持っている
+        w.git('checkout', '-q', 'topic', at=w.main)
+        (w.main / '.env').write_text('topic\n', encoding='utf-8')
+        w.git('add', '-f', '.env', at=w.main)
+        w.git('commit', '-qm', '3', at=w.main)
+
+    def merging(w):
+        w.git('reset', '-q', '--hard')
+        w.git('clean', '-qfd')
+        (w.tree / 'a.txt').write_text('solo\n', encoding='utf-8')
+        w.git('commit', '-qam', 's')
+        w.git('merge', 'topic', ok=False)
+        (w.tree / 'a.txt').write_text('途中まで直した\n', encoding='utf-8')
+        w.git('branch', '-f', 'main', 'HEAD', at=w.main, ok=False)
+
+    cases = [(c, None, False) for c in (
+        'git stash', 'git stash -u', 'git stash -a', 'git reset --hard', 'git checkout -- .', 'git checkout -f', 'git restore -SW .', 'git clean -fdx', 'git clean -fd', 'git rm -rfq .',
+        'git add -A && git stash 2>&1 | tail -1', 'cd src && git reset --hard && git clean -fdx ..', 'git checkout-index -f -a', 'git reset --hard topic', 'F=a.txt; git checkout $F',
+        'git -C "TREE" reset --hard > /dev/null')]
+    cases += [('git reset --hard topic', track_env, False), ('git merge --abort', merging, False), ('git worktree remove --force "TREE"', None, True), ('git worktree remove -f solo', None, True)]
+
+    def stays(i, why, command, prepare=None, want='ask', **more):
+        """確認が出るか（want=None は、控えを取って進むか）。"""
+        w = World(f'stay{i}')
+        w.dirty()
+        if prepare is None or prepare(w) is not False:
+            w.say()
+        more = {k: str(v).replace('AT', str(w.at)) if k == 'cwd' else {a: b.replace('AT', str(w.at)) for a, b in v.items()} if k == 'env' else v for k, v in more.items()}
+        got = w.hook(command.replace('TREE', str(w.tree)).replace('MAIN', str(w.main)), **more)
+        if got[0] != want or want is None and '控え' not in got[1]:
+            bad.append(f'{"**確認が出ない**" if want else "確認が出た"}（{why}）: {command} → {got}')
+        if want and w.kept():
+            bad.append(f'確認を出すのに、控えが残った（{why}）: {w.kept()}')
+
+    def by(tool='Edit', **k):
+        def add(w):
+            given = {a: b.replace('TREE', str(w.tree)) if isinstance(b, str) else b for a, b in (k.get('given') or {}).items()} or None
+            w.say(k.get('session', 'other'), tool, given, str(k.get('cwd', '/')).replace('TREE', str(w.tree)), k.get('ago', 0), k.get('ended', k.get('ago', 0)), k.get('agent'), k.get('codex', False))
+        return add
+
+    def bash(command, **k):
+        return by('Bash', given={'command': command, **({'run_in_background': True} if k.pop('background', False) else {})}, **k)
+
+    def cleaned(before=None, after=None):
+        """ほかの AI が使ったあと、commit して何も無くなり（印が付く）、そのあと自分が書いた。"""
+        def do(w):
+            by()(w)
+            if before:
+                before(w)
+            w.git('add', '-A')
+            w.git('commit', '-qm', 'x')
+            time.sleep(0.01)
+            w.hook('git status')
+            time.sleep(0.01)
+            (w.tree / 'a.txt').write_text('そのあと\n', encoding='utf-8')
+            if after:
+                after(w)
+        return do
+
+    def shared_main(w):
+        (w.main / 'a.txt').write_text('2\n', encoding='utf-8')
+
+    def nested(w):
+        w.git('init', '-q', str(w.tree / 'in'), at=w.main)
+
+    def old(w):
+        g = w.main / '.git/worktrees/solo/commondir'
+        os.utime(g, (time.time() - 29 * 86400,) * 2)
+
+    def mkfile(w):
+        (w.at / 'file').write_text('x', encoding='utf-8')
+        (w.at / 'repo/.git').mkdir(parents=True)
+        (w.at / 'sync/.stfolder').mkdir(parents=True)
+        (w.at / 'locked').mkdir(mode=0o500)
+        (w.at / 'locked').chmod(0o500)
+
+    ask = [
+        ('元のリポジトリ', 'git stash', shared_main, {'cwd': 'AT/main'}),
+        ('元のリポジトリも一緒に', 'git reset --hard; git -C "MAIN" reset --hard', shared_main, {}),
+        ('ほかのセッションが書いた', 'git reset --hard', by(), {}),
+        ('ほかのセッションが、この場所で命令を動かした', 'git reset --hard', bash('python3 gen.py', cwd='TREE'), {}),
+        ('ほかのセッションが、移って命令を動かした', 'git reset --hard', bash('cd "TREE" && python3 gen.py'), {}),
+        ('ほかのセッションが、出力を書いた', 'git reset --hard', bash('echo x > TREE/a.txt'), {}),
+        ('自分のサブエージェントが書いた', 'git reset --hard', by(session='me', agent='a1'), {}),
+        ('サブエージェントから見て、親が書いた', 'git reset --hard', by(session='me'), {'agent_id': 'a1'}),
+        ('Codex が使った', 'git reset --hard', by(codex=True), {}),
+        ('自分が書いた記録が無い', 'git reset --hard', lambda w: False, {}),
+        ('まだ終わっていない、ほかのセッションの命令', 'git reset --hard', cleaned(after=bash('cd TREE && make', ago=60, ended=None)), {}),
+        ('印より後で終わった、ほかのセッションの命令', 'git reset --hard', cleaned(after=bash('cd TREE && make', ago=60, ended=0)), {}),
+        ('ほかのセッションの、裏で動く命令', 'git reset --hard', cleaned(before=bash('cd TREE && make', ago=60, ended=59, background=True)), {}),
+        ('無視しているファイルは、印では分からない', 'git clean -fdx; git stash', cleaned(), {}),
+        ('印のあとで、ほかのセッションが書いた', 'git reset --hard', cleaned(after=by()), {}),
+        ('記録が残っていないかもしれない古さ', 'git reset --hard', old, {}),
+        ('stash は共有', 'git stash drop', lambda w: w.git('stash') and None, {}),
+        ('stash は共有', 'git stash clear', lambda w: w.git('stash') and None, {}),
+        ('先に、ほかの命令が書く', 'python3 gen.py && git reset --hard', None, {}),
+        ('先に、stash から戻す', 'git stash pop; git reset --hard', None, {}),
+        ('先に、出力を書く', 'echo x > a.txt; git checkout a.txt', None, {}),
+        ('くり返しの中', 'while read f; do git checkout -- $f; ./gen; done', None, {}),
+        ('関数の中', 'f() { git reset --hard; }; ./gen; f', None, {}),
+        ('何の操作か読めない', 'git $OP', None, {}),
+        ('動く場所を変えてある', 'git --work-tree=. reset --hard', None, {}),
+        ('動く場所を変えてある', 'export GIT_WORK_TREE=.; git reset --hard', None, {}),
+        ('場所を読めない操作が混ざる', 'git reset --hard; git -C "$X" stash', None, {}),
+        ('中に別のリポジトリ', 'git reset --hard', nested, {}),
+        ('変更を見ない印', 'git reset --hard', lambda w: w.git('update-index', '--assume-unchanged', '.gitignore') and None, {}),
+        ('定期実行', 'git reset --hard', None, {'env': {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}}),
+        ('使い方が分からない', 'git reset --hard', None, {'env': {'CLAUDE_CODE_ENTRYPOINT': ''}}),
+        ('本人がいない', 'git reset --hard', None, {'env': {'CLAUDE_CODE_SESSION_ATTENDED': '0'}}),
+        ('控えの置き場所を作れない', 'git reset --hard', mkfile, {'env': {'GIT_WIP_BACKUP_DIR': 'AT/file/x'}}),
+        ('控えの置き場所が git の中', 'git reset --hard', mkfile, {'env': {'GIT_WIP_BACKUP_DIR': 'AT/repo/x'}}),
+        ('控えの置き場所が Syncthing の中', 'git worktree remove --force "TREE"', mkfile, {'env': {'GIT_WIP_BACKUP_DIR': 'AT/sync/x'}}),
+    ]
+    if hasattr(os, 'getuid') and os.getuid():       # root には、書けない場所が無い
+        ask += [('控えを書けない', 'git reset --hard', mkfile, {'env': {'GIT_WIP_BACKUP_DIR': 'AT/locked/x'}}),
+                ('読めないファイルがある', 'git reset --hard', lambda w: (w.tree / 'new.txt').chmod(0) and None, {})]
+    go = [
+        ('ほかのセッションは読んだだけ', by('Read', given={'file_path': 'TREE/a.txt'})),
+        ('ほかのセッションは読んだだけ', bash('cd "TREE" && git log --oneline -3 && git diff main | head -5 2>/dev/null')),
+        ('ほかのセッションは、よそに報告を書いただけ', bash("cat > /tmp/r.md <<'EOF'\nTREE を見た > よい\nEOF")),
+        ('ほかのセッションは、枝の名前を書いただけ', bash('git -C /x merge work/solo && make')),
+        ('ほかのセッションは、名前の似た場所を使った', bash('cd /x/solo-2 && make')),
+        ('ほかのセッションは、伝言を送っただけ', by('SendMessage', given={'message': 'TREE を直して'})),
+        ('ほかのセッションが使ったあと、何も残っていなかった', cleaned()),
+        ('使い終わった命令', cleaned(before=bash('cd TREE && make', ago=60, ended=59))),
+    ]
+
+    def others():
+        """残す物が無いとき・消えるのが無視しているファイルだけのとき・片づけ・戻す側の守り。"""
+        w = World('misc')
+        w.say()
+        remove = f'git worktree remove --force "{w.tree}"'
+        if w.hook(remove, cwd=w.main) != (None, '') or w.kept():
+            bad.append('何も残っていない作業ツリーの削除で、何かを言った')
+        (w.tree / '.env').write_text('KEY=test\n', encoding='utf-8')
+        if w.hook(remove, cwd=w.main, env={'GIT_WIP_BACKUP_DIR': str(w.tree / 'x')})[0] != 'ask':
+            bad.append('**確認が出ない**: 無視しているファイルだけが残り、控えを取れない')
+        if '控え' not in w.hook(remove, cwd=w.main)[1] or len(w.kept()) != 1:
+            bad.append('無視しているファイルだけが残る作業ツリーの削除で、控えを取らない')
+        w.say('other')
+        if w.hook(remove + ' ', cwd=w.main) != (None, ''):
+            bad.append('共有の作業ツリーで、無視しているファイルだけのときの動きが変わった')
+        w = World('tidy')
+        w.dirty()
+        w.say()
+        w.hook('git reset --hard')
+        store = w.home / '.local/state/git-wip-guard/backups'
+        if store.stat().st_mode & 0o077:
+            bad.append('控えの置き場所を、ほかの利用者が読める')
+        first = w.kept()[0]
+        # いまある書きかけは、戻すときに上書きしない
+        w.git('reset', '-q', '--hard')
+        (w.tree / 'a.txt').write_text('別の書きかけ\n', encoding='utf-8')
+        if not w.back().returncode or (w.tree / 'a.txt').read_text(encoding='utf-8') != '別の書きかけ\n':
+            bad.append('戻すときに、いまある書きかけを上書きした')
+        info = json.loads((store / first / 'info.json').read_text(encoding='utf-8'))
+        (store / first / 'info.json').write_text(json.dumps({**info, 'made': time.time() - 15 * 86400}), encoding='utf-8')
+        (store / '人のフォルダ').mkdir()
+        if w.hook('git reset --hard')[0] or first in w.kept() or '人のフォルダ' not in w.kept() or len(w.kept()) != 2:
+            bad.append(f'古い控えの片づけが違う: {w.kept()}')
+
+    def safely(f, *a, **k):
+        try:
+            f(*a, **k)
+        except Exception as e:      # noqa: BLE001
+            bad.append(f'試験が落ちた: {a}: {type(e).__name__}: {e}')
+    with ThreadPoolExecutor(6) as pool:
+        for i, c in enumerate(cases):
+            pool.submit(safely, lose, i, *c)
+        for i, (why, command, prepare, more) in enumerate(ask):
+            pool.submit(safely, stays, i, why, command, prepare, **more)
+        for i, (why, prepare) in enumerate(go):
+            pool.submit(safely, stays, 100 + i, why, 'git reset --hard', prepare, want=None)
+        pool.submit(safely, others)
+
+
 def self_test():
-    import shutil
-    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     sys.stdout.reconfigure(encoding='utf-8')      # 1つのファイルだけで置けるように、_utf8 は使わない
     for k in [k for k in os.environ if k.startswith('GIT_')]:
         del os.environ[k]
-    bad = []
+    bad, beside = [], ThreadPoolExecutor(1)
     td = Path(tempfile.mkdtemp(prefix='git-wip-'))
     try:
         os.environ.update(GIT_CONFIG_GLOBAL=str(td / 'none'), GIT_CONFIG_SYSTEM=str(td / 'none'), HOME=str(td / 'home'))
@@ -738,8 +1684,9 @@ def self_test():
             return json.loads(r.stdout)['hookSpecificOutput'] if r.stdout else None
 
         def ck(want, *commands, why='', cwd=None):
-            for c in commands:
-                got = ask(c, cwd)
+            with ThreadPoolExecutor(6) as pool:
+                answers = list(pool.map(lambda c: ask(c, cwd), commands))
+            for c, got in zip(commands, answers):
                 if bool(got) != want:
                     bad.append(f'{"**確認が出ない**" if want else "確認が出た"}（{why}）: {c}' + (f' → {got["permissionDecisionReason"]}' if got else ''))
                 elif got and got['permissionDecision'] != 'ask':
@@ -773,6 +1720,7 @@ def self_test():
                 'git commit -m "git stash と git reset --hard を止める"', "git commit -F - <<'EOF'\ngit reset --hard の話\nEOF", 'grep "git stash" a.txt', 'git log --grep=stash', 'git pull', 'git rebase topic',
                 'git merge topic', 'git stash drop', 'git stash clear', 'git add -A', 'git diff -- a.txt', 'git checkout b.txt', 'git restore b.txt src', 'git stash -- b.txt', 'cd ../elsewhere && ls', 'ls', 'git -C /nonexistent stash',
                 'git worktree list', 'git diff | git apply --check -R', 'git apply x.patch', 'git branch -f topic', 'git push --force-with-lease', "git commit -m \"$(cat <<'EOF'\nstash の話\nEOF\n)\""]
+        solo = beside.submit(solo_test if os.name != 'nt' else (lambda *_: print('専用の作業ツリーの試験: 未実施（Windows では使わない）')), td / 'solo', bad)       # 別の捨ての場所なので、並べて回せる
         fresh()
         g('config', 'alias.st', 'stash')
         g('config', 'alias.away', '!cd src && git reset --hard')
@@ -872,7 +1820,9 @@ def self_test():
         for at, want in ((other, 10), (repo, 0)):
             if raw(json.dumps({'cwd': str(at), 'tool_input': {'command': 'git stash'}}).encode(), '--asks').returncode != want:
                 bad.append(f'--asks が {want} でない')
+        solo.result()
     finally:
+        beside.shutdown()
         shutil.rmtree(td, ignore_errors=True)
     for b in bad:
         print(f'  NG {b}')
