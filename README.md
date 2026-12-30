@@ -103,7 +103,7 @@
 | **`exporters/_preamble.js`** | 書き出し器のひな形（許可リスト・器が数える・同名で止まる） |
 | **`tools/figma_names.py`** | **Figma 名 → 識別子の規則の正本**（2026-09-02 に 案件A から回収）。生成器も検査もここを import する |
 | **`tools/machine_scope.py`** | **検査の段を、その失敗を起こせる機体に結び直す**（`--owns` で段を結び、`--check` で担当外の変更を落とす） |
-| `templates/git-wip-guard.py` | **書きかけを消す・隠す git の操作の前に、本人に確認を出す hook** のひな形（#237）。書きかけが残っているときだけ出す。1つの AI だけが使っている作業ツリーでは、控えを取って確認なしで進め、`--restore` で戻せる。入れ方と、作業ツリーを分ける手順は `docs/parallel-sessions.md` |
+| `templates/git-wip-guard.py` | **書きかけを消す・隠す git の操作の前に、本人に確認を出す hook** のひな形（#237）。書きかけが残っているときだけ出す。1つの AI だけが使っている作業ツリーでは、控えを取って確認なしで進め（控えに入らない書き方なら、文の分け方を AI に返す）、`--restore` で戻せる。入れ方と、作業ツリーを分ける手順は `docs/parallel-sessions.md` |
 | `templates/machine-scope.json` | 担当の宣言のひな形（案件の `design/` へコピーする） |
 | **`tools/gap_report.py`** | **検査が見なかったものを機械が出す**（完了レポートの「限界」を自己申告にしない） |
 | **`tools/expectation_source_check.py`** | 照合テストの期待値が書き出し由来か（手書きの期待値を禁じる） |
