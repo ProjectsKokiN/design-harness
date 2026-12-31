@@ -80,7 +80,7 @@
     {
       "name": "design_check.py",
       "why": "薄い入口。案件固有の HOOKS（soften の条件）を持つ",
-      "reviewBy": "2026-12-31",
+      "reviewBy": "2027-03-31",
       "issue": "https://github.com/ProjectsKokiN/design-harness/issues/200"
     },
     {
