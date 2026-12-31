@@ -29,7 +29,8 @@
 
 - **置き場所**: `~/.local/state/git-wip-guard/backups/<日時>-<作業ツリーの名前>-<印>/`（`GIT_WIP_BACKUP_DIR` で変えられる。git のリポジトリと Syncthing の共有フォルダの中なら使わない）。
   `files/` は変更した・新しいファイルそのまま、`blobs/` は add した中身、`gitdir/` は index と途中の merge などの記録。git が無視しているファイル（鍵など）は、操作で消えるときだけ入る
-- **戻し方**: `--list` で名前を見て `--restore <名前>`。作業ツリーを消したあとや、別の commit に移ったあとは `--to <まだ無い場所>` を付ける。いまある書きかけは上書きせず、止まる
+- **戻し方**: `--list` で名前を見て `--restore <名前>`。作業ツリーを消したあとや、別の commit に移ったあとは `--to <まだ無い場所>` を付ける。いまある書きかけは上書きせず、止まる。
+  merge などの途中で `git checkout --ours <ファイル>` などをしたあとも、その操作が書いた中身を書きかけと数えて止まるので、`--to` で別の場所へ戻す
 - **片づけ**: 次に控えを取るとき、14日を過ぎた物を消す。合計が 5GB を超えたら、3日を過ぎた物を古い順に消し、それでも超えるなら控えを取らずに確認を出す
 
 ## 見る操作
@@ -97,6 +98,8 @@ NEWDIR = '/\1mktemp'
 TOPDIR = '/\1top'
 #: for で並べた場所を、いくつまで1つずつ見るか。これより多ければ「読めない」とする
 LOOP = 30
+#: merge などの途中にだけある記録
+MIDWAY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')
 
 
 class Unsure(Exception):
@@ -1261,9 +1264,16 @@ def try_keep(found, data, command):
     if re.search(r'\bGIT_(?:DIR|WORK_TREE|INDEX|COMMON|OBJECT|ALTERNATE|NAMESPACE|CONFIG)', command) or any(k in os.environ for k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')):
         return None, 'git の動く場所が、環境変数で変えてあります'
     # ここから下の apart は、控えに入らない中身が出る形。ほかに確認の理由が無ければ、分けて打つように返す
-    apart = any(names and place.risky for _, _, names, place in found) or any(writes_out(command, os.path.basename(top)) for top, _ in trees)
+    # apart は、AI に返す理由の文。空なら、分けなくてよい
+    apart = ''
+    risky = '・'.join(dict.fromkeys(f'`{op}`' for op, _, names, place in found if names and place.risky))
+    if risky:
+        apart = f'同じ文の中で {risky} より先に（または、同じくり返しや関数の中で）、ファイルを書くかもしれない命令が動くため'
+    elif any(writes_out(command, os.path.basename(top)) for top, _ in trees):
+        apart = '同じ文の中に、出力をファイルに書く所（> の字）があるため'
     # 移る先が変わると、上書きされる「git が無視しているファイル」を先に選べない。無視しているファイルが無ければ、関係ない
-    apart = apart or any(trees[t] is not None and raw(t[0], 'ls-files', '-z', '-o', '-i', '--exclude-standard') for t in shifted)
+    if not apart and any(trees[t] is not None and raw(t[0], 'ls-files', '-z', '-o', '-i', '--exclude-standard') for t in shifted):
+        apart = '移る先の版が同じ文の中で先に変わり（git fetch・枝の付け替えなど）、git が無視しているファイルのどれが上書きされるかを、先に調べられないため'
     out, digest = [], hashlib.sha256(command.encode('utf-8', 'surrogatepass')).hexdigest()
     old = [(at, i) for at, i in backups() if time.time() - i['made'] < 86400]
     for (top, gitdir), refs in trees.items():
@@ -1283,7 +1293,7 @@ def try_keep(found, data, command):
             continue
         out.append(same[0][0] if same else back_up(top, gitdir, what, data, command))
     if apart:
-        raise Apart('・'.join(dict.fromkeys(f'`{op}`' for op, *_ in found)))
+        raise Apart('・'.join(dict.fromkeys(f'`{op}`' for op, *_ in found)), apart)
     return out, None if out else ''
 
 
@@ -1332,7 +1342,9 @@ def restore(name, to=None):
     clash = [x for x in [*ours, *info['gone']] if present(top, x) is not None and (x in dirty or x not in tracked) and not in_backup(x)]
     clash += [x for x, b in now['staged'].items() if b.strip('0') and info['staged'].get(x) != b]
     if clash:
-        raise Unsure(f'いまの作業ツリーに、控えに無い書きかけがあります: {"、".join(sorted(set(clash))[:SHOWN])}。{other}')
+        midway = any(os.path.lexists(os.path.join(x, y)) for x in (here[1], os.path.join(at, 'gitdir')) for y in MIDWAY)
+        raise Unsure(f'いまの作業ツリーに、控えに無い書きかけがあります: {"、".join(sorted(set(clash))[:SHOWN])}。'
+                     + ('merge などの途中で `git checkout --ours <ファイル>` などをしたあとは、その操作が書いた中身も、控えに無い書きかけに数えます。そのときは、元の場所へは戻せません。' if midway else '') + other)
     for x in info['gone']:
         path = os.path.join(top, x)
         if os.path.islink(path) or os.path.isfile(path):
@@ -1358,7 +1370,7 @@ def restore(name, to=None):
     away = [x for x in now['gone'] if x not in ours and x not in info['gone'] and not os.path.lexists(os.path.join(top, x))]
     if away:                    # 控えのときは変わっていなかったのに、いまは消えている物
         raw(top, 'checkout-index', '-q', '-z', '--stdin', feed=b''.join(os.fsencode(x) + b'\0' for x in away))
-    for x in ('MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'):       # 途中だった merge など
+    for x in ('MERGE_MSG', 'MERGE_MODE', *MIDWAY):       # 途中だった merge など
         if os.path.isfile(os.path.join(at, 'gitdir', x)) and not os.path.lexists(os.path.join(here[1], x)):
             shutil.copy2(os.path.join(at, 'gitdir', x), os.path.join(here[1], x))
     subprocess.run(['git', '-C', top, 'update-index', '-q', '--refresh'], capture_output=True)
@@ -1404,8 +1416,8 @@ def told(kept):
             + f'。戻すとき: python3 "{os.path.abspath(__file__)}" --restore <控えの名前>。{KEEP_DAYS}日で消えます。')
 
 
-def split_text(ops):
-    return (f'この文は、まだ1つも動いていません。書きかけの控えに入らない中身が出る書き方なので、git-wip-guard.py が止めました。本人が断ったのではないので、確認を待たずに、続けてください。'
+def split_text(ops, why):
+    return (f'この文は、まだ1つも動いていません。git-wip-guard.py が止めました。止めた理由: {why}。このまま動かすと、消えるのに書きかけの控えに入らない中身が出ます。本人が断ったのではないので、確認を待たずに、続けてください。'
             f'同じ文をもう一度送っても、また止まります。次の順に、別々の Bash の呼び出しに分けます。'
             f'(1) {ops} より前にある命令（ファイルを書く・消す命令、git fetch など）だけを動かし、終わるのを待つ。'
             f'(2) {ops} だけを、1回の呼び出しに1つずつ動かす。前に付けてよいのは cd だけ。while・関数・変数は使わず、場所と版の名前をそのまま書く。出力をファイルに書かず、文の中に > の字も入れない。'
@@ -1439,7 +1451,7 @@ def main(argv):
     except ValueError:
         return 0                # 入力が hook の形でない。ほかの道具の邪魔をしない
     except Apart as e:
-        text, choice = split_text(e), 'deny'
+        text, choice = split_text(*e.args), 'deny'
     except Exception as e:      # noqa: BLE001  守りが壊れたことを、黙って通さない
         text = f'書きかけを守る確認（git-wip-guard.py）が途中で落ちました（{type(e).__name__}）。書きかけが残っているかは分かりません。'
     if '--asks' in argv:
@@ -1545,7 +1557,7 @@ def solo_test(td, bad):
             return sorted(x.name for x in at.iterdir()) if at.is_dir() else []
 
         def back(self, *args):
-            return subprocess.run([sys.executable, __file__, '--restore', self.kept()[-1], *args], capture_output=True, env=self.env)
+            return subprocess.run([sys.executable, __file__, '--restore', self.kept()[-1], *args], capture_output=True, env={**self.env, 'PYTHONIOENCODING': 'utf-8'})
 
     def lose(i, command, prepare=None, to=False):
         """消して、戻して、比べる。"""
@@ -1596,8 +1608,8 @@ def solo_test(td, bad):
         'git -C "TREE" reset --hard > /dev/null')]
     cases += [('git reset --hard topic', track_env, False), ('git merge --abort', merging, False), ('git worktree remove --force "TREE"', None, True), ('git worktree remove -f solo', None, True)]
 
-    def stays(i, why, command, prepare=None, want='ask', **more):
-        """確認が出るか（want=None は、控えを取って進むか）。"""
+    def stays(i, why, command, prepare=None, want='ask', says='', **more):
+        """確認が出るか（want=None は、控えを取って進むか）。says は、文に入るはずの理由。"""
         w = World(f'stay{i}')
         w.dirty()
         if prepare is None or prepare(w) is not False:
@@ -1606,6 +1618,8 @@ def solo_test(td, bad):
         got = w.hook(command.replace('TREE', str(w.tree)).replace('MAIN', str(w.main)), **more)
         if got[0] != want or want is None and '控え' not in got[1]:
             bad.append(f'{"**確認が出ない**" if want else "確認が出た"}（{why}）: {command} → {got}')
+        if says not in got[1]:
+            bad.append(f'止めた理由が文に無い（{why}）: {command} → {got[1]}')
         if want and w.kept():
             bad.append(f'確認を出すのに、控えが残った（{why}）: {w.kept()}')
 
@@ -1670,14 +1684,15 @@ def solo_test(td, bad):
         ('記録が残っていないかもしれない古さ', 'git reset --hard', old, {}),
         ('stash は共有', 'git stash drop', lambda w: w.git('stash') and None, {}),
         ('stash は共有', 'git stash clear', lambda w: w.git('stash') and None, {}),
-        ('先に、ほかの命令が書く', 'python3 gen.py && git reset --hard', None, {'want': 'deny'}),
-        ('先に、stash から戻す', 'git stash pop; git reset --hard', None, {'want': 'deny'}),
-        ('先に、出力を書く', 'echo x > a.txt; git checkout a.txt', None, {'want': 'deny'}),
-        ('くり返しの中', 'while read f; do git checkout -- $f; ./gen; done', None, {'want': 'deny'}),
-        ('関数の中', 'f() { git reset --hard; }; ./gen; f', None, {'want': 'deny'}),
-        ('移る先が、先に変わる', 'git fetch && git reset --hard origin/main', None, {'want': 'deny'}),
-        ('移る先が、先に変わる', 'git checkout -f topic && git reset --hard HEAD~1', None, {'want': 'deny'}),
-        ('移る先が、先に変わる', 'git branch -f topic main; git checkout -f topic', None, {'want': 'deny'}),
+        ('先に、ほかの命令が書く', 'python3 gen.py && git reset --hard', None, {'want': 'deny', 'says': 'より先に'}),
+        ('先に、stash から戻す', 'git stash pop; git reset --hard', None, {'want': 'deny', 'says': 'より先に'}),
+        ('先に、出力を書く', 'echo x > a.txt; git checkout a.txt', None, {'want': 'deny', 'says': '> の字'}),
+        ('くり返しの中', 'while read f; do git checkout -- $f; ./gen; done', None, {'want': 'deny', 'says': 'より先に'}),
+        ('関数の中', 'f() { git reset --hard; }; ./gen; f', None, {'want': 'deny', 'says': 'より先に'}),
+        ('あとで、出力を書く', 'git reset --hard; ls > out.txt', None, {'want': 'deny', 'says': '> の字'}),
+        ('移る先が、先に変わる', 'git fetch && git reset --hard origin/main', None, {'want': 'deny', 'says': '移る先の版'}),
+        ('移る先が、先に変わる', 'git checkout -f topic && git reset --hard HEAD~1', None, {'want': 'deny', 'says': '移る先の版'}),
+        ('移る先が、先に変わる', 'git branch -f topic main; git checkout -f topic', None, {'want': 'deny', 'says': '移る先の版'}),
         # 分けても進めないときは、断らずに確認を出す
         ('先に書くが、元のリポジトリ', 'python3 gen.py; git reset --hard', shared_main, {'cwd': 'AT/main'}),
         ('先に書くが、ほかのセッションも書いた', 'python3 gen.py; git reset --hard', by(), {}),
@@ -1735,6 +1750,15 @@ def solo_test(td, bad):
         files = w.home / '.local/state/git-wip-guard/backups' / w.kept()[0] / 'files'
         if '先に書いた' not in (files / 'b.txt').read_text(encoding='utf-8') or (files / 'a.txt').read_text(encoding='utf-8') != '途中まで直した\n':
             bad.append('先に書いた分が、控えに入っていない')
+        # merge の途中の --ours のあとは、元の場所へは戻せず、--to なら戻せる
+        before = w.state()
+        w.git('checkout', '--ours', 'a.txt')
+        now, r = w.state(), w.back()
+        if not r.returncode or '--ours' not in r.stderr.decode() or '--to' not in r.stderr.decode() or w.state() != now:
+            bad.append(f'merge の途中で戻せないときに、--to を勧めない: {r.stderr.decode()[-300:]}')
+        r = w.back('--to', str(w.at / 'back'))
+        if r.returncode or w.state(w.at / 'back')[0] != before[0]:
+            bad.append(f'merge の途中の控えを、--to で戻せない: {r.stderr.decode()[-300:]}')
         # 無視しているファイルが、fetch で来た版に上書きされる
         w = World('fetch')
         subprocess.run(['git', 'clone', '-q', str(w.main), str(w.at / 'up')], check=True, capture_output=True, env=w.env)
@@ -1799,6 +1823,8 @@ def solo_test(td, bad):
         (w.tree / 'a.txt').write_text('別の書きかけ\n', encoding='utf-8')
         if not w.back().returncode or (w.tree / 'a.txt').read_text(encoding='utf-8') != '別の書きかけ\n':
             bad.append('戻すときに、いまある書きかけを上書きした')
+        if '--ours' in w.back().stderr.decode():
+            bad.append('merge の途中でないのに、--ours の話を書いた')
         info = json.loads((store / first / 'info.json').read_text(encoding='utf-8'))
         (store / first / 'info.json').write_text(json.dumps({**info, 'made': time.time() - 15 * 86400}), encoding='utf-8')
         (store / '人のフォルダ').mkdir()
